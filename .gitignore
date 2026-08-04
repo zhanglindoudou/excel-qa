@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Skill 运行产物（运行时生成，不入版本控制）
+.opencode/skills/excel-smart-qa/work/
+.opencode/skills/excel-smart-qa/output/
+
+# 工具索引/本地状态
+.codegraph/
+
+# Comet Classic 机器运行态（change 级 runtime，不入版本控制；handoff/ 与 .comet.yaml 保留提交）
+.comet/current-change.json
+docs/openspec/changes/*/.comet/trajectory.jsonl
+docs/openspec/changes/*/.comet/checkpoint.json
+docs/openspec/changes/*/.comet/run-state.json
+docs/openspec/changes/*/.comet/state-events.jsonl
+docs/openspec/changes/*/.comet/artifacts.json
+docs/openspec/changes/*/.comet/context.md
+docs/openspec/changes/*/.comet/skill-snapshots/
+
+# 操作系统
+.DS_Store
+Thumbs.db

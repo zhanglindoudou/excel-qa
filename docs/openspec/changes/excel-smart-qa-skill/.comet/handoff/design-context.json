@@ -1,0 +1,18 @@
+{
+  "change": "excel-smart-qa-skill",
+  "phase": "design",
+  "mode": "compact",
+  "canonical_spec": "openspec",
+  "generated_by": "comet-handoff.sh",
+  "context_hash": "42fa5ad68611a6582ca574060e94c1456c8007a44c6e071abdd7f39dd8397fd2",
+  "files": [
+    { "path": "docs/openspec/changes/excel-smart-qa-skill/proposal.md", "sha256": "41d49b94ba28ea6044e1447593c9cb9421556627aa37de8f5c6796c45c8e53af" },
+    { "path": "docs/openspec/changes/excel-smart-qa-skill/design.md", "sha256": "8d850951dc7988db75d6c3c59c997a01901cd0f9767fd60f2256fbc4b5c3f06f" },
+    { "path": "docs/openspec/changes/excel-smart-qa-skill/tasks.md", "sha256": "85906ad80f6147ba0c7bcbf0bbfd61782037ffc312dd2c9956610edefdcc0a8a" },
+    { "path": "docs/openspec/changes/excel-smart-qa-skill/specs/excel-structure-parsing/spec.md", "sha256": "01a8973316afcb66fd8c06a27e008238a3ac5d8b4bfe7c5b886aa4ca63006de0" },
+    { "path": "docs/openspec/changes/excel-smart-qa-skill/specs/knowledge-asset-generation/spec.md", "sha256": "a136cecfa8185233021b9bbcb2ff0ddf1e4e05c0f6b166428ca3aa33e9e50adf" },
+    { "path": "docs/openspec/changes/excel-smart-qa-skill/specs/knowledge-asset-validation/spec.md", "sha256": "af955fc4073b2e9c4870cc1e887fd1dc4a1ce1ee2d02b7db00b5e805c62bee58" },
+    { "path": "docs/openspec/changes/excel-smart-qa-skill/specs/logical-model-validation/spec.md", "sha256": "ffaead86d7044e38b3c1e44eb092208bb3243fb63b3aaec5476dbf5f5d4fea18" },
+    { "path": "docs/openspec/changes/excel-smart-qa-skill/specs/logical-modeling-analysis/spec.md", "sha256": "1165641a76cce5563d0f9cf9bce512a2a02e57341e0157427816f7f98187cdeb" }
+  ]
+}
