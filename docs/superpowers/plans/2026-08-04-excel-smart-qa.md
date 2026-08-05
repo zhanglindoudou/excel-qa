@@ -340,7 +340,7 @@ base-ref: fbd567107051c3d4c79a6a6d7ac3e36e6536a766
 
 ---
 
-- [ ] Task 7: 收尾与端到端验证（tasks.md 7.1-7.4）
+- [x] Task 7: 收尾与端到端验证（tasks.md 7.1-7.4）
 
 **Files:**
 - Create: `.opencode/skills/excel-smart-qa/samples/宽表_合并单元格.xlsx`
