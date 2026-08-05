@@ -158,7 +158,7 @@ base-ref: fbd567107051c3d4c79a6a6d7ac3e36e6536a766
 
 ---
 
-- [ ] Task 3: 阶段二——LLM 分析1 提示词与 JSON Schema（tasks.md 3.1-3.3）
+- [x] Task 3: 阶段二——LLM 分析1 提示词与 JSON Schema（tasks.md 3.1-3.3）
 
 **Files:**
 - Create: `.opencode/skills/excel-smart-qa/prompts/分析1.prompt.md`
