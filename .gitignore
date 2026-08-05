@@ -18,6 +18,9 @@ venv/
 # 会话续跑机器状态
 .omo/run-continuation/
 
+# Superpowers SDD 工作区（临时台账/简报，不入版本控制）
+.superpowers/
+
 # Comet Classic 机器运行态（change 级 runtime，不入版本控制；handoff/ 与 .comet.yaml 保留提交）
 .comet/current-change.json
 docs/openspec/changes/*/.comet/trajectory.jsonl
