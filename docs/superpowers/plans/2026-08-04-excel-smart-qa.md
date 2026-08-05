@@ -122,7 +122,7 @@ base-ref: fbd567107051c3d4c79a6a6d7ac3e36e6536a766
 
 ---
 
-- [ ] Task 2: 阶段一——Excel 客观结构解析（tasks.md 2.1-2.5）
+- [x] Task 2: 阶段一——Excel 客观结构解析（tasks.md 2.1-2.5）
 
 **Files:**
 - Create: `.opencode/skills/excel-smart-qa/scripts/parse_excel.py`
