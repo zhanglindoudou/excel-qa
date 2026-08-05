@@ -315,7 +315,7 @@ base-ref: fbd567107051c3d4c79a6a6d7ac3e36e6536a766
 
 ---
 
-- [ ] Task 6: 阶段五——知识资产一致性校验（tasks.md 6.1-6.3）
+- [x] Task 6: 阶段五——知识资产一致性校验（tasks.md 6.1-6.3）
 
 **Files:**
 - Create: `.opencode/skills/excel-smart-qa/scripts/validate_assets.py`
