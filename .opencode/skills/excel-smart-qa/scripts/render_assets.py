@@ -15,6 +15,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 from datetime import datetime
 
@@ -119,17 +120,30 @@ def _render_database_spec_md(analysis2):
     return "\n".join(lines)
 
 
+# 合法 SQL 标识符：中文/字母/数字/下划线（不含空白、分号、引号、注释符等注入字符）
+_SQL_IDENTIFIER_RE = re.compile(r"^[\u4e00-\u9fffA-Za-z0-9_]+$")
+
+
+def _safe_identifier(name, label="标识符"):
+    """校验 SQL 标识符合法性；非法则抛 ValueError（防止注入进入建表 SQL）。"""
+    if not isinstance(name, str) or not _SQL_IDENTIFIER_RE.match(name):
+        raise ValueError(f"非法 {label}: {name!r}（仅允许中文/字母/数字/下划线）")
+    return name
+
+
 def _render_create_sql(table):
-    """生成 CREATE TABLE IF NOT EXISTS 语句（支持表不存在则创建）。"""
+    """生成 CREATE TABLE IF NOT EXISTS 语句（支持表不存在则创建；标识符经校验）。"""
+    table_name = _safe_identifier(table["表名"], "表名")
     col_defs = []
     for c in table["columns"]:
-        parts = [c["字段名"], c["字段类型"]]
+        col_name = _safe_identifier(c["字段名"], "字段名")
+        parts = [col_name, c["字段类型"]]
         if c.get("是否可空") is False:
             parts.append("NOT NULL")
         if c.get("主键"):
             parts.append("PRIMARY KEY")
         col_defs.append(" ".join(parts))
-    return "CREATE TABLE IF NOT EXISTS " + table["表名"] + " (\n  " + ",\n  ".join(col_defs) + "\n);"
+    return "CREATE TABLE IF NOT EXISTS " + table_name + " (\n  " + ",\n  ".join(col_defs) + "\n);"
 
 
 def _render_database_schema(analysis2, dataset_name, cleaning_rules):

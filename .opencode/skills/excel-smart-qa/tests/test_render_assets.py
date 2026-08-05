@@ -4,6 +4,8 @@ import json
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scripts import render_assets
@@ -168,3 +170,32 @@ def test_rendered_output_layout(tmp_path):
     for f in ["database-spec.md", "database_metadata.json", "database_schema.json",
               "assets-index.json", "校验报告.md", "处理报告.md", "chunks"]:
         assert f in files, f"缺失资产: {f}"
+
+
+# ---- 安全边界：SQL 标识符校验 ----
+
+def test_create_sql_sanitizes_identifiers():
+    """含 SQL 注入字符的表名/字段名必须被拒绝（抛 ValueError），不得进入 create_sql。"""
+    t = {
+        "表名": "恶意表; DROP TABLE x; --",
+        "columns": [{"字段名": "a", "字段类型": "VARCHAR", "是否可空": True, "主键": False}],
+    }
+    with pytest.raises(ValueError, match="非法 表名"):
+        render_assets._render_create_sql(t)
+    t2 = {
+        "表名": "正常表",
+        "columns": [{"字段名": "c'd", "字段类型": "INT", "是否可空": True, "主键": False}],
+    }
+    with pytest.raises(ValueError, match="非法 字段名"):
+        render_assets._render_create_sql(t2)
+
+
+def test_create_sql_allows_chinese_identifiers():
+    """中文表名/字段名必须保留。"""
+    t = {
+        "表名": "运量明细",
+        "columns": [{"字段名": "月份", "字段类型": "DATE", "是否可空": False, "主键": True}],
+    }
+    sql = render_assets._render_create_sql(t)
+    assert "运量明细" in sql
+    assert "月份" in sql
