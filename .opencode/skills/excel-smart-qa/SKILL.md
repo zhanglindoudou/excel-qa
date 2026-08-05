@@ -1,16 +1,85 @@
 ---
 name: excel-smart-qa
-description: 将 Excel（.xlsx/.xls）转换为标准化数据知识资产（数据库说明书、检索 Chunk、建表 schema 与入库材料、对应关系索引）的 OpenCode Skill。触发词：Excel 问数、数据知识资产、Excel 说明书、检索 Chunk、入库材料、Excel 结构化。
+description: 将 Excel（.xlsx/.xls）转换为标准化数据知识资产（数据库说明书双份、检索 Chunk、建表 schema 与入库材料、对应关系索引、校验/处理报告）的 OpenCode Skill。触发词：Excel 问数、数据知识资产、Excel 说明书、检索 Chunk、入库材料、Excel 结构化、建表材料。
 ---
 
 # Excel 智能问数（excel-smart-qa）
 
-> 占位骨架（Task 1）。五阶段流水线编排将在后续任务中补全。
+将 Excel 文件转换为标准化的**数据知识资产**，供后续智能问数（检索、Text-to-SQL、入库）消费。产物语言：中文。
 
-## 待实现
+## 输入输出
 
-- [ ] 阶段一：Excel 客观结构解析（scripts/parse_excel.py）
-- [ ] 阶段二：LLM 分析1（prompts/分析1.prompt.md）
-- [ ] 阶段三：程序校验与修正循环（scripts/validate_logical.py）
-- [ ] 阶段四：LLM 分析2 与知识资产生成（scripts/render_assets.py）
-- [ ] 阶段五：知识资产一致性校验（scripts/validate_assets.py）
+- **输入**：一个或多个 Excel 文件路径（`.xlsx` / `.xls`），或包含 Excel 的目录。
+- **输出**：每个 Excel 独立产出至 `output/<数据集名>/`：
+  - `database-spec.md`：数据库说明书（人读版）
+  - `database_metadata.json`：数据库说明书（LLM 版，与 md 同源一致）
+  - `database_schema.json`：建表定义（`CREATE TABLE IF NOT EXISTS`，支持表不存在则创建）+ 源列↔库字段↔类型/单位/清洗映射
+  - `assets-index.json`：来源 Excel ↔ Chunk ↔ 说明书 ↔ schema 对应关系索引
+  - `chunks/<topic>/chunk.json`：检索 Chunk（仅 JSON，含来源 Excel 与关联说明书元数据）
+  - `校验报告.md`、`处理报告.md`
+
+## 前置检查
+
+```bash
+python -m scripts.check_deps
+```
+
+依赖：`openpyxl`、`pandas`、`jsonschema`、`xlrd`（缺失时按提示 `pip install ...`）。
+
+## 五阶段流水线（opencode 会话内编排）
+
+> 流水线由本 Skill 在会话内推进：**确定性步骤调用 Python 脚本，LLM 分析步骤由会话模型承担**。Python 程序不直连 LLM。
+
+对每个 Excel 文件 `<xlsx>`，数据集名 `<数据集名>`（默认取文件名去扩展名）：
+
+### 阶段一：客观结构解析（程序）
+
+```bash
+python -m scripts.parse_excel --input <xlsx> --outdir work --name <数据集名>
+```
+
+产出 `work/<数据集名>/结构描述.json`（Sheet/表头/列/类型/画像/合并单元格，不推断业务含义）。断点续跑：文件已存在则跳过（也可直接复用已有结构描述）。
+
+### 阶段二：LLM 分析1（会话模型）
+
+1. 读取 `work/<数据集名>/结构描述.json`，加载 `prompts/分析1.prompt.md` 并注入结构描述。
+2. 会话模型按 `templates/schema_analysis1.json` 输出 JSON，**用写文件工具写入** `work/<数据集名>/analysis1.json`（重写整个文件）。
+3. 程序校验：文件存在 → `json.load` 成功 → `jsonschema.validate` 通过；任一失败计入修正轮次。
+
+### 阶段三：程序校验与自动修正（程序 + LLM，上限 3 轮）
+
+```bash
+python -m scripts.validate_logical --structure work/<数据集名>/结构描述.json --analysis work/<数据集名>/analysis1.json --round <N>
+```
+
+- 校验项：引用闭合（列/Sheet/表存在）、字段类型一致、主键唯一、表关系闭合、清洗规则白名单、无依据推断检测。
+- 有 error 级错误 → 加载 `prompts/修正.prompt.md` 注入错误清单 → 会话模型**重写整个 analysis1.json**（仅修正错误部分）→ 重新校验。
+- **最多 3 轮**；超限输出失败状态与错误清单并终止。
+
+### 阶段四：LLM 分析2 与知识资产生成（会话模型 → 程序渲染）
+
+1. 读取确认后的 `结构描述.json` + `analysis1.json`，加载 `prompts/分析2.prompt.md` 并注入。
+2. 会话模型按 `templates/schema_analysis2.json` 输出 JSON，**写入** `work/<数据集名>/analysis2.json`。
+3. 程序渲染（生成 6+N 资产，断点续跑）：
+
+```bash
+python -m scripts.render_assets --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json --analysis2 work/<数据集名>/analysis2.json --output output --name <数据集名>
+```
+
+### 阶段五：知识资产一致性校验（程序 + LLM，上限 3 轮）
+
+```bash
+python -m scripts.validate_assets --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json --analysis2 work/<数据集名>/analysis2.json --chunks-dir output/<数据集名>/chunks --out output/<数据集名>/校验报告.md
+```
+
+- 校验项：字段真实存在、指标/维度来源、表关系一致、Chunk 与说明书一致、Chunk 纯净性（不含 schema 细节）。
+- 有 error → 加载 `prompts/修正.prompt.md` 注入错误清单 → 会话模型重写 analysis2 对应部分（仅修正错误，上限 3 轮）→ 重渲染。
+- 通过后输出最终 `校验报告.md` 与 `处理报告.md`。
+
+## 使用说明
+
+1. **触发**：会话中提及「Excel 问数 / 数据知识资产 / Excel 说明书」等触发词时应用本 Skill。
+2. **断点续跑**：任一阶段产物已存在即跳过；重新执行不会重复生成。
+3. **修正轮次**：阶段三/五各上限 3 轮，超限输出失败状态与错误清单，需人工介入。
+4. **调参入口**：`prompts/` 下三个提示词各自独立成文件，可单独调整；`templates/` 下为返回 JSON Schema 与渲染模板。
+5. **范围边界**：本 Skill 只生成知识资产（说明书/Chunk/schema/索引/报告）；建库、入库、向量化、检索、Text-to-SQL 均为后续工作，不在本 Skill 范围内。

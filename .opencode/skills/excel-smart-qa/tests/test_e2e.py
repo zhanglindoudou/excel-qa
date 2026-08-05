@@ -1,0 +1,226 @@
+# -*- coding: utf-8 -*-
+"""端到端测试：模拟 SKILL 五阶段流水线（TDD Task 7）。"""
+import json
+import os
+import sys
+
+import openpyxl
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from scripts import common, parse_excel, render_assets, validate_assets, validate_logical
+
+SAMPLES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "samples")
+
+
+def _run_pipeline(xlsx_path, work_dir, output_dir, name, analysis1, analysis2):
+    """模拟 SKILL 编排：阶段一 → 三 → 四 → 五（LLM 分析用参数注入）。"""
+    # 阶段一：结构解析
+    structure = parse_excel.parse(xlsx_path)
+    dd = common.DatasetDir(work_dir, name)
+    struct_path = dd.work_path("结构描述.json")
+    common.save_json(structure, struct_path)
+
+    # 阶段三：逻辑校验（analysis1 已由 LLM 提供且通过校验）
+    errors = validate_logical.validate(structure, analysis1)
+    assert not any(e["severity"] == "error" for e in errors), errors
+
+    # 阶段四：资产生成
+    a1_path = dd.work_path("analysis1.json")
+    a2_path = dd.work_path("analysis2.json")
+    common.save_json(analysis1, a1_path)
+    common.save_json(analysis2, a2_path)
+    render_assets.render(structure, analysis1, analysis2, output_dir, name)
+
+    # 阶段五：一致性校验
+    chunks = []
+    chunks_root = os.path.join(output_dir, name, "chunks")
+    if os.path.isdir(chunks_root):
+        for root, _dirs, files in os.walk(chunks_root):
+            for fn in files:
+                if fn == "chunk.json":
+                    chunks.append(common.load_json(os.path.join(root, fn)))
+    errs = validate_assets.validate(structure, analysis1, analysis2, chunks)
+    assert not any(e["severity"] == "error" for e in errs), errs
+
+    return os.path.join(output_dir, name)
+
+
+def _make_wide_sample(path):
+    """宽表_合并单元格.xlsx：表头非首行、合并单元格表头、宽表多列、空值与混合类型。"""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "运量统计"
+    ws.append(["2025 年度货物运量统计表"])
+    ws.append(["单位：万吨"])
+    ws.merge_cells("A3:D3")
+    ws["A3"] = "核心指标"
+    ws.append(["地区", "运量", "日期", "备注"])
+    ws.append(["华东", 120, "2025-01-01", ""])
+    ws.append(["华北", None, "2025-02-01", "含中转"])
+    ws.append(["华南", "90.5", "2025-03-01", None])
+    wb.save(str(sample_path := str(path)))
+
+
+def _make_long_sample(path):
+    """长表_合计与其中_多Sheet.xlsx：长表、合计行与其中行、多 Sheet、日期列。"""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "月度明细"
+    ws.append(["月份", "地区", "指标", "数值"])
+    ws.append(["2025-01", "华东", "运量", 100])
+    ws.append(["2025-01", "华东", "其中：铁路", 60])
+    ws.append(["2025-01", "合计", "运量", 200])
+    ws.append(["2025-02", "华北", "运量", 80])
+    ws2 = wb.create_sheet("口径说明")
+    ws2.append(["指标", "口径"])
+    ws2.append(["运量", "月度总运量"])
+    wb.save(str(path))
+
+
+def _analysis1_for_wide():
+    return {
+        "业务理解": "各地区月度运量统计",
+        "字段语义": [
+            {"列名": "地区", "业务含义": "货物流向地区", "字段类型建议": "text", "单位": None, "枚举取值": ["华东", "华北", "华南"]},
+            {"列名": "运量", "业务含义": "当月货物运量", "字段类型建议": "number", "单位": "万吨", "枚举取值": []},
+            {"列名": "日期", "业务含义": "统计月份", "字段类型建议": "date", "单位": None, "枚举取值": []},
+            {"列名": "备注", "业务含义": "补充说明", "字段类型建议": "text", "单位": None, "枚举取值": []},
+        ],
+        "候选逻辑模型": [{
+            "表名": "运量明细", "表说明": "各地区月度运量", "粒度": "地区-月份",
+            "字段": [
+                {"字段名": "地区", "来源列": "地区", "字段类型": "VARCHAR", "字段说明": "货物流向地区", "单位": None, "主键": False},
+                {"字段名": "运量", "来源列": "运量", "字段类型": "DECIMAL", "字段说明": "当月货物运量", "单位": "万吨", "主键": False},
+                {"字段名": "月份", "来源列": "日期", "字段类型": "DATE", "字段说明": "统计月份", "单位": None, "主键": True},
+                {"字段名": "备注", "来源列": "备注", "字段类型": "VARCHAR", "字段说明": "补充说明", "单位": None, "主键": False},
+            ],
+            "表关系": [],
+        }],
+        "数据处理方案": [
+            {"规则名称": "date_format", "参数": {"字段": "日期", "说明": "统一格式"}, "目标字段": "月份"},
+            {"规则名称": "trim", "参数": {"字段": "地区", "说明": "去空格"}, "目标字段": "地区"},
+        ],
+        "无依据推断说明": "",
+    }
+
+
+def _analysis2_for_wide():
+    return {
+        "数据库说明书": {
+            "整体说明": "记录各地区各月份货物运量，用于运量趋势与货物流向分析。",
+            "表清单与粒度": [{"表名": "运量明细", "表说明": "各地区月度运量", "粒度": "地区-月份"}],
+            "字段说明与用户说法映射": [
+                {"表名": "运量明细", "字段名": "地区", "字段说明": "货物流向地区", "用户说法": ["地区", "区域"], "单位": None},
+                {"表名": "运量明细", "字段名": "运量", "字段说明": "当月货物运量", "用户说法": ["运量"], "单位": "万吨"},
+                {"表名": "运量明细", "字段名": "月份", "字段说明": "统计月份", "用户说法": ["月份", "日期"], "单位": None},
+                {"表名": "运量明细", "字段名": "备注", "字段说明": "补充说明", "用户说法": ["备注"], "单位": None},
+            ],
+            "表关系": [],
+            "指标计算规则": [{"指标名": "总运量", "计算规则": "SUM(运量)", "涉及字段": ["运量"]}],
+            "字段分类": [
+                {"字段名": "地区", "分类": "维度"}, {"字段名": "运量", "分类": "度量"},
+                {"字段名": "月份", "分类": "时间"}, {"字段名": "备注", "分类": "其他"},
+            ],
+            "统计口径": [{"口径名": "月度", "说明": "按月统计"}],
+            "特殊数据处理": [{"说明": "空值保留，备注列可为空"}],
+            "时间字段": [{"字段名": "月份", "类型": "date", "格式": "YYYY-MM"}],
+            "业务词映射": [{"业务词": "区域", "标准说法": "地区"}],
+            "SQL生成规则": [{"场景": "按月查询总运量", "规则": "SELECT 月份, SUM(运量) FROM 运量明细 GROUP BY 月份"}],
+        },
+        "检索Chunk": [
+            {
+                "topic": "运量概览",
+                "标题": "各地区月度运量数据",
+                "内容": "本数据集记录了各地区各月份的货物运量，可用于分析货物流向与运量趋势。",
+                "用途说明": "回答运量、货物流向相关问题",
+            },
+            {
+                "topic": "统计口径说明",
+                "标题": "运量统计口径",
+                "内容": "运量按月度统计，以万吨为单位，空值与备注不影响统计。",
+                "用途说明": "回答统计口径相关问题",
+            },
+        ],
+        "数据库schema与入库材料": {
+            "tables": [{
+                "表名": "运量明细", "表说明": "各地区月度运量",
+                "columns": [
+                    {"字段名": "地区", "字段类型": "VARCHAR", "是否可空": True, "主键": False, "默认值": None, "说明": "货物流向地区", "源列": "地区"},
+                    {"字段名": "运量", "字段类型": "DECIMAL", "是否可空": True, "主键": False, "默认值": None, "说明": "当月货物运量", "源列": "运量"},
+                    {"字段名": "月份", "字段类型": "DATE", "是否可空": False, "主键": True, "默认值": None, "说明": "统计月份", "源列": "日期"},
+                    {"字段名": "备注", "字段类型": "VARCHAR", "是否可空": True, "主键": False, "默认值": None, "说明": "补充说明", "源列": "备注"},
+                ],
+                "表关系": [],
+            }],
+            "清洗规则": [
+                {"表名": "运量明细", "字段名": "月份", "规则": "date_format", "说明": "统一日期格式"},
+                {"表名": "运量明细", "字段名": "地区", "规则": "trim", "说明": "去除首尾空格"},
+            ],
+        },
+        "处理说明": "端到端测试样例",
+    }
+
+
+def test_e2e_full_pipeline(tmp_path):
+    """端到端全流程：产出 6+N 资产齐全。"""
+    xlsx = tmp_path / "宽表.xlsx"
+    _make_wide_sample(xlsx)
+    out_root = _run_pipeline(str(xlsx), str(tmp_path / "work"), str(tmp_path / "output"),
+                             "宽表样例", _analysis1_for_wide(), _analysis2_for_wide())
+    files = os.listdir(out_root)
+    for f in ["database-spec.md", "database_metadata.json", "database_schema.json",
+              "assets-index.json", "校验报告.md", "处理报告.md", "chunks"]:
+        assert f in files, f"缺失资产: {f}"
+
+
+def test_e2e_create_sql_has_if_not_exists(tmp_path):
+    xlsx = tmp_path / "宽表.xlsx"
+    _make_wide_sample(xlsx)
+    out_root = _run_pipeline(str(xlsx), str(tmp_path / "work"), str(tmp_path / "output"),
+                             "宽表样例", _analysis1_for_wide(), _analysis2_for_wide())
+    schema = json.load(open(os.path.join(out_root, "database_schema.json"), encoding="utf-8"))
+    assert schema["tables"][0]["create_sql"].startswith("CREATE TABLE IF NOT EXISTS")
+
+
+def test_e2e_chunk_retrievable(tmp_path):
+    """Chunk 可被样例 query 命中并可回溯说明书与索引。"""
+    xlsx = tmp_path / "宽表.xlsx"
+    _make_wide_sample(xlsx)
+    out_root = _run_pipeline(str(xlsx), str(tmp_path / "work"), str(tmp_path / "output"),
+                             "宽表样例", _analysis1_for_wide(), _analysis2_for_wide())
+    chunks = []
+    chunks_root = os.path.join(out_root, "chunks")
+    for root, _dirs, files in os.walk(chunks_root):
+        for fn in files:
+            if fn == "chunk.json":
+                chunks.append(json.load(open(os.path.join(root, fn), encoding="utf-8")))
+    # query 命中
+    hits = [c for c in chunks if "运量" in c["内容"]]
+    assert hits, "样例 query「运量」应命中 Chunk"
+    hit = hits[0]
+    # 元数据回溯
+    assert hit["来源Excel"] == "宽表.xlsx"
+    assert hit["关联说明书"] == "database-spec.md"
+    assert os.path.exists(os.path.join(out_root, hit["关联说明书"]))
+    index = json.load(open(os.path.join(out_root, "assets-index.json"), encoding="utf-8"))
+    assert hit["topic"] in [c["topic"] for c in index["chunks"]]
+
+
+def test_e2e_breakpoint_resume(tmp_path, capsys):
+    """断点续跑：二次运行已存在资产被跳过。"""
+    xlsx = tmp_path / "宽表.xlsx"
+    _make_wide_sample(xlsx)
+    a1, a2 = _analysis1_for_wide(), _analysis2_for_wide()
+    _run_pipeline(str(xlsx), str(tmp_path / "work"), str(tmp_path / "output"),
+                  "宽表样例", a1, a2)
+    capsys.readouterr()  # 清空
+    _run_pipeline(str(xlsx), str(tmp_path / "work"), str(tmp_path / "output"),
+                  "宽表样例", a1, a2)
+    assert "已存在，跳过" in capsys.readouterr().out
+
+
+def test_samples_exist():
+    """samples/ 下两个样例文件必须存在（提交为二进制资产）。"""
+    assert os.path.exists(os.path.join(SAMPLES, "宽表_合并单元格.xlsx"))
+    assert os.path.exists(os.path.join(SAMPLES, "长表_合计与其中_多Sheet.xlsx"))
