@@ -30,6 +30,13 @@ docs/openspec/changes/*/.comet/state-events.jsonl
 docs/openspec/changes/*/.comet/artifacts.json
 docs/openspec/changes/*/.comet/context.md
 docs/openspec/changes/*/.comet/skill-snapshots/
+docs/openspec/changes/archive/**/.comet/trajectory.jsonl
+docs/openspec/changes/archive/**/.comet/checkpoint.json
+docs/openspec/changes/archive/**/.comet/run-state.json
+docs/openspec/changes/archive/**/.comet/state-events.jsonl
+docs/openspec/changes/archive/**/.comet/artifacts.json
+docs/openspec/changes/archive/**/.comet/context.md
+docs/openspec/changes/archive/**/.comet/skill-snapshots/
 
 # 操作系统
 .DS_Store

@@ -1,3 +1,7 @@
+---
+archived-with: 2026-08-05-excel-smart-qa-skill
+status: final
+---
 ﻿---
 change: excel-smart-qa-skill
 design-doc: docs/superpowers/specs/2026-08-04-excel-smart-qa-design.md

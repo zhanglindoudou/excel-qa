@@ -2,6 +2,8 @@
 comet_change: excel-smart-qa-skill
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-08-05-excel-smart-qa-skill
+status: final
 ---
 
 # Excel 智能问数 Skill — 深度技术设计
