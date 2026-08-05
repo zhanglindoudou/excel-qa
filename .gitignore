@@ -15,6 +15,9 @@ venv/
 # 工具索引/本地状态
 .codegraph/
 
+# 会话续跑机器状态
+.omo/run-continuation/
+
 # Comet Classic 机器运行态（change 级 runtime，不入版本控制；handoff/ 与 .comet.yaml 保留提交）
 .comet/current-change.json
 docs/openspec/changes/*/.comet/trajectory.jsonl
