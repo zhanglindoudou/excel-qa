@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://excel-smart-qa/schemas/schema_analysis1.json",
+  "title": "分析1 结构化输出",
+  "description": "LLM 第一次分析的结构化结果。约束：引用闭合（列名/Sheet 名必须真实存在于结构描述）、清洗规则仅在白名单内、禁止代码、不得出现结构描述之外的源列。",
+  "type": "object",
+  "required": ["业务理解", "字段语义", "候选逻辑模型", "数据处理方案"],
+  "additionalProperties": true,
+  "properties": {
+    "业务理解": {
+      "type": "string",
+      "description": "对整个 Excel 数据集业务含义的理解。"
+    },
+    "表头确认": {
+      "type": "object",
+      "properties": {
+        "表头行号": { "type": ["integer", "null"], "minimum": 1, "description": "确认的表头行号（1-based）；与结构描述不一致时给出修正值，一致则为 null" },
+        "列名修正": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["原列名", "修正为"],
+            "properties": {
+              "原列名": { "type": "string", "description": "结构描述中的原列名，必须真实存在" },
+              "修正为": { "type": "string", "description": "修正后的列名（如去除序号/清理符号）" }
+            }
+          }
+        }
+      }
+    },
+    "字段语义": {
+      "type": "array",
+      "description": "每个源列的业务语义解释。列名必须真实存在于结构描述。",
+      "items": {
+        "type": "object",
+        "required": ["列名", "业务含义", "字段类型建议"],
+        "properties": {
+          "列名": { "type": "string" },
+          "业务含义": { "type": "string" },
+          "字段类型建议": { "enum": ["text", "number", "date", "boolean", "mixed"] },
+          "单位": { "type": ["string", "null"] },
+          "枚举取值": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "候选逻辑模型": {
+      "type": "array",
+      "description": "候选逻辑表集合，含完整 schema 数据（表名/表结构/字段名/字段说明），作为说明书生成的字段级基础。",
+      "items": {
+        "type": "object",
+        "required": ["表名", "表说明", "粒度", "字段"],
+        "properties": {
+          "表名": { "type": "string" },
+          "表说明": { "type": "string" },
+          "粒度": { "type": "string", "description": "一行数据代表什么（如 地区-月份）" },
+          "字段": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["字段名", "来源列", "字段类型", "字段说明"],
+              "properties": {
+                "字段名": { "type": "string" },
+                "来源列": { "type": "string", "description": "必须真实存在于结构描述" },
+                "字段类型": { "type": "string", "description": "SQL 类型：VARCHAR/INT/DECIMAL/DATE/DATETIME/BOOLEAN/TEXT" },
+                "字段说明": { "type": "string" },
+                "单位": { "type": ["string", "null"] },
+                "主键": { "type": "boolean" }
+              }
+            }
+          },
+          "表关系": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["关联表", "关联方式", "说明"],
+              "properties": {
+                "关联表": { "type": "string", "description": "必须存在于候选逻辑模型" },
+                "关联方式": { "type": "string" },
+                "说明": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "数据处理方案": {
+      "type": "array",
+      "description": "数据清洗规则集合：仅规则名称与参数，禁止代码。",
+      "items": {
+        "type": "object",
+        "required": ["规则名称", "参数", "目标字段"],
+        "additionalProperties": false,
+        "properties": {
+          "规则名称": {
+            "enum": ["trim", "date_format", "currency_unify", "percent_convert", "empty_policy", "unit_unify", "enum_map"]
+          },
+          "参数": {
+            "type": "object",
+            "required": ["字段", "说明"],
+            "additionalProperties": true,
+            "properties": {
+              "字段": { "type": "string", "description": "作用源列，必须真实存在于结构描述" },
+              "说明": { "type": "string" }
+            }
+          },
+          "目标字段": { "type": "string", "description": "清洗结果写入的逻辑字段名" }
+        }
+      }
+    },
+    "无依据推断说明": {
+      "type": "string",
+      "description": "如实标注无结构依据的推断内容；若全部有依据则为空字符串。"
+    }
+  }
+}
