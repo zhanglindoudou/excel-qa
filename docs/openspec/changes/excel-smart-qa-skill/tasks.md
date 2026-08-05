@@ -29,14 +29,14 @@
 
 ## 5. 阶段四：LLM 第二次分析（知识资产生成）
 
-- [ ] 5.1 在 prompts/ 下编写分析 2 prompt 模板（独立文件，可单独调参）：数据库说明书覆盖完整章节（整体说明/表清单与粒度/字段说明与用户说法映射/单位/表关系/指标计算规则/字段分类/统计口径/特殊数据处理/时间字段/业务词映射/SQL 生成规则）+ 检索 Chunk + 数据库 schema/入库材料
-- [ ] 5.2 定义分析 2 返回 JSON Schema 与程序解析逻辑
-- [ ] 5.3 实现基于程序确认结果生成数据库说明书、检索 Chunk、数据库 schema 与入库材料（禁止引入编造信息）
-- [ ] 5.4 实现数据库说明书双份渲染输出：人读版 database-spec.md + LLM 版 database_metadata.json（内容一致）
-- [ ] 5.5 实现检索 Chunk：描述对应 Excel 的业务用途（做什么的）与尽可能全面的覆盖信息，内容不含数据库/表/字段等 schema 细节
-- [ ] 5.6 实现 Chunk 与说明书一一对应：携带来源 Excel 与关联说明书元数据，为每个 Chunk 输出 JSON（chunks/<topic>/chunk.json，仅 JSON）
-- [ ] 5.7 实现数据库 schema 与入库材料输出：database_schema.json（建表定义 + 源列↔库字段↔类型/单位/清洗映射）
-- [ ] 5.8 实现材料对应关系索引输出：assets-index.json（来源 Excel↔Chunk↔说明书↔schema 映射，将来可入库/向量库）
+- [x] 5.1 在 prompts/ 下编写分析 2 prompt 模板（独立文件，可单独调参）：数据库说明书覆盖完整章节（整体说明/表清单与粒度/字段说明与用户说法映射/单位/表关系/指标计算规则/字段分类/统计口径/特殊数据处理/时间字段/业务词映射/SQL 生成规则）+ 检索 Chunk + 数据库 schema/入库材料
+- [x] 5.2 定义分析 2 返回 JSON Schema 与程序解析逻辑
+- [x] 5.3 实现基于程序确认结果生成数据库说明书、检索 Chunk、数据库 schema 与入库材料（禁止引入编造信息）
+- [x] 5.4 实现数据库说明书双份渲染输出：人读版 database-spec.md + LLM 版 database_metadata.json（内容一致）
+- [x] 5.5 实现检索 Chunk：描述对应 Excel 的业务用途（做什么的）与尽可能全面的覆盖信息，内容不含数据库/表/字段等 schema 细节
+- [x] 5.6 实现 Chunk 与说明书一一对应：携带来源 Excel 与关联说明书元数据，为每个 Chunk 输出 JSON（chunks/<topic>/chunk.json，仅 JSON）
+- [x] 5.7 实现数据库 schema 与入库材料输出：database_schema.json（建表定义 + 源列↔库字段↔类型/单位/清洗映射）
+- [x] 5.8 实现材料对应关系索引输出：assets-index.json（来源 Excel↔Chunk↔说明书↔schema 映射，将来可入库/向量库）
 
 ## 6. 阶段五：知识资产一致性校验
 
