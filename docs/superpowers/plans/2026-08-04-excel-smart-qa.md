@@ -1,4 +1,4 @@
----
+﻿---
 change: excel-smart-qa-skill
 design-doc: docs/superpowers/specs/2026-08-04-excel-smart-qa-design.md
 base-ref: fbd567107051c3d4c79a6a6d7ac3e36e6536a766
@@ -88,7 +88,7 @@ base-ref: fbd567107051c3d4c79a6a6d7ac3e36e6536a766
 
 ---
 
-### Task 1: Skill 骨架与依赖（tasks.md 1.1-1.4）
+- [x] Task 1: Skill 骨架与依赖（tasks.md 1.1-1.4）
 
 **Files:**
 - Create: `.opencode/skills/excel-smart-qa/__init__.py`（空）
@@ -122,7 +122,7 @@ base-ref: fbd567107051c3d4c79a6a6d7ac3e36e6536a766
 
 ---
 
-### Task 2: 阶段一——Excel 客观结构解析（tasks.md 2.1-2.5）
+- [ ] Task 2: 阶段一——Excel 客观结构解析（tasks.md 2.1-2.5）
 
 **Files:**
 - Create: `.opencode/skills/excel-smart-qa/scripts/parse_excel.py`
@@ -158,7 +158,7 @@ base-ref: fbd567107051c3d4c79a6a6d7ac3e36e6536a766
 
 ---
 
-### Task 3: 阶段二——LLM 分析1 提示词与 JSON Schema（tasks.md 3.1-3.3）
+- [ ] Task 3: 阶段二——LLM 分析1 提示词与 JSON Schema（tasks.md 3.1-3.3）
 
 **Files:**
 - Create: `.opencode/skills/excel-smart-qa/prompts/分析1.prompt.md`
@@ -201,7 +201,7 @@ base-ref: fbd567107051c3d4c79a6a6d7ac3e36e6536a766
 
 ---
 
-### Task 4: 阶段三——程序校验与自动修正（tasks.md 4.1-4.5）
+- [ ] Task 4: 阶段三——程序校验与自动修正（tasks.md 4.1-4.5）
 
 **Files:**
 - Create: `.opencode/skills/excel-smart-qa/scripts/validate_logical.py`
@@ -242,7 +242,7 @@ base-ref: fbd567107051c3d4c79a6a6d7ac3e36e6536a766
 
 ---
 
-### Task 5: 阶段四——LLM 分析2 与知识资产生成（tasks.md 5.1-5.8）
+- [ ] Task 5: 阶段四——LLM 分析2 与知识资产生成（tasks.md 5.1-5.8）
 
 **Files:**
 - Create: `.opencode/skills/excel-smart-qa/prompts/分析2.prompt.md`
@@ -315,7 +315,7 @@ base-ref: fbd567107051c3d4c79a6a6d7ac3e36e6536a766
 
 ---
 
-### Task 6: 阶段五——知识资产一致性校验（tasks.md 6.1-6.3）
+- [ ] Task 6: 阶段五——知识资产一致性校验（tasks.md 6.1-6.3）
 
 **Files:**
 - Create: `.opencode/skills/excel-smart-qa/scripts/validate_assets.py`
@@ -340,7 +340,7 @@ base-ref: fbd567107051c3d4c79a6a6d7ac3e36e6536a766
 
 ---
 
-### Task 7: 收尾与端到端验证（tasks.md 7.1-7.4）
+- [ ] Task 7: 收尾与端到端验证（tasks.md 7.1-7.4）
 
 **Files:**
 - Create: `.opencode/skills/excel-smart-qa/samples/宽表_合并单元格.xlsx`

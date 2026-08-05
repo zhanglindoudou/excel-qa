@@ -1,9 +1,9 @@
-## 1. Skill 骨架与依赖
+﻿## 1. Skill 骨架与依赖
 
-- [ ] 1.1 创建 `.opencode/skills/excel-smart-qa/` 目录结构（SKILL.md、prompts/、scripts/、templates/、output/）
-- [ ] 1.2 编写 SKILL.md：opencode 会话内编排五阶段流水线（确定性步骤调用 Python 脚本、LLM 步骤由会话模型承担），描述触发条件、输入输出与使用说明
-- [ ] 1.3 声明 Python 依赖（openpyxl、pandas）并实现依赖安装/检查脚本
-- [ ] 1.4 建立 prompts/ 提示词模块：分析1、分析2、修正提示词各自独立成文件，文档化独立调参入口
+- [x] 1.1 创建 `.opencode/skills/excel-smart-qa/` 目录结构（SKILL.md、prompts/、scripts/、templates/、output/）
+- [x] 1.2 编写 SKILL.md：opencode 会话内编排五阶段流水线（确定性步骤调用 Python 脚本、LLM 步骤由会话模型承担），描述触发条件、输入输出与使用说明
+- [x] 1.3 声明 Python 依赖（openpyxl、pandas）并实现依赖安装/检查脚本
+- [x] 1.4 建立 prompts/ 提示词模块：分析1、分析2、修正提示词各自独立成文件，文档化独立调参入口
 
 ## 2. 阶段一：Excel 结构解析（程序）
 
