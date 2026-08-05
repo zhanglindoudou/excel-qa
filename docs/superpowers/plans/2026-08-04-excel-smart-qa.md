@@ -201,7 +201,7 @@ base-ref: fbd567107051c3d4c79a6a6d7ac3e36e6536a766
 
 ---
 
-- [ ] Task 4: 阶段三——程序校验与自动修正（tasks.md 4.1-4.5）
+- [x] Task 4: 阶段三——程序校验与自动修正（tasks.md 4.1-4.5）
 
 **Files:**
 - Create: `.opencode/skills/excel-smart-qa/scripts/validate_logical.py`
