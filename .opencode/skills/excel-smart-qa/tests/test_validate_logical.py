@@ -1,0 +1,158 @@
+# -*- coding: utf-8 -*-
+"""阶段三 程序校验的测试（TDD Task 4）。"""
+import json
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from scripts import validate_logical
+
+
+def _structure():
+    """最小结构描述：两列，地区（2 唯一值/2 行）+ 运量（数值）。"""
+    return {
+        "file": {"path": "t.xlsx", "name": "t.xlsx"},
+        "sheets": [{
+            "name": "主表",
+            "header_row": 1,
+            "columns": [{"name": "地区", "col_idx": 0}, {"name": "运量", "col_idx": 1}],
+            "data_range": {"start_row": 2, "end_row": 3, "start_col": 1, "end_col": 2},
+            "merged_cells": [],
+            "fields": {
+                "地区": {"type": "text", "samples": ["华东", "华北"], "null_rate": 0.0,
+                         "unique_count": 2, "min": None, "max": None},
+                "运量": {"type": "number", "samples": [120, 90], "null_rate": 0.0,
+                         "unique_count": 2, "min": 90, "max": 120},
+            },
+        }],
+        "total_rows": 2,
+    }
+
+
+def _analysis(**overrides):
+    """最小合法 analysis1。"""
+    a = {
+        "业务理解": "各地区运量",
+        "字段语义": [
+            {"列名": "地区", "业务含义": "地区", "字段类型建议": "text", "单位": None, "枚举取值": ["华东", "华北"]},
+            {"列名": "运量", "业务含义": "运量", "字段类型建议": "number", "单位": "万吨", "枚举取值": []},
+        ],
+        "候选逻辑模型": [{
+            "表名": "运量表", "表说明": "各地区运量", "粒度": "地区",
+            "字段": [
+                {"字段名": "地区", "来源列": "地区", "字段类型": "VARCHAR", "字段说明": "地区", "单位": None, "主键": True},
+                {"字段名": "运量", "来源列": "运量", "字段类型": "DECIMAL", "字段说明": "运量", "单位": "万吨", "主键": False},
+            ],
+            "表关系": [],
+        }],
+        "数据处理方案": [],
+        "无依据推断说明": "",
+    }
+    a.update(overrides)
+    return a
+
+
+def _errors(structure=None, analysis=None):
+    return validate_logical.validate(structure or _structure(), analysis or _analysis())
+
+
+def _msgs(errors):
+    return [e["message"] for e in errors]
+
+
+# ---- 4.1 字段/引用/类型校验 ----
+
+def test_unknown_source_column():
+    a = _analysis()
+    a["字段语义"][0]["列名"] = "不存在的列"
+    errors = _errors(analysis=a)
+    assert any("不存在的列" in m and "源列" in m for m in _msgs(errors))
+    assert any(e["severity"] == "error" for e in errors)
+
+
+def test_unknown_sheet_ok_if_no_sheet_ref():
+    """analysis 不引用 Sheet 时无 Sheet 相关错误（引用闭合只查存在的引用）。"""
+    errors = _errors()
+    assert not any("Sheet" in m for m in _msgs(errors))
+
+
+def test_type_mismatch():
+    a = _analysis()
+    a["字段语义"][1]["字段类型建议"] = "text"  # 结构描述推断 number
+    errors = _errors(analysis=a)
+    assert any("类型不一致" in m for m in _msgs(errors))
+
+
+def test_cleaning_rule_references_unknown_column():
+    a = _analysis()
+    a["数据处理方案"] = [{"规则名称": "trim", "参数": {"字段": "幽灵列", "说明": "x"}, "目标字段": "运量"}]
+    errors = _errors(analysis=a)
+    assert any("幽灵列" in m for m in _msgs(errors))
+
+
+# ---- 4.2 主键/表关系/白名单 ----
+
+def test_primary_key_not_unique():
+    st = _structure()
+    st["sheets"][0]["fields"]["地区"]["unique_count"] = 1  # 2 行仅 1 唯一值
+    a = _analysis()  # 主键 = 地区
+    errors = _errors(structure=st, analysis=a)
+    assert any("主键不唯一" in m for m in _msgs(errors))
+
+
+def test_table_relation_closure():
+    a = _analysis()
+    a["候选逻辑模型"][0]["表关系"] = [{"关联表": "不存在的表", "关联方式": "1:N", "说明": "x"}]
+    errors = _errors(analysis=a)
+    assert any("不存在的表" in m and "表" in m for m in _msgs(errors))
+
+
+def test_cleaning_rule_not_in_whitelist():
+    a = _analysis()
+    a["数据处理方案"] = [{"规则名称": "drop_duplicate", "参数": {"字段": "地区", "说明": "x"}, "目标字段": "地区"}]
+    errors = _errors(analysis=a)
+    assert any("白名单" in m for m in _msgs(errors))
+
+
+# ---- 4.3 无依据推断检测 ----
+
+def test_no_basis_inference_flagged():
+    a = _analysis()
+    a["字段语义"][0]["业务含义"] = "根据历史趋势推算的未来预测值"  # 结构描述无依据
+    a["无依据推断说明"] = ""
+    errors = _errors(analysis=a)
+    assert any("无依据推断" in m for m in _msgs(errors))
+
+
+def test_documented_inference_ok():
+    a = _analysis()
+    a["字段语义"][0]["业务含义"] = "根据历史趋势推算的未来预测值"
+    a["无依据推断说明"] = "「未来预测值」为推断，无结构依据"
+    errors = _errors(analysis=a)
+    assert not any("无依据推断" in m for m in _msgs(errors))
+
+
+# ---- 4.4 校验报告 ----
+
+def test_report_text_includes_round_and_errors(tmp_path):
+    st = _structure()
+    a = _analysis()
+    a["字段语义"][0]["列名"] = "幽灵列"
+    errors = _errors(structure=st, analysis=a)
+    report = validate_logical.render_report(st, a, errors, round_no=2)
+    assert "第 2 轮" in report
+    assert "幽灵列" in report
+
+
+def test_validate_returns_clean_for_valid():
+    errors = _errors()
+    assert errors == []
+
+
+# ---- 4.5 修正循环（SKILL 编排辅助函数）----
+
+def test_max_correction_rounds_constant():
+    assert validate_logical.MAX_CORRECTION_ROUNDS == 3
