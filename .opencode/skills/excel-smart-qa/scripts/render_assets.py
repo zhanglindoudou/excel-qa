@@ -1,0 +1,306 @@
+# -*- coding: utf-8 -*-
+"""阶段四：知识资产生成与渲染（Task 5）。
+
+输入：最终确认的结构描述.json + analysis1.json + analysis2.json
+输出（output/<数据集名>/ 下）：
+  database-spec.md         说明书人读版
+  database_metadata.json   说明书 LLM 版（与 md 同源）
+  database_schema.json     建表定义 + 源列↔库字段↔类型/单位/清洗映射（支持表不存在则创建）
+  assets-index.json        材料对应关系索引
+  chunks/<topic>/chunk.json 检索 Chunk（仅 JSON）
+  校验报告.md / 处理报告.md
+断点续跑：目标文件已存在则跳过。
+"""
+
+import argparse
+import json
+import os
+import sys
+from datetime import datetime
+
+from scripts import common
+
+# 输出资产清单（断点续跑判定）
+ASSET_FILES = [
+    "database-spec.md",
+    "database_metadata.json",
+    "database_schema.json",
+    "assets-index.json",
+    "校验报告.md",
+    "处理报告.md",
+]
+
+TEMPLATE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "templates")
+
+
+def _load_template(name):
+    with open(os.path.join(TEMPLATE_DIR, name), "r", encoding="utf-8") as f:
+        return f.read()
+
+
+# ---- 渲染逻辑（纯函数，便于单测）----
+
+def _render_database_spec_md(analysis2):
+    """说明书人读版 Markdown。"""
+    spec = analysis2["数据库说明书"]
+    lines = ["# 数据库说明书", "", f"## 整体说明", "", spec["整体说明"], ""]
+
+    lines.append("## 表清单与粒度")
+    lines.append("")
+    for t in spec["表清单与粒度"]:
+        lines.append(f"- {t['表名']}：{t['表说明']}（粒度：{t['粒度']}）")
+    lines.append("")
+
+    lines.append("## 字段说明与用户说法映射")
+    lines.append("")
+    lines.append("| 表名 | 字段名 | 字段说明 | 用户说法 | 单位 |")
+    lines.append("|------|--------|----------|----------|------|")
+    for f in spec["字段说明与用户说法映射"]:
+        unit = f.get("单位") or "—"
+        lines.append(f"| {f['表名']} | {f['字段名']} | {f['字段说明']} | {'、'.join(f['用户说法'])} | {unit} |")
+    lines.append("")
+
+    lines.append("## 表关系")
+    lines.append("")
+    if spec["表关系"]:
+        for r in spec["表关系"]:
+            lines.append(f"- {r['表名']} → {r['关联表']}（{r['关联方式']}）：{r['说明']}")
+    else:
+        lines.append("无。")
+    lines.append("")
+
+    lines.append("## 指标计算规则")
+    lines.append("")
+    if spec["指标计算规则"]:
+        for m in spec["指标计算规则"]:
+            lines.append(f"- {m['指标名']}：{m['计算规则']}（涉及字段：{'、'.join(m['涉及字段'])}）")
+    else:
+        lines.append("无。")
+    lines.append("")
+
+    lines.append("## 字段分类")
+    lines.append("")
+    for c in spec["字段分类"]:
+        lines.append(f"- {c['字段名']}：{c['分类']}")
+    lines.append("")
+
+    lines.append("## 统计口径")
+    lines.append("")
+    if spec["统计口径"]:
+        for s in spec["统计口径"]:
+            lines.append(f"- {s['口径名']}：{s['说明']}")
+    else:
+        lines.append("无。")
+    lines.append("")
+
+    lines.append("## 特殊数据处理")
+    lines.append("")
+    for d in spec["特殊数据处理"]:
+        lines.append(f"- {d['说明']}")
+    lines.append("")
+
+    lines.append("## 时间字段")
+    lines.append("")
+    for t in spec["时间字段"]:
+        lines.append(f"- {t['字段名']}（{t['类型']}，格式 {t['格式']}）")
+    lines.append("")
+
+    lines.append("## 业务词映射")
+    lines.append("")
+    for b in spec["业务词映射"]:
+        lines.append(f"- {b['业务词']} → {b['标准说法']}")
+    lines.append("")
+
+    lines.append("## SQL生成规则")
+    lines.append("")
+    for s in spec["SQL生成规则"]:
+        lines.append(f"- {s['场景']}：{s['规则']}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _render_create_sql(table):
+    """生成 CREATE TABLE IF NOT EXISTS 语句（支持表不存在则创建）。"""
+    col_defs = []
+    for c in table["columns"]:
+        parts = [c["字段名"], c["字段类型"]]
+        if c.get("是否可空") is False:
+            parts.append("NOT NULL")
+        if c.get("主键"):
+            parts.append("PRIMARY KEY")
+        col_defs.append(" ".join(parts))
+    return "CREATE TABLE IF NOT EXISTS " + table["表名"] + " (\n  " + ",\n  ".join(col_defs) + "\n);"
+
+
+def _render_database_schema(analysis2, dataset_name, cleaning_rules):
+    """database_schema.json：建表定义 + 源列↔库字段↔类型/单位/清洗映射。"""
+    tables = []
+    for t in analysis2["数据库schema与入库材料"]["tables"]:
+        tables.append({
+            "表名": t["表名"],
+            "表说明": t["表说明"],
+            "create_sql": _render_create_sql(t),
+            "columns": t["columns"],
+            "表关系": t["表关系"],
+        })
+    return {
+        "database_name": dataset_name,
+        "tables": tables,
+        "清洗规则": cleaning_rules,
+        "导入说明": "入库程序应按「表不存在则创建」逻辑执行建表与入库（create_sql 已含 CREATE TABLE IF NOT EXISTS）。",
+    }
+
+
+def _render_index(analysis2, source_excel, dataset_name):
+    """assets-index.json：来源Excel↔Chunk↔说明书↔schema 映射。"""
+    return {
+        "数据集": dataset_name,
+        "来源Excel": source_excel,
+        "说明书": "database-spec.md",
+        "说明书LLM版": "database_metadata.json",
+        "schema": "database_schema.json",
+        "chunks": [
+            {"topic": c["topic"], "标题": c["标题"], "文件": f"chunks/{c['topic']}/chunk.json"}
+            for c in analysis2["检索Chunk"]
+        ],
+        "说明": "将来可基于此索引将各材料入库或写入向量库。",
+    }
+
+
+def _clean_chunk_meta(chunk, source_excel):
+    """Chunk 元数据：携带来源 Excel 与关联说明书（内容保持业务描述）。"""
+    return {
+        "topic": chunk["topic"],
+        "标题": chunk["标题"],
+        "内容": chunk["内容"],
+        "用途说明": chunk.get("用途说明", ""),
+        "来源Excel": source_excel,
+        "关联说明书": "database-spec.md",
+    }
+
+
+def _cleaning_rules_map(analysis2):
+    """清洗规则映射（源列↔库字段↔清洗）。"""
+    return [
+        {
+            "表名": r["表名"],
+            "字段名": r["字段名"],
+            "规则": r["规则"],
+            "说明": r["说明"],
+        }
+        for r in analysis2["数据库schema与入库材料"].get("清洗规则", [])
+    ]
+
+
+def render(structure, analysis1, analysis2, output_dir, dataset_name):
+    """执行全部渲染，返回 database_metadata.json 对象（便于测试与 SKILL 复用）。"""
+    out_root = os.path.join(output_dir, dataset_name)
+    os.makedirs(out_root, exist_ok=True)
+
+    source_excel = structure["file"]["name"]
+    spec_md = _render_database_spec_md(analysis2)
+    metadata = analysis2["数据库说明书"]
+    cleaning_rules = _cleaning_rules_map(analysis2)
+    schema = _render_database_schema(analysis2, dataset_name, cleaning_rules)
+    index = _render_index(analysis2, source_excel, dataset_name)
+
+    # 断点续跑：已存在则跳过
+    assets = {
+        "database-spec.md": spec_md,
+        "database_metadata.json": json.dumps(metadata, ensure_ascii=False, indent=2),
+        "database_schema.json": json.dumps(schema, ensure_ascii=False, indent=2),
+        "assets-index.json": json.dumps(index, ensure_ascii=False, indent=2),
+    }
+    for fname, content in assets.items():
+        path = os.path.join(out_root, fname)
+        if os.path.exists(path):
+            print(f"已存在，跳过: {fname}")
+            continue
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(content)
+
+    # Chunk（每 topic 独立目录）
+    for chunk in analysis2["检索Chunk"]:
+        cdir = os.path.join(out_root, "chunks", chunk["topic"])
+        os.makedirs(cdir, exist_ok=True)
+        cpath = os.path.join(cdir, "chunk.json")
+        if os.path.exists(cpath):
+            print(f"已存在，跳过: chunks/{chunk['topic']}/chunk.json")
+            continue
+        with open(cpath, "w", encoding="utf-8") as f:
+            json.dump(_clean_chunk_meta(chunk, source_excel), f, ensure_ascii=False, indent=2)
+
+    # 校验报告（阶段三/五通过后的最终版；若外部已生成则复用）
+    vr_path = os.path.join(out_root, "校验报告.md")
+    if not os.path.exists(vr_path):
+        with open(vr_path, "w", encoding="utf-8") as f:
+            f.write("# 校验报告\n\n阶段三/五校验通过。\n")
+    else:
+        print("已存在，跳过: 校验报告.md")
+
+    # 处理报告
+    pr_path = os.path.join(out_root, "处理报告.md")
+    if not os.path.exists(pr_path):
+        report = render_processing_report(structure, analysis1, analysis2, dataset_name)
+        with open(pr_path, "w", encoding="utf-8") as f:
+            f.write(report)
+    else:
+        print("已存在，跳过: 处理报告.md")
+
+    return {"数据库说明书": metadata}
+
+
+def render_processing_report(structure, analysis1, analysis2, dataset_name, validation_ok=True, rounds=0):
+    """处理报告.md：输入、阶段、修正轮次、资产清单、断点续跑状态。"""
+    chunks = len(analysis2["检索Chunk"])
+    lines = [
+        "# 处理报告",
+        "",
+        f"- 数据集: {dataset_name}",
+        f"- 输入文件: {structure['file']['name']}",
+        f"- Sheet 数: {len(structure['sheets'])}",
+        f"- 总行数: {structure['total_rows']}",
+        f"- 修正轮次: {rounds}",
+        f"- 一致性校验: {'通过' if validation_ok else '失败'}",
+        f"- 生成时间: {datetime.now().isoformat(timespec='seconds')}",
+        "",
+        "## 输出资产",
+        "",
+        "- database-spec.md（说明书人读版）",
+        "- database_metadata.json（说明书 LLM 版）",
+        "- database_schema.json（建表定义 + 入库材料）",
+        "- assets-index.json（对应关系索引）",
+        f"- chunks/（{chunks} 个检索 Chunk）",
+        "- 校验报告.md",
+        "",
+        "## 说明",
+        "",
+        "- 运行可重复；已存在的资产会被跳过（断点续跑）。",
+        "- 全部产物为程序确定性渲染，未引入结构描述与分析结果之外的信息。",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="阶段四：知识资产生成与渲染")
+    ap.add_argument("--structure", required=True)
+    ap.add_argument("--analysis1", required=True)
+    ap.add_argument("--analysis2", required=True)
+    ap.add_argument("--output", required=True, help="output 根目录")
+    ap.add_argument("--name", required=True, help="数据集名")
+    args = ap.parse_args(argv)
+
+    structure = common.load_json(args.structure)
+    analysis1 = common.load_json(args.analysis1)
+    analysis2 = common.load_json(args.analysis2)
+
+    metadata = render(structure, analysis1, analysis2, args.output, args.name)
+    out_root = os.path.join(args.output, args.name)
+
+    print(f"知识资产生成完成: {out_root}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

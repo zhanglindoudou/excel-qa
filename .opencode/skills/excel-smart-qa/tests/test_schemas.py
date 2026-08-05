@@ -112,3 +112,101 @@ def test_analysis1_valid_sample_passes():
         "无依据推断说明": "",
     }
     assert v.is_valid(good)
+
+
+# ---- 5.1 schema_analysis2 基础 ----
+
+def test_schema_analysis2_valid_json():
+    schema = _load_schema("schema_analysis2.json")
+    assert isinstance(schema, dict)
+    assert schema.get("$schema", "").startswith("https://json-schema.org/draft/2020-12")
+
+
+def test_schema_analysis2_jsonschema_valid():
+    schema = _load_schema("schema_analysis2.json")
+    jsonschema.Draft202012Validator.check_schema(schema)
+
+
+def test_analysis2_required_fields():
+    schema = _load_schema("schema_analysis2.json")
+    required = set(schema.get("required", []))
+    assert {"数据库说明书", "检索Chunk", "数据库schema与入库材料", "处理说明"} <= required
+
+
+def test_analysis2_sql_type_enum():
+    """schema 字段类型限定 SQL 类型 enum。"""
+    schema = _load_schema("schema_analysis2.json")
+    cols = schema["properties"]["数据库schema与入库材料"]["properties"]["tables"]["items"]["properties"]["columns"]["items"]
+    assert "enum" in cols["properties"]["字段类型"]
+    sql_types = set(cols["properties"]["字段类型"]["enum"])
+    assert {"VARCHAR", "INT", "DECIMAL", "DATE", "DATETIME", "BOOLEAN", "TEXT"} <= sql_types
+
+
+def test_analysis2_valid_sample_passes():
+    """合法的 analysis2 样例应通过校验。"""
+    schema = _load_schema("schema_analysis2.json")
+    v = jsonschema.Draft202012Validator(schema)
+    good = {
+        "数据库说明书": {
+            "整体说明": "记录各地区月度运量。",
+            "表清单与粒度": [{"表名": "月度运量", "表说明": "各地区月度运量明细", "粒度": "地区-月份"}],
+            "字段说明与用户说法映射": [
+                {"表名": "月度运量", "字段名": "地区", "字段说明": "货物流向地区", "用户说法": ["地区", "区域"], "单位": None},
+                {"表名": "月度运量", "字段名": "运量", "字段说明": "当月货物运量", "用户说法": ["运量"], "单位": "万吨"},
+            ],
+            "表关系": [],
+            "指标计算规则": [{"指标名": "总运量", "计算规则": "SUM(运量)", "涉及字段": ["运量"]}],
+            "字段分类": [{"字段名": "地区", "分类": "维度"}, {"字段名": "运量", "分类": "度量"}],
+            "统计口径": [{"口径名": "月度", "说明": "按月汇总"}],
+            "特殊数据处理": [{"说明": "无"}],
+            "时间字段": [{"字段名": "月份", "类型": "date", "格式": "YYYY-MM-DD"}],
+            "业务词映射": [{"业务词": "区域", "标准说法": "地区"}],
+            "SQL生成规则": [{"场景": "按月查询运量", "规则": "GROUP BY 月份"}],
+        },
+        "检索Chunk": [{
+            "topic": "运量概览",
+            "标题": "各地区月度运量数据",
+            "内容": "本数据集记录了各地区各月份的货物运量，可用于分析货物流向与运量趋势。",
+            "用途说明": "回答运量相关问题",
+        }],
+        "数据库schema与入库材料": {
+            "tables": [{
+                "表名": "月度运量", "表说明": "各地区月度运量明细",
+                "columns": [
+                    {"字段名": "地区", "字段类型": "VARCHAR", "是否可空": False, "主键": True, "默认值": None, "说明": "货物流向地区", "源列": "地区"},
+                    {"字段名": "运量", "字段类型": "DECIMAL", "是否可空": True, "主键": False, "默认值": None, "说明": "当月货物运量", "源列": "运量"},
+                    {"字段名": "月份", "字段类型": "DATE", "是否可空": True, "主键": False, "默认值": None, "说明": "统计月份", "源列": "日期"},
+                ],
+                "表关系": [],
+            }],
+            "清洗规则": [{"表名": "月度运量", "字段名": "地区", "规则": "trim", "说明": "去除首尾空格"}],
+        },
+        "处理说明": "样例",
+    }
+    assert v.is_valid(good)
+
+
+def test_analysis2_rejects_non_sql_type():
+    """schema 字段类型不在 SQL enum 内应校验失败。"""
+    schema = _load_schema("schema_analysis2.json")
+    v = jsonschema.Draft202012Validator(schema)
+    bad = {
+        "数据库说明书": {
+            "整体说明": "x", "表清单与粒度": [], "字段说明与用户说法映射": [],
+            "表关系": [], "指标计算规则": [], "字段分类": [], "统计口径": [],
+            "特殊数据处理": [], "时间字段": [], "业务词映射": [], "SQL生成规则": [],
+        },
+        "检索Chunk": [],
+        "数据库schema与入库材料": {
+            "tables": [{
+                "表名": "t", "表说明": "x",
+                "columns": [{"字段名": "c", "字段类型": "STRING", "是否可空": True,
+                             "主键": False, "默认值": None, "说明": "x", "源列": "运量"}],
+                "表关系": [],
+            }],
+            "清洗规则": [],
+        },
+        "处理说明": "x",
+    }
+    errors = list(v.iter_errors(bad))
+    assert any("STRING" in e.message or "STRING" in str(e.path) for e in errors)
