@@ -38,7 +38,7 @@ base-ref: a07656983e6a83640cc8aa9e842c81dae57f3718
 - Consumes: 无（独立改动）
 - Produces: `render_assets.main()` 的 `--output` 默认值 = `data/knowledge-assets`；`render()` 签名不变
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `tests/test_render_assets.py` 追加：
 ```python
@@ -53,12 +53,12 @@ def test_main_default_output_dir(tmp_path):
     assert ns.output == "data/knowledge-assets"
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `python -m pytest tests/test_render_assets.py::test_main_default_output_dir -v`
 Expected: FAIL（AttributeError: _build_parser 不存在）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 将 `render_assets.py` 的 `main()` 中 argparse 定义提取为模块级函数 `_build_parser()`，`--output` 参数加 `default="data/knowledge-assets"`：
 ```python
@@ -73,17 +73,17 @@ def _build_parser():
 ```
 `main()` 改为 `args = _build_parser().parse_args(argv)`。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `python -m pytest tests/test_render_assets.py -v`
 Expected: PASS（含既有用例 + 新用例）
 
-- [ ] **Step 5: 更新 SKILL.md 与 .gitignore**
+- [x] **Step 5: 更新 SKILL.md 与 .gitignore**
 
 - SKILL.md 中所有 `output/<数据集名>/` → `data/knowledge-assets/<数据集名>/`；渲染命令 `--output output` → `--output data/knowledge-assets`（或省略参数用默认值）
 - `.gitignore` 追加一行 `data/knowledge-assets/`
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add .opencode/skills/excel-smart-qa/scripts/render_assets.py .opencode/skills/excel-smart-qa/SKILL.md .gitignore .opencode/skills/excel-smart-qa/tests/test_render_assets.py
@@ -105,7 +105,7 @@ git commit -m "feat(skill): 资产输出目录移至 data/knowledge-assets"
 - Consumes: `_safe_identifier`（render_assets 现有）
 - Produces: columns 可选字段 `长度`/`精度`/`标度`/`索引`；`_render_create_sql` 渲染约束；缺约束回退 `VARCHAR(255)`/`DECIMAL(18,2)` 且 `render()` 返回的 warnings 列表
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `tests/test_render_assets.py` 追加：
 ```python
@@ -134,12 +134,12 @@ def test_create_sql_constraint_fallback(tmp_path):
     assert len(warnings) == 2
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `python -m pytest tests/test_render_assets.py::test_create_sql_with_constraints tests/test_render_assets.py::test_create_sql_constraint_fallback -v`
 Expected: FAIL（约束未渲染）
 
-- [ ] **Step 3: 扩展 schema**
+- [x] **Step 3: 扩展 schema**
 
 `templates/schema_analysis2.json` 的 `columns.items.properties` 追加（optional，不加入 required）：
 ```json
@@ -149,7 +149,7 @@ Expected: FAIL（约束未渲染）
 "索引": { "enum": ["none", "index", "unique"] }
 ```
 
-- [ ] **Step 4: 实现约束渲染**
+- [x] **Step 4: 实现约束渲染**
 
 `render_assets.py` 修改 `_render_create_sql`：
 - 保持现有签名（测试 1 用）；新增内部 `_render_create_sql_with_warnings(table)` 返回 `(sql, warnings)`，`_render_create_sql` 调它只返回 sql
@@ -158,7 +158,7 @@ Expected: FAIL（约束未渲染）
 - 索引=unique → 列定义追加 `UNIQUE`；索引=index → 追加 `INDEX`；主键字段不追加 UNIQUE
 - `render()` 收集各表 warnings，追加到处理报告「schema 约束回退」章节
 
-- [ ] **Step 5: 更新 schema 测试**
+- [x] **Step 5: 更新 schema 测试**
 
 `tests/test_schemas.py` 追加：
 ```python
@@ -175,7 +175,7 @@ def test_analysis2_constraint_types_enforced():
     assert not v.is_valid(bad)
 ```
 
-- [ ] **Step 6: 实现校验**
+- [x] **Step 6: 实现校验**
 
 `validate_assets.py` 对 columns 约束字段做合法性检查（长度/精度/标度正整数、索引枚举合法），非法记 warning（不阻塞）：
 ```python
@@ -193,12 +193,12 @@ def _validate_column_constraints(analysis2, errors):
                 errors.append(_warning("CONSTRAINT_INVALID", f"索引标记非法: {c.get('字段名')}.索引={idx}"))
 ```
 
-- [ ] **Step 7: 运行确认通过**
+- [x] **Step 7: 运行确认通过**
 
 Run: `python -m pytest tests/test_render_assets.py tests/test_schemas.py -v`
 Expected: PASS
 
-- [ ] **Step 8: 提交**
+- [x] **Step 8: 提交**
 
 ```bash
 git add .opencode/skills/excel-smart-qa/templates/schema_analysis2.json .opencode/skills/excel-smart-qa/scripts/render_assets.py .opencode/skills/excel-smart-qa/scripts/validate_assets.py .opencode/skills/excel-smart-qa/tests/test_render_assets.py .opencode/skills/excel-smart-qa/tests/test_schemas.py
@@ -217,7 +217,7 @@ git commit -m "feat(skill): schema 建表约束增强与回退"
 - Consumes: `validate_logical.corrected_total_rows(structure, analysis)`（已有）
 - Produces: `render_processing_report(structure, analysis1, analysis2, dataset_name, ...)` 新增 analysis1 参数
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `tests/test_render_assets.py` 追加：
 ```python
@@ -232,12 +232,12 @@ def test_processing_report_corrected_rows(tmp_path):
     assert "总行数: 49" in report  # 53 - 4 = 49
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `python -m pytest tests/test_render_assets.py::test_processing_report_corrected_rows -v`
 Expected: FAIL（行数仍显示 51 或签名不符）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `render_assets.py`：
 - 顶部 `from scripts.validate_logical import corrected_total_rows`
@@ -245,12 +245,12 @@ Expected: FAIL（行数仍显示 51 或签名不符）
 - `f"- 总行数: {corrected_total_rows(structure, analysis1)}"` 替换 `structure['total_rows']`
 - `render()` 内调用处传入 analysis1
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `python -m pytest tests/test_render_assets.py -v`
 Expected: PASS
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add .opencode/skills/excel-smart-qa/scripts/render_assets.py .opencode/skills/excel-smart-qa/tests/test_render_assets.py
@@ -270,7 +270,7 @@ git commit -m "feat(skill): 处理报告行数应用表头修正"
 - Consumes: 无
 - Produces: `_build_sheet` 输出新增 `header_candidates`（1-based 列表）；`_header_heuristic` 返回 `(选中的0-based行, 全部候选0-based行列表)`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `tests/test_parse_excel.py` 追加：
 ```python
@@ -302,30 +302,30 @@ def test_header_candidates_multi_row_data_integrity(tmp_path):
     assert len(sheet["header_candidates"]) >= 2
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `python -m pytest tests/test_parse_excel.py::test_header_candidates_recorded tests/test_parse_excel.py::test_header_candidates_multi_row_data_integrity -v`
 Expected: FAIL（无 header_candidates 字段）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `parse_excel.py`：
 - `_header_heuristic(matrix)` 改为收集所有候选（非空≥2 且其下有非空数据）行，返回 `(selected_0based, candidates_0based_list)`；选择逻辑：多候选时按「候选行之后连续数据行的非空单元格总数」降序选最大者（数据完整性优先）；单候选直接选
 - `_build_sheet` 接收候选列表，输出 `header_candidates = [c+1 for c in candidates]`（1-based）；`header_row = selected+1` 不变
 - 保持 `_parse_xlsx`/`_parse_xls` 调用适配
 
-- [ ] **Step 4: 更新 validate_logical（可选读取）**
+- [x] **Step 4: 更新 validate_logical（可选读取）**
 
 `validate_logical.py`：
 - `corrected_total_rows` 保持基于 `表头确认.表头行号`
 - 新增辅助：结构描述含 `header_candidates` 时，校验报告的「表头候选」信息可选展示（不新增硬校验，缺失不报错）
 
-- [ ] **Step 5: 运行确认通过**
+- [x] **Step 5: 运行确认通过**
 
 Run: `python -m pytest tests/test_parse_excel.py tests/test_validate_logical.py -v`
 Expected: PASS
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add .opencode/skills/excel-smart-qa/scripts/parse_excel.py .opencode/skills/excel-smart-qa/scripts/validate_logical.py .opencode/skills/excel-smart-qa/tests/test_parse_excel.py
@@ -344,7 +344,7 @@ git commit -m "feat(skill): 表头启发式候选与数据完整性优先"
 - Consumes: 样例资产（v2 重新生成到 `data/knowledge-assets/` 后）；`validate_logical.corrected_total_rows`
 - Produces: 无（测试文件）
 
-- [ ] **Step 1: 写测试**
+- [x] **Step 1: 写测试**
 
 创建 `tests/test_quality_regression.py`：
 ```python
@@ -413,16 +413,16 @@ def test_sql_reachability():
         assert not missing, f"{label}: 缺字段 {missing}"
 ```
 
-- [ ] **Step 2: 运行确认失败（或跳过说明）**
+- [x] **Step 2: 运行确认失败（或跳过说明）**
 
 Run: `python -m pytest tests/test_quality_regression.py -v`
 说明：若样例资产尚未生成到新目录，先执行 Task 6 再回归本测试；本步骤先确认测试可收集（import 无误）。
 
-- [ ] **Step 3: SKILL.md 使用说明**
+- [x] **Step 3: SKILL.md 使用说明**
 
 使用说明追加：「质量回归：`python -m pytest tests/test_quality_regression.py` 可对样例资产验证 Chunk 命中率与 SQL 可达性；新数据集需更新 QUERIES 集合。」
 
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交**
 
 ```bash
 git add .opencode/skills/excel-smart-qa/tests/test_quality_regression.py .opencode/skills/excel-smart-qa/SKILL.md
@@ -440,7 +440,7 @@ git commit -m "feat(skill): 质量回归测试（Chunk 命中率 + SQL 可达性
 **Interfaces:**
 - Consumes: Task 1-5 全部产出
 
-- [ ] **Step 1: 重新生成样例资产**
+- [x] **Step 1: 重新生成样例资产**
 
 用 v2 的 analysis1/analysis2（`work/LNG接收站-进口量-预测-年/`）跑流水线到新目录：
 ```bash
@@ -452,20 +452,20 @@ python -m scripts.validate_assets --structure ... --analysis1 ... --analysis2 ..
 ```
 （analysis1/analysis2 已存在则复用）
 
-- [ ] **Step 2: 验证资产输出位置**
+- [x] **Step 2: 验证资产输出位置**
 
 断言 `data/knowledge-assets/LNG接收站-进口量-预测-年/` 含 6+N 资产；skill 目录无 `output/`
 
-- [ ] **Step 3: 运行全量测试**
+- [x] **Step 3: 运行全量测试**
 
 Run: `python -m pytest .opencode/skills/excel-smart-qa/tests/ -q`
 Expected: 全部通过（既有 81 + 新增，含质量回归）
 
-- [ ] **Step 4: 验证未归档修改生效**
+- [x] **Step 4: 验证未归档修改生效**
 
 确认表头修正（d8a824a）与 prompt 增强（017b5f5）在重新生成的资产中体现：database_schema.json 含约束、chunks 含实体名
 
-- [ ] **Step 5: 提交（如有资产/报告变更）**
+- [x] **Step 5: 提交（如有资产/报告变更）**
 
 ```bash
 git add data/ 2>/dev/null; git status --short
