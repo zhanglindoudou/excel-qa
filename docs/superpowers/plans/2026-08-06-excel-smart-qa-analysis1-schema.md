@@ -1,4 +1,4 @@
----
+﻿---
 change: excel-smart-qa-analysis1-schema
 design-doc: docs/superpowers/specs/2026-08-06-excel-smart-qa-analysis1-schema-design.md
 base-ref: 92eb55712d3c33186fb94784111b0e498c889966
@@ -25,7 +25,7 @@ base-ref: 92eb55712d3c33186fb94784111b0e498c889966
 
 ---
 
-### Task 1: schema_analysis1.json 扩展（tasks.md 1.1-1.3）
+- [x] Task 1: schema_analysis1.json 扩展（tasks.md 1.1-1.3）
 
 **Files:**
 - Modify: `.opencode/skills/excel-smart-qa/templates/schema_analysis1.json`
@@ -118,7 +118,7 @@ git commit -m "feat(skill): analysis1 schema 扩展来源Sheet/业务角色/类�
 
 ---
 
-### Task 2: validate_logical 类型映射与来源Sheet 校验（tasks.md 2.1-2.3）
+- [ ] Task 2: validate_logical 类型映射与来源Sheet 校验（tasks.md 2.1-2.3）
 
 **Files:**
 - Modify: `.opencode/skills/excel-smart-qa/scripts/validate_logical.py`
@@ -201,7 +201,7 @@ git commit -m "feat(skill): validate_logical 类型家族映射与来源Sheet �
 
 ---
 
-### Task 3: 端到端验证与收尾（tasks.md 3.1-3.3）
+- [ ] Task 3: 端到端验证与收尾（tasks.md 3.1-3.3）
 
 **Files:**
 - 运行：LNG 样例重新跑分析1

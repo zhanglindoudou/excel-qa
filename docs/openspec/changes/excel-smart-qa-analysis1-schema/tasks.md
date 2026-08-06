@@ -1,8 +1,8 @@
-## 1. schema 扩展
+﻿## 1. schema 扩展
 
-- [ ] 1.1 扩展 `templates/schema_analysis1.json`：字段语义 items 新增可选 `来源Sheet`、`业务角色`（enum identifier/dimension/measure/attribute/time）；`字段类型建议` enum 细化为 integer/decimal/text/date/datetime/boolean/mixed
-- [ ] 1.2 扩展候选逻辑模型字段 items：新增可选 `业务角色`、`来源Sheet`
-- [ ] 1.3 更新 `tests/test_schemas.py`：新字段合法输出通过校验、业务角色非法 enum 校验失败、细化类型可接受
+- [x] 1.1 扩展 `templates/schema_analysis1.json`：字段语义 items 新增可选 `来源Sheet`、`业务角色`（enum identifier/dimension/measure/attribute/time）；`字段类型建议` enum 细化为 integer/decimal/text/date/datetime/boolean/mixed
+- [x] 1.2 扩展候选逻辑模型字段 items：新增可选 `业务角色`、`来源Sheet`
+- [x] 1.3 更新 `tests/test_schemas.py`：新字段合法输出通过校验、业务角色非法 enum 校验失败、细化类型可接受
 
 ## 2. 程序校验适配
 
