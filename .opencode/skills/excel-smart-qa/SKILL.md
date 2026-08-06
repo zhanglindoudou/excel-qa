@@ -56,12 +56,38 @@ python -m scripts.validate_logical --structure work/<数据集名>/结构描述.
 - 有 error 级错误 → 加载 `prompts/修正.prompt.md` 注入错误清单 → 会话模型**重写整个 analysis1.json**（仅修正错误部分）→ 重新校验。
 - **最多 3 轮**；超限输出失败状态与错误清单并终止。
 
-### 阶段四：LLM 分析2 与知识资产生成（会话模型 → 程序渲染）
+### 阶段四：LLM 分析2 子工作流（4 步，会话模型 → 程序渲染）
 
-1. 读取确认后的 `结构描述.json` + `analysis1.json`，加载 `prompts/分析2.prompt.md` 并注入。
-2. 会话模型按 `templates/schema_analysis2.json` 输出 JSON，**写入** `work/<数据集名>/analysis2.json`。
-3. 程序渲染（生成 6+N 资产，断点续跑）：
+读取确认后的 `结构描述.json` + `analysis1.json`，按 **4 步子工作流** 推进（每步 LLM 小输出 + 程序校验 + 修正循环 ≤3）：
 
+**Step A：说明书·结构骨架**
+```bash
+python -m scripts.validate_analysis2_parts --part structure --data work/<数据集名>/analysis2-spec-structure-part.json --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json
+```
+
+**Step B：说明书·字段细节**（依赖 Step A）
+```bash
+python -m scripts.validate_analysis2_parts --part fields --data work/<数据集名>/analysis2-spec-fields-part.json --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json
+```
+
+**Step C：schema/入库材料**（依赖字段信息）
+```bash
+python -m scripts.validate_analysis2_parts --part schema --data work/<数据集名>/analysis2-schema-part.json --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json
+```
+
+**Step D：检索 Chunk**
+```bash
+python -m scripts.validate_analysis2_parts --part chunks --data work/<数据集名>/analysis2-chunks-part.json --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json
+```
+
+每步流程：加载对应子 prompt（`prompts/分析2.结构骨架.prompt.md` / `分析2.字段细节.prompt.md` / `分析2.schema.prompt.md` / `分析2.chunk.prompt.md`）→ 会话模型写入 part 文件 → 程序校验 → 有 error 加载 `修正.prompt.md` 重写整个 part → 重新校验（**≤3 轮**）。前序步骤未通过不得进入下一步。
+
+**合并**（全部通过后）：
+```bash
+python -m scripts.merge_analysis2 --structure work/<数据集名>/analysis2-spec-structure-part.json --fields work/<数据集名>/analysis2-spec-fields-part.json --schema work/<数据集名>/analysis2-schema-part.json --chunks work/<数据集名>/analysis2-chunks-part.json --name <数据集名> --out work/<数据集名>/analysis2.json
+```
+
+**程序渲染**（生成 6+N 资产，断点续跑）：
 ```bash
 python -m scripts.render_assets --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json --analysis2 work/<数据集名>/analysis2.json --name <数据集名>
 ```
