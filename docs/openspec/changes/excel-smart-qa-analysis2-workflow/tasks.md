@@ -7,9 +7,9 @@
 
 ## 2. 合并脚本与校验复用
 
-- [ ] 2.1 新增 `scripts/merge_analysis2.py`：将 4 个子步骤产物拼装为 analysis2.json（结构一致，含 jsonschema 自检；处理说明自动生成）
-- [ ] 2.2 从 `validate_assets.py` 拆出校验复用函数（表级章节/字段级章节/schema 约束/Chunk 纯净性），供子步骤门禁
-- [ ] 2.3 新增测试：合并结构正确（说明书 11 章节完整）、子步骤校验门禁、缺依赖顺序拦截、处理说明自动生成
+- [x] 2.1 新增 `scripts/merge_analysis2.py`：将 4 个子步骤产物拼装为 analysis2.json（结构一致，含 jsonschema 自检；处理说明自动生成）
+- [x] 2.2 从 `validate_assets.py` 拆出校验复用函数（表级章节/字段级章节/schema 约束/Chunk 纯净性），供子步骤门禁
+- [x] 2.3 新增测试：合并结构正确（说明书 11 章节完整）、子步骤校验门禁、缺依赖顺序拦截、处理说明自动生成
 
 ## 3. SKILL 编排与端到端
 

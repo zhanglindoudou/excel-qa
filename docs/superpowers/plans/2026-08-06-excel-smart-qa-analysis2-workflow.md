@@ -106,7 +106,7 @@ git commit -m "feat(skill): 分析2 四步子 prompt"
 
 ---
 
-- [ ] Task 2: 合并脚本与子步骤校验（tasks.md 2.1-2.3）
+- [x] Task 2: 合并脚本与子步骤校验（tasks.md 2.1-2.3）
 
 **Files:**
 - Create: `.opencode/skills/excel-smart-qa/scripts/merge_analysis2.py`
