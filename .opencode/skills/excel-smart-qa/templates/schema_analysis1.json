@@ -37,9 +37,11 @@
         "properties": {
           "列名": { "type": "string" },
           "业务含义": { "type": "string" },
-          "字段类型建议": { "enum": ["text", "number", "date", "boolean", "mixed"] },
+          "字段类型建议": { "enum": ["number", "integer", "decimal", "text", "date", "datetime", "boolean", "mixed"] },
           "单位": { "type": ["string", "null"] },
-          "枚举取值": { "type": "array", "items": { "type": "string" } }
+          "枚举取值": { "type": "array", "items": { "type": "string" } },
+          "来源Sheet": { "type": "string", "description": "字段来源的 Sheet 名，必须真实存在于结构描述" },
+          "业务角色": { "enum": ["identifier", "dimension", "measure", "attribute", "time"] }
         }
       }
     },
@@ -65,7 +67,9 @@
                 "字段类型": { "type": "string", "description": "SQL 类型：VARCHAR/INT/DECIMAL/DATE/DATETIME/BOOLEAN/TEXT" },
                 "字段说明": { "type": "string" },
                 "单位": { "type": ["string", "null"] },
-                "主键": { "type": "boolean" }
+                "主键": { "type": "boolean" },
+                "来源Sheet": { "type": "string", "description": "字段来源的 Sheet 名，必须真实存在于结构描述" },
+                "业务角色": { "enum": ["identifier", "dimension", "measure", "attribute", "time"] }
               }
             }
           },

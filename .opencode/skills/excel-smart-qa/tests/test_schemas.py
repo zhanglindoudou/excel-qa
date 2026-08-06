@@ -270,3 +270,59 @@ def test_analysis2_constraint_types_enforced():
     }
     errors = list(v.iter_errors(bad))
     assert any("abc" in e.message or "长度" in str(e.path) for e in errors)
+
+
+# ---- analysis1-schema change: 扩写 prompt schema 对齐 ----
+
+def test_analysis1_new_fields_pass():
+    """来源Sheet/业务角色/细化类型为合法输出，应通过校验。"""
+    schema = _load_schema("schema_analysis1.json")
+    v = jsonschema.Draft202012Validator(schema)
+    good = {
+        "业务理解": "测试",
+        "字段语义": [
+            {"列名": "运量", "业务含义": "运量", "字段类型建议": "decimal",
+             "来源Sheet": "主表", "业务角色": "measure"}
+        ],
+        "候选逻辑模型": [{
+            "表名": "t", "表说明": "t", "粒度": "行",
+            "字段": [{"字段名": "vol", "来源列": "运量", "来源Sheet": "主表", "业务角色": "measure",
+                      "字段类型": "DECIMAL", "字段说明": "运量", "主键": False}],
+            "表关系": [],
+        }],
+        "数据处理方案": [],
+        "无依据推断说明": "",
+    }
+    assert v.is_valid(good)
+
+
+def test_analysis1_integer_decimal_accepted():
+    """字段类型建议 integer/decimal/datetime 应被 enum 接受。"""
+    schema = _load_schema("schema_analysis1.json")
+    v = jsonschema.Draft202012Validator(schema)
+    for t in ["integer", "decimal", "datetime"]:
+        good = {
+            "业务理解": "测试",
+            "字段语义": [{"列名": "c", "业务含义": "x", "字段类型建议": t}],
+            "候选逻辑模型": [{"表名": "t", "表说明": "t", "粒度": "行",
+                              "字段": [{"字段名": "f", "来源列": "c", "字段类型": "INT",
+                                        "字段说明": "x", "主键": False}], "表关系": []}],
+            "数据处理方案": [], "无依据推断说明": "",
+        }
+        assert v.is_valid(good), f"类型 {t} 应被接受"
+
+
+def test_analysis1_invalid_business_role():
+    """业务角色不在 enum 内应校验失败。"""
+    schema = _load_schema("schema_analysis1.json")
+    v = jsonschema.Draft202012Validator(schema)
+    bad = {
+        "业务理解": "测试",
+        "字段语义": [{"列名": "c", "业务含义": "x", "字段类型建议": "text", "业务角色": "weird"}],
+        "候选逻辑模型": [{"表名": "t", "表说明": "t", "粒度": "行",
+                          "字段": [{"字段名": "f", "来源列": "c", "字段类型": "VARCHAR",
+                                    "字段说明": "x", "主键": False}], "表关系": []}],
+        "数据处理方案": [], "无依据推断说明": "",
+    }
+    errors = list(v.iter_errors(bad))
+    assert any("weird" in e.message for e in errors)
