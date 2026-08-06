@@ -116,6 +116,17 @@ def _validate_semantics(structure, analysis, errors):
                     ))
 
 
+def _sheet_data_rows(structure, sheet_name):
+    """字段所在 Sheet 有效数据行数；找不到返回 0（调用方 fallback 全局行数）。"""
+    for sheet in structure["sheets"]:
+        if sheet.get("name") == sheet_name:
+            header_row = sheet.get("header_row")
+            end_row = sheet.get("data_range", {}).get("end_row", 0)
+            if header_row and end_row > header_row:
+                return end_row - header_row
+    return 0
+
+
 def _validate_model(structure, analysis, errors):
     """候选逻辑模型：字段来源列存在、主键唯一、表关系闭合。"""
     cols = _all_column_names(structure, analysis)
@@ -132,7 +143,11 @@ def _validate_model(structure, analysis, errors):
                 ))
             if f.get("主键"):
                 stats = _field_stats(structure, src, analysis) if src else None
-                total = corrected_total_rows(structure, analysis)
+                # 多 Sheet 文件：优先按字段来源 Sheet 的数据行数判定唯一性，
+                # 避免全局 total_rows（各 Sheet 行数之和）导致误报。
+                total = _sheet_data_rows(structure, f.get("来源Sheet"))
+                if not total:
+                    total = corrected_total_rows(structure, analysis)
                 if stats and total > 0 and stats["unique_count"] < total:
                     errors.append(_error(
                         "PK_NOT_UNIQUE",
