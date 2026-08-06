@@ -12,7 +12,7 @@
       "status": "pending"
     },
     {
-      "name": "excel-smart-qa-analysis2-workflow", "status_completed": "pending",
+      "name": "excel-smart-qa-analysis2-workflow", "status_completed": "archived",
       "goal": "将 Analysis2 从单 prompt 拆为 LLM 子工作流（字段映射→schema→Chunk 分步生成+程序校验+修正循环），合并为 analysis2.json 保持下游不变",
       "scope": ".opencode/skills/excel-smart-qa/prompts/（分析2 拆分子 prompt）+ scripts/（新增合并脚本）+ SKILL.md（阶段四编排）+ tests/",
       "non_goal": "不改 analysis2.json 结构/下游渲染；不涉及分析1",
