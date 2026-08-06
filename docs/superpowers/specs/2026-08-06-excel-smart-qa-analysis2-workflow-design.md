@@ -2,6 +2,8 @@
 comet_change: excel-smart-qa-analysis2-workflow
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-08-06-excel-smart-qa-analysis2-workflow
+status: final
 ---
 
 # Analysis2 子工作流（4 步） 技术设计

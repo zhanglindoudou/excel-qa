@@ -1,3 +1,7 @@
+---
+archived-with: 2026-08-06-excel-smart-qa-analysis2-workflow
+status: final
+---
 ﻿---
 change: excel-smart-qa-analysis2-workflow
 design-doc: docs/superpowers/specs/2026-08-06-excel-smart-qa-analysis2-workflow-design.md
