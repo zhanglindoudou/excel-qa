@@ -296,14 +296,18 @@ def render_processing_report(structure, analysis1, analysis2, dataset_name, vali
     return "\n".join(lines)
 
 
-def main(argv=None):
+def _build_parser():
     ap = argparse.ArgumentParser(description="阶段四：知识资产生成与渲染")
     ap.add_argument("--structure", required=True)
     ap.add_argument("--analysis1", required=True)
     ap.add_argument("--analysis2", required=True)
-    ap.add_argument("--output", required=True, help="output 根目录")
+    ap.add_argument("--output", default="data/knowledge-assets", help="资产输出根目录（默认 data/knowledge-assets）")
     ap.add_argument("--name", required=True, help="数据集名")
-    args = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None):
+    args = _build_parser().parse_args(argv)
 
     structure = common.load_json(args.structure)
     analysis1 = common.load_json(args.analysis1)

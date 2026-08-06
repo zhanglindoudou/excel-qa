@@ -1,4 +1,4 @@
----
+﻿---
 name: excel-smart-qa
 description: 将 Excel（.xlsx/.xls）转换为标准化数据知识资产（数据库说明书双份、检索 Chunk、建表 schema 与入库材料、对应关系索引、校验/处理报告）的 OpenCode Skill。触发词：Excel 问数、数据知识资产、Excel 说明书、检索 Chunk、入库材料、Excel 结构化、建表材料。
 ---
@@ -10,7 +10,7 @@ description: 将 Excel（.xlsx/.xls）转换为标准化数据知识资产（数
 ## 输入输出
 
 - **输入**：一个或多个 Excel 文件路径（`.xlsx` / `.xls`），或包含 Excel 的目录。
-- **输出**：每个 Excel 独立产出至 `output/<数据集名>/`：
+- **输出**：每个 Excel 独立产出至 `data/knowledge-assets/<数据集名>/`：
   - `database-spec.md`：数据库说明书（人读版）
   - `database_metadata.json`：数据库说明书（LLM 版，与 md 同源一致）
   - `database_schema.json`：建表定义（`CREATE TABLE IF NOT EXISTS`，支持表不存在则创建）+ 源列↔库字段↔类型/单位/清洗映射
@@ -63,13 +63,13 @@ python -m scripts.validate_logical --structure work/<数据集名>/结构描述.
 3. 程序渲染（生成 6+N 资产，断点续跑）：
 
 ```bash
-python -m scripts.render_assets --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json --analysis2 work/<数据集名>/analysis2.json --output output --name <数据集名>
+python -m scripts.render_assets --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json --analysis2 work/<数据集名>/analysis2.json --output data/knowledge-assets --name <数据集名>
 ```
 
 ### 阶段五：知识资产一致性校验（程序 + LLM，上限 3 轮）
 
 ```bash
-python -m scripts.validate_assets --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json --analysis2 work/<数据集名>/analysis2.json --chunks-dir output/<数据集名>/chunks --out output/<数据集名>/校验报告.md
+python -m scripts.validate_assets --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json --analysis2 work/<数据集名>/analysis2.json --chunks-dir data/knowledge-assets/<数据集名>/chunks --out data/knowledge-assets/<数据集名>/校验报告.md
 ```
 
 - 校验项：字段真实存在、指标/维度来源、表关系一致、Chunk 与说明书一致、Chunk 纯净性（不含 schema 细节）。

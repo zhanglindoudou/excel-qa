@@ -199,3 +199,13 @@ def test_create_sql_allows_chinese_identifiers():
     sql = render_assets._render_create_sql(t)
     assert "运量明细" in sql
     assert "月份" in sql
+
+
+# ---- Task 1: 输出目录调整 ----
+
+def test_main_default_output_dir():
+    """--output 缺省时应指向 data/knowledge-assets。"""
+    ap = render_assets._build_parser()
+    ns = ap.parse_args(["--structure", "s.json", "--analysis1", "a1.json",
+                        "--analysis2", "a2.json", "--name", "数据集"])
+    assert ns.output == "data/knowledge-assets"
