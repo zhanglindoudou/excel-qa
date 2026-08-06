@@ -80,7 +80,31 @@ def _infer_type(values):
 
 
 def _header_heuristic(matrix):
-    """表头行启发式定位：首个「非空单元格数 >= 2 且其后至少一行有非空数据」的行（0-based）。"""
+    """表头行启发式定位：收集「非空单元格数 >= 2、其下有非空数据、且表头特征明显」的候选行。
+
+    表头特征：候选行的非空值中「在下方行中不重复」的比例越高越像表头
+    （表头名唯一，数据值会在多行重复）。返回 (selected_0based, candidates_0based_list)。
+    多候选时按数据完整性评分选最完整者。
+    """
+
+    def _header_likeness(idx):
+        """候选行表头特征分：非空值中「下方不重复」的占比（0~1）。"""
+        row = matrix[idx]
+        nonempty = [c for c in row if not _is_empty(c)]
+        if not nonempty:
+            return 0.0
+        below_vals = {
+            _serialize(c)
+            for r in matrix[idx + 1:]
+            for c in r
+            if not _is_empty(c)
+        }
+        unique_count = sum(
+            1 for c in nonempty if _serialize(c) not in below_vals
+        )
+        return unique_count / len(nonempty)
+
+    candidates = []
     for i, row in enumerate(matrix):
         nonempty = sum(1 for c in row if not _is_empty(c))
         if nonempty < 2:
@@ -88,14 +112,36 @@ def _header_heuristic(matrix):
         has_data_below = any(
             not _is_empty(c) for r in matrix[i + 1:] for c in r
         )
-        if has_data_below:
-            return i
-    return 0
+        if not has_data_below:
+            continue
+        # 表头特征过滤：候选行的表头特征分须高于 0.5（多数值在下方不重复）
+        # 排除「整行都是数据值重复/唯一」的纯数据行
+        if _header_likeness(i) <= 0.5:
+            continue
+        candidates.append(i)
+    if not candidates:
+        return 0, [0]
+
+    def _data_completeness(idx):
+        """候选行数据完整性评分：其下方全部非空单元格总数。
+
+        候选行后方的行（含可能的真实表头行与数据行）整体计入——多候选场景中，
+        真实表头后方的数据行非空最多，故完整性最高者胜出。
+        """
+        total = 0
+        for r in matrix[idx + 1:]:
+            if not any(not _is_empty(c) for c in r):
+                continue  # 空行跳过不中断（表头与数据间可能有空行）
+            total += sum(1 for c in r if not _is_empty(c))
+        return total
+
+    selected = max(candidates, key=_data_completeness)
+    return selected, candidates
 
 
 def _build_sheet(name, matrix, merged_ranges):
     """由原始行矩阵构建一个 Sheet 的结构描述。"""
-    header_idx = _header_heuristic(matrix)
+    header_idx, header_candidates = _header_heuristic(matrix)
     header_row = matrix[header_idx] if header_idx < len(matrix) else []
     data_rows = matrix[header_idx + 1:] if header_idx + 1 < len(matrix) else []
 
@@ -154,6 +200,7 @@ def _build_sheet(name, matrix, merged_ranges):
     return {
         "name": name,
         "header_row": header_idx + 1,
+        "header_candidates": [c + 1 for c in header_candidates],
         "columns": columns,
         "data_range": {
             "start_row": start_row,

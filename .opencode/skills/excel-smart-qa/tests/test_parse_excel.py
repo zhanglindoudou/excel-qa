@@ -197,3 +197,41 @@ def test_cli_writes_structure_json(tmp_path, capsys):
     assert rc == 0
     out = outdir / name / "结构描述.json"
     assert out.exists()
+
+
+# ---- Task 4: 表头启发式程序化兜底 ----
+
+def test_header_candidates_recorded(tmp_path):
+    """结构描述应包含 header_candidates（候选表头行，1-based）。"""
+    p = tmp_path / "t.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["标题行"])                     # 非候选（1 个非空）
+    ws.append(["年份", "运量"])                # 候选
+    ws.append(["华东", 120])
+    ws.append(["华北", 90])
+    wb.save(str(p))
+    r = parse_excel.parse(str(p))
+    sheet = r["sheets"][0]
+    assert "header_candidates" in sheet
+    assert sheet["header_row"] in sheet["header_candidates"]
+    assert 2 in sheet["header_candidates"]   # 候选表头行（1-based）
+
+
+def test_header_candidates_multi_row_data_integrity(tmp_path):
+    """多候选表头行时，数据完整的真实表头应被选中（而非残留分组表头）。"""
+    p = tmp_path / "t.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    # 行1: 残留分组表头（后续只有真实表头一行，然后数据）
+    ws.append(["年份", "2026", "LNG接收站名称", "省"])
+    # 行2: 真实表头（后续连续数据完整）
+    ws.append(["年份", "LNG接收站名称", "省", "LNG进口量（亿方）"])
+    ws.append(["2026", "站A", "河北省", 22.73])
+    ws.append(["2026", "站B", "广东省", 56.98])
+    wb.save(str(p))
+    r = parse_excel.parse(str(p))
+    sheet = r["sheets"][0]
+    # 数据完整优先：真实表头（行2）被选中，而非残留分组表头（行1）
+    assert sheet["header_row"] == 2
+    assert len(sheet["header_candidates"]) >= 2
