@@ -207,7 +207,7 @@ git commit -m "feat(skill): schema 建表约束增强与回退"
 
 ---
 
-- [ ] Task 3: 处理报告行数修正（tasks.md 3.1-3.2）
+- [x] Task 3: 处理报告行数修正（tasks.md 3.1-3.2）
 
 **Files:**
 - Modify: `.opencode/skills/excel-smart-qa/scripts/render_assets.py`（render_processing_report）

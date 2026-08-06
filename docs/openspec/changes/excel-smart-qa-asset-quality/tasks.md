@@ -13,8 +13,8 @@
 
 ## 3. 处理报告行数修正
 
-- [ ] 3.1 修改 `render_assets.py`：`render_processing_report` 调用 `corrected_total_rows`（自 validate_logical 导入）输出有效行数
-- [ ] 3.2 更新测试：表头修正场景下处理报告行数为修正后值
+- [x] 3.1 修改 `render_assets.py`：`render_processing_report` 调用 `corrected_total_rows`（自 validate_logical 导入）输出有效行数
+- [x] 3.2 更新测试：表头修正场景下处理报告行数为修正后值
 
 ## 4. 表头启发式程序化兜底
 
