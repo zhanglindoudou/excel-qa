@@ -1,6 +1,6 @@
 workflow: full
 language: zh-CN
-phase: design
+phase: build
 context_compression: off
 build_mode: null
 build_pause: null
@@ -11,7 +11,7 @@ isolation: null
 verify_mode: null
 auto_transition: true
 base_ref: 017b5f579c7a11705872a06a62a018d52b0f9bc9
-design_doc: null
+design_doc: docs/superpowers/specs/2026-08-06-excel-smart-qa-asset-quality-design.md
 plan: null
 verify_result: pending
 verify_failures: 0
@@ -23,8 +23,8 @@ archive_confirmation: null
 archived: false
 bound_branch: null
 direct_override: null
-handoff_context: null
-handoff_hash: null
+handoff_context: docs/openspec/changes/excel-smart-qa-asset-quality/.comet/handoff/design-context.json
+handoff_hash: 1dd297bfdfac8835c2d038dd987f803b83c6b0fc55657f81cf2f044ce547f93a
 classic_profile: full
 classic_migration: 1
 run_id: fad742de-9345-4960-97ef-506673193c20
