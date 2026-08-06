@@ -18,9 +18,9 @@
 
 ## 4. 表头启发式程序化兜底
 
-- [ ] 4.1 修改 `parse_excel.py`：`_build_sheet` 生成 `header_candidates`（候选表头行 1-based 列表），启发式优先选「其后连续数据完整」的候选
-- [ ] 4.2 更新 `validate_logical.py`：`header_candidates` 存在时辅助表头行号校验（可选字段，缺失不报错）
-- [ ] 4.3 更新测试：多表头行/残留行场景下 header_candidates 正确、数据区域不污染
+- [x] 4.1 修改 `parse_excel.py`：`_build_sheet` 生成 `header_candidates`（候选表头行 1-based 列表），启发式优先选「其后连续数据完整」的候选
+- [x] 4.2 更新 `validate_logical.py`：`header_candidates` 存在时辅助表头行号校验（可选字段，缺失不报错）
+- [x] 4.3 更新测试：多表头行/残留行场景下 header_candidates 正确、数据区域不污染
 
 ## 5. 质量回归测试
 

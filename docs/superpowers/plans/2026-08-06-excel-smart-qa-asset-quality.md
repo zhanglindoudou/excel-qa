@@ -259,7 +259,7 @@ git commit -m "feat(skill): 处理报告行数应用表头修正"
 
 ---
 
-- [ ] Task 4: 表头启发式程序化兜底（tasks.md 4.1-4.3）
+- [x] Task 4: 表头启发式程序化兜底（tasks.md 4.1-4.3）
 
 **Files:**
 - Modify: `.opencode/skills/excel-smart-qa/scripts/parse_excel.py`（_header_heuristic、_build_sheet）
