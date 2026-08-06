@@ -12,6 +12,6 @@
 
 ## 3. 验证与收尾
 
-- [ ] 3.1 用 LNG 样例重新跑分析1（扩写 prompt 输出经 jsonschema 校验通过）
-- [ ] 3.2 全量测试 `python -m pytest tests/ -q` 全绿
-- [ ] 3.3 代码审查（review_mode standard 最终轻量审查）
+- [x] 3.1 用 LNG 样例重新跑分析1（扩写 prompt 输出经 jsonschema 校验通过）
+- [x] 3.2 全量测试 `python -m pytest tests/ -q` 全绿
+- [x] 3.3 代码审查（review_mode standard 最终轻量审查）

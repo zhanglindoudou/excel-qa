@@ -35,7 +35,7 @@ base-ref: 92eb55712d3c33186fb94784111b0e498c889966
 - Consumes: 无
 - Produces: 字段语义 items 新增 `来源Sheet`/`业务角色`（可选）、`字段类型建议` enum 7 值；候选模型字段新增 `业务角色`/`来源Sheet`（可选）
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `tests/test_schemas.py` 追加：
 ```python
@@ -92,24 +92,24 @@ def test_analysis1_invalid_business_role():
     assert any("weird" in e.message for e in errors)
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `python -m pytest tests/test_schemas.py -v`
 Expected: FAIL（integer 不在 enum、业务角色/来源Sheet 非 additionalProperties 约束问题——enum 校验失败）
 
-- [ ] **Step 3: 实现 schema 扩展**
+- [x] **Step 3: 实现 schema 扩展**
 
 `templates/schema_analysis1.json`：
 - `properties.字段语义.items.properties.字段类型建议.enum` → `["integer", "decimal", "text", "date", "datetime", "boolean", "mixed"]`
 - 同 items 追加 `"来源Sheet": {"type": "string"}`、`"业务角色": {"enum": ["identifier", "dimension", "measure", "attribute", "time"]}`
 - `properties.候选逻辑模型.items.properties.字段.items.properties` 追加 `"业务角色": {...}`、`"来源Sheet": {"type": "string"}`
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `python -m pytest tests/test_schemas.py -v`
 Expected: PASS（含新 3 用例 + 既有）
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add .opencode/skills/excel-smart-qa/templates/schema_analysis1.json .opencode/skills/excel-smart-qa/tests/test_schemas.py
@@ -128,7 +128,7 @@ git commit -m "feat(skill): analysis1 schema 扩展来源Sheet/业务角色/类�
 - Consumes: `_validate_semantics`（既有）
 - Produces: `TYPE_FAMILIES` 常量、`_type_compatible(inferred, suggested)` 函数、来源Sheet warning（UNKNOWN_SHEET）
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `tests/test_validate_logical.py` 追加：
 ```python
@@ -167,12 +167,12 @@ def test_existing_source_sheet_ok():
     assert not any("来源Sheet" in e["message"] for e in errors)
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `python -m pytest tests/test_validate_logical.py -v`
 Expected: FAIL（decimal 建议报类型不一致；来源Sheet 无校验）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `scripts/validate_logical.py`：
 - 模块级常量：`TYPE_FAMILIES = {"number": {"number", "integer", "decimal"}, "date": {"date", "datetime"}}`
@@ -187,12 +187,12 @@ def _type_compatible(inferred, suggested):
   替换 `if suggested and suggested != stats["type"]` 为 `if suggested and not _type_compatible(stats["type"], suggested)`
 - 来源Sheet 校验（warning）：`_validate_semantics` 内，item 含 `来源Sheet` 时 `_all_sheet_names(structure)` 检查，不存在 → `_warning("UNKNOWN_SHEET", f"引用了不存在的 Sheet: {sheet}", path)`
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `python -m pytest tests/test_validate_logical.py -v`
 Expected: PASS（含新 4 用例 + 既有）
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add .opencode/skills/excel-smart-qa/scripts/validate_logical.py .opencode/skills/excel-smart-qa/tests/test_validate_logical.py
@@ -201,7 +201,7 @@ git commit -m "feat(skill): validate_logical 类型家族映射与来源Sheet �
 
 ---
 
-- [ ] Task 3: 端到端验证与收尾（tasks.md 3.1-3.3）
+- [x] Task 3: 端到端验证与收尾（tasks.md 3.1-3.3）
 
 **Files:**
 - 运行：LNG 样例重新跑分析1
@@ -209,7 +209,7 @@ git commit -m "feat(skill): validate_logical 类型家族映射与来源Sheet �
 **Interfaces:**
 - Consumes: Task 1-2 产出
 
-- [ ] **Step 1: LNG 样例重跑分析1**
+- [x] **Step 1: LNG 样例重跑分析1**
 
 ```bash
 cd .opencode/skills/excel-smart-qa
@@ -219,16 +219,16 @@ python -m scripts.validate_logical --structure work/.../结构描述.json --anal
 ```
 （analysis1 由会话模型按扩写 prompt 重新生成，含新字段；校验应 0 error）
 
-- [ ] **Step 2: 全量测试**
+- [x] **Step 2: 全量测试**
 
 Run: `python -m pytest .opencode/skills/excel-smart-qa/tests/ -q`
 Expected: 全部通过（既有 93 + 新增 7）
 
-- [ ] **Step 3: 代码审查（review_mode standard 最终轻量审查）**
+- [x] **Step 3: 代码审查（review_mode standard 最终轻量审查）**
 
 主会话内联审查（子代理环境不可用，此前已确认此模式），覆盖 diff 的正确性/兼容性。
 
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交**
 
 ```bash
 git add work/LNG接收站-进口量-预测-年/analysis1.json 2>/dev/null; git status --short
