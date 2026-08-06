@@ -1,0 +1,14 @@
+{
+  "change": "excel-smart-qa-analysis2-workflow",
+  "phase": "design",
+  "mode": "compact",
+  "canonical_spec": "openspec",
+  "generated_by": "comet-handoff.sh",
+  "context_hash": "86c232ed4a9b7481b22cbb7b0e084fb2515821dfc07df4a296e5b18688d4e94d",
+  "files": [
+    { "path": "docs/openspec/changes/excel-smart-qa-analysis2-workflow/proposal.md", "sha256": "fbabf6044ae524d14e0b6c6e44a9db8c7bd14b7df8299d53668e1cd25b5be62b" },
+    { "path": "docs/openspec/changes/excel-smart-qa-analysis2-workflow/design.md", "sha256": "8a81304de29a09acf68e3e5f3ce09cfb9cc3b243fa64ef4f40b3dc0bcbe089b3" },
+    { "path": "docs/openspec/changes/excel-smart-qa-analysis2-workflow/tasks.md", "sha256": "588c35a791fc35c42153326f4ba1ba833daf3b2e654901cb7a505db7065149c6" },
+    { "path": "docs/openspec/changes/excel-smart-qa-analysis2-workflow/specs/knowledge-asset-generation/spec.md", "sha256": "13ee9971538a782253e922b07605e30a472dff43449ee02d148770d83a6118fa" }
+  ]
+}
