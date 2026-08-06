@@ -118,7 +118,7 @@ git commit -m "feat(skill): analysis1 schema 扩展来源Sheet/业务角色/类�
 
 ---
 
-- [ ] Task 2: validate_logical 类型映射与来源Sheet 校验（tasks.md 2.1-2.3）
+- [x] Task 2: validate_logical 类型映射与来源Sheet 校验（tasks.md 2.1-2.3）
 
 **Files:**
 - Modify: `.opencode/skills/excel-smart-qa/scripts/validate_logical.py`

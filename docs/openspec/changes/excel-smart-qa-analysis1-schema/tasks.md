@@ -6,9 +6,9 @@
 
 ## 2. 程序校验适配
 
-- [ ] 2.1 修改 `scripts/validate_logical.py`：类型一致性校验支持 number↔integer/decimal、date↔date/datetime 兼容映射
-- [ ] 2.2 新增 `来源Sheet` 存在性校验（warning 级，可选字段缺失不报错）
-- [ ] 2.3 更新 `tests/test_validate_logical.py` 相关测试
+- [x] 2.1 修改 `scripts/validate_logical.py`：类型一致性校验支持 number↔integer/decimal、date↔date/datetime 兼容映射
+- [x] 2.2 新增 `来源Sheet` 存在性校验（warning 级，可选字段缺失不报错）
+- [x] 2.3 更新 `tests/test_validate_logical.py` 相关测试
 
 ## 3. 验证与收尾
 
