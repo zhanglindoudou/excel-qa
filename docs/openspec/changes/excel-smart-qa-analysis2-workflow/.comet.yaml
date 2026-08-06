@@ -8,14 +8,14 @@ subagent_dispatch: null
 tdd_mode: tdd
 review_mode: standard
 isolation: current
-verify_mode: null
+verify_mode: full
 auto_transition: true
 base_ref: 1856d58bbb22b4cc5927a5c95518076a340f9ad0
 design_doc: docs/superpowers/specs/2026-08-06-excel-smart-qa-analysis2-workflow-design.md
 plan: docs/superpowers/plans/2026-08-06-excel-smart-qa-analysis2-workflow.md
 verify_result: pending
 verify_failures: 0
-verification_report: null
+verification_report: docs/superpowers/reports/2026-08-06-excel-smart-qa-analysis2-workflow-verify.md
 branch_status: pending
 created_at: 2026-08-06
 verified_at: null
