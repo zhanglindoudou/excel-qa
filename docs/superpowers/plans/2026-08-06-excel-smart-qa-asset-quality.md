@@ -1,3 +1,7 @@
+---
+archived-with: 2026-08-06-excel-smart-qa-asset-quality
+status: final
+---
 ﻿---
 change: excel-smart-qa-asset-quality
 design-doc: docs/superpowers/specs/2026-08-06-excel-smart-qa-asset-quality-design.md

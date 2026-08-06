@@ -2,6 +2,8 @@
 comet_change: excel-smart-qa-asset-quality
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-08-06-excel-smart-qa-asset-quality
+status: final
 ---
 
 # excel-smart-qa 资产质量优化 技术设计
