@@ -204,11 +204,12 @@ def test_create_sql_allows_chinese_identifiers():
 # ---- Task 1: 输出目录调整 ----
 
 def test_main_default_output_dir():
-    """--output 缺省时应指向 data/knowledge-assets。"""
+    """--output 缺省时应指向仓库根 data/knowledge-assets。"""
     ap = render_assets._build_parser()
     ns = ap.parse_args(["--structure", "s.json", "--analysis1", "a1.json",
                         "--analysis2", "a2.json", "--name", "数据集"])
-    assert ns.output == "data/knowledge-assets"
+    assert ns.output.endswith(os.path.join("data", "knowledge-assets"))
+    assert os.path.isabs(ns.output)
 
 
 # ---- Task 2: schema 建表约束增强 ----

@@ -63,7 +63,7 @@ python -m scripts.validate_logical --structure work/<数据集名>/结构描述.
 3. 程序渲染（生成 6+N 资产，断点续跑）：
 
 ```bash
-python -m scripts.render_assets --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json --analysis2 work/<数据集名>/analysis2.json --output data/knowledge-assets --name <数据集名>
+python -m scripts.render_assets --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json --analysis2 work/<数据集名>/analysis2.json --name <数据集名>
 ```
 
 ### 阶段五：知识资产一致性校验（程序 + LLM，上限 3 轮）

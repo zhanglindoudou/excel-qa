@@ -34,6 +34,12 @@ ASSET_FILES = [
 
 TEMPLATE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "templates")
 
+# 资产输出根：仓库根下的 data/knowledge-assets（skill 目录 = <仓库根>/.opencode/skills/excel-smart-qa，
+# 故仓库根 = skill 目录再向上两级）
+_SKILL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO_ROOT = os.path.dirname(os.path.dirname(_SKILL_ROOT))
+DEFAULT_ASSET_OUTPUT = os.path.join(REPO_ROOT, "data", "knowledge-assets")
+
 
 def _load_template(name):
     with open(os.path.join(TEMPLATE_DIR, name), "r", encoding="utf-8") as f:
@@ -337,7 +343,8 @@ def _build_parser():
     ap.add_argument("--structure", required=True)
     ap.add_argument("--analysis1", required=True)
     ap.add_argument("--analysis2", required=True)
-    ap.add_argument("--output", default="data/knowledge-assets", help="资产输出根目录（默认 data/knowledge-assets）")
+    ap.add_argument("--output", default=DEFAULT_ASSET_OUTPUT,
+                    help=f"资产输出根目录（默认 {DEFAULT_ASSET_OUTPUT}）")
     ap.add_argument("--name", required=True, help="数据集名")
     return ap
 
