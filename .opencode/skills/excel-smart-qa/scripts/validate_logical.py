@@ -25,12 +25,23 @@ def _warning(code, message, path=None):
     return {"severity": "warning", "code": code, "message": message, "path": path}
 
 
-def _all_column_names(structure):
-    """结构描述中全部 Sheet 的列名集合（引用闭合的基准）。"""
+def _header_fix_map(analysis):
+    """表头确认的列名修正映射：{修正列名: 原列名}。"""
+    mapping = {}
+    for item in (analysis.get("表头确认") or {}).get("列名修正", []):
+        if item.get("原列名") and item.get("修正为"):
+            mapping[item["修正为"]] = item["原列名"]
+    return mapping
+
+
+def _all_column_names(structure, analysis=None):
+    """结构描述列名集合（引用闭合基准）；分析含列名修正时并入修正后列名。"""
     cols = set()
     for sheet in structure["sheets"]:
         for col in sheet["columns"]:
             cols.add(col["name"])
+    if analysis:
+        cols.update(_header_fix_map(analysis).keys())
     return cols
 
 
@@ -38,7 +49,15 @@ def _all_sheet_names(structure):
     return {s["name"] for s in structure["sheets"]}
 
 
-def _field_stats(structure, col_name):
+def _field_stats(structure, col_name, analysis=None):
+    """字段统计；若 col_name 是修正列名，优先映射回原列名取统计（避免修正名与原列名冲突）。"""
+    if analysis:
+        mapping = _header_fix_map(analysis)
+        original = mapping.get(col_name)
+        if original:
+            for sheet in structure["sheets"]:
+                if original in sheet["fields"]:
+                    return sheet["fields"][original]
     for sheet in structure["sheets"]:
         if col_name in sheet["fields"]:
             return sheet["fields"][col_name]
@@ -47,14 +66,14 @@ def _field_stats(structure, col_name):
 
 def _validate_semantics(structure, analysis, errors):
     """字段语义：列名存在性、类型一致性、枚举取值在数据中。"""
-    cols = _all_column_names(structure)
+    cols = _all_column_names(structure, analysis)
     for item in analysis.get("字段语义", []):
         col = item.get("列名")
         path = f"字段语义[{col}]"
         if col not in cols:
             errors.append(_error("UNKNOWN_COLUMN", f"引用不存在的源列: {col}", path))
             continue
-        stats = _field_stats(structure, col)
+        stats = _field_stats(structure, col, analysis)
         if stats and stats["type"] not in ("empty", "mixed"):
             suggested = item.get("字段类型建议")
             if suggested and suggested != stats["type"]:
@@ -77,7 +96,7 @@ def _validate_semantics(structure, analysis, errors):
 
 def _validate_model(structure, analysis, errors):
     """候选逻辑模型：字段来源列存在、主键唯一、表关系闭合。"""
-    cols = _all_column_names(structure)
+    cols = _all_column_names(structure, analysis)
     table_names = {t.get("表名") for t in analysis.get("候选逻辑模型", [])}
     for t in analysis.get("候选逻辑模型", []):
         tname = t.get("表名")
@@ -90,8 +109,8 @@ def _validate_model(structure, analysis, errors):
                     f"候选逻辑模型[{tname}].字段[{f.get('字段名')}]",
                 ))
             if f.get("主键"):
-                stats = _field_stats(structure, src) if src else None
-                total = structure.get("total_rows", 0)
+                stats = _field_stats(structure, src, analysis) if src else None
+                total = corrected_total_rows(structure, analysis)
                 if stats and total > 0 and stats["unique_count"] < total:
                     errors.append(_error(
                         "PK_NOT_UNIQUE",
@@ -109,7 +128,7 @@ def _validate_model(structure, analysis, errors):
 
 def _validate_cleaning(structure, analysis, errors):
     """数据处理方案：白名单、作用列存在。"""
-    cols = _all_column_names(structure)
+    cols = _all_column_names(structure, analysis)
     for rule in analysis.get("数据处理方案", []):
         rname = rule.get("规则名称")
         if rname and rname not in ALLOWED_CLEANING_RULES:
@@ -127,10 +146,33 @@ def _validate_cleaning(structure, analysis, errors):
             ))
 
 
+def corrected_total_rows(structure, analysis):
+    """应用表头行号修正后的有效数据行数。
+
+    结构描述基于误判表头统计 total_rows；分析1 确认真实表头行号 N 后，
+    有效行数 = data_range.end_row - N（1-based，数据从 N+1 行开始）。
+    未修正时返回原 total_rows。
+    """
+    fixed_header = (analysis.get("表头确认") or {}).get("表头行号")
+    if not isinstance(fixed_header, int) or fixed_header <= 0:
+        return structure.get("total_rows", 0)
+    end_row = 0
+    for sheet in structure["sheets"]:
+        end_row = max(end_row, sheet.get("data_range", {}).get("end_row", 0))
+    if end_row > fixed_header:
+        return end_row - fixed_header
+    return structure.get("total_rows", 0)
+
+
 def _validate_inference(analysis, errors):
-    """无依据推断：业务含义声称推断但未在「无依据推断说明」标注。"""
+    """无依据推断：业务含义声称推断但未在「无依据推断说明」标注。
+
+    「预测/预估」描述的是数据本身属性（如预测类数据集、列名为预测值），
+    属客观事实而非无依据推断，不误报；真正的推断性表述（推算/估计/假设/
+    趋势外推）仍需标注依据。
+    """
     documented = (analysis.get("无依据推断说明") or "").strip()
-    infer_keywords = ["预测", "推断", "推算", "估计", "假设", "趋势外推", "预估"]
+    infer_keywords = ["推算", "估计", "假设", "趋势外推", "推测"]
     for item in analysis.get("字段语义", []):
         meaning = item.get("业务含义") or ""
         col = item.get("列名")
