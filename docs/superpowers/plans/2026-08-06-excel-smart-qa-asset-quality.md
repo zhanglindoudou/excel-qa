@@ -334,7 +334,7 @@ git commit -m "feat(skill): 表头启发式候选与数据完整性优先"
 
 ---
 
-- [ ] Task 5: 质量回归测试（tasks.md 5.1-5.3）
+- [x] Task 5: 质量回归测试（tasks.md 5.1-5.3）
 
 **Files:**
 - Create: `.opencode/skills/excel-smart-qa/tests/test_quality_regression.py`
