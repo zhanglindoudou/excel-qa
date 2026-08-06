@@ -169,7 +169,11 @@
                     "主键": { "type": "boolean" },
                     "默认值": { "type": ["string", "null"] },
                     "说明": { "type": "string" },
-                    "源列": { "type": "string", "description": "必须真实存在于结构描述" }
+                    "源列": { "type": "string", "description": "必须真实存在于结构描述" },
+                    "长度": { "type": "integer", "minimum": 1, "description": "VARCHAR 长度" },
+                    "精度": { "type": "integer", "minimum": 1, "description": "DECIMAL 精度（总位数）" },
+                    "标度": { "type": "integer", "minimum": 0, "description": "DECIMAL 标度（小数位）" },
+                    "索引": { "enum": ["none", "index", "unique"], "description": "索引标记" }
                   }
                 }
               },

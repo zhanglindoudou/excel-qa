@@ -210,3 +210,63 @@ def test_analysis2_rejects_non_sql_type():
     }
     errors = list(v.iter_errors(bad))
     assert any("STRING" in e.message or "STRING" in str(e.path) for e in errors)
+
+
+# ---- Task 2: 可选约束字段 ----
+
+def test_analysis2_optional_constraints_pass():
+    """带长度/精度/标度/索引约束的合法输出应通过校验。"""
+    schema = _load_schema("schema_analysis2.json")
+    v = jsonschema.Draft202012Validator(schema)
+    good = {
+        "数据库说明书": {
+            "整体说明": "x", "表清单与粒度": [], "字段说明与用户说法映射": [],
+            "表关系": [], "指标计算规则": [], "字段分类": [], "统计口径": [],
+            "特殊数据处理": [], "时间字段": [], "业务词映射": [], "SQL生成规则": [],
+        },
+        "检索Chunk": [],
+        "数据库schema与入库材料": {
+            "tables": [{
+                "表名": "t", "表说明": "x",
+                "columns": [
+                    {"字段名": "name", "字段类型": "VARCHAR", "是否可空": True, "主键": False,
+                     "默认值": None, "说明": "x", "源列": "运量", "长度": 50},
+                    {"字段名": "amt", "字段类型": "DECIMAL", "是否可空": True, "主键": False,
+                     "默认值": None, "说明": "x", "源列": "运量", "精度": 12, "标度": 2},
+                    {"字段名": "code", "字段类型": "VARCHAR", "是否可空": True, "主键": False,
+                     "默认值": None, "说明": "x", "源列": "运量", "长度": 10, "索引": "unique"},
+                ],
+                "表关系": [],
+            }],
+            "清洗规则": [],
+        },
+        "处理说明": "x",
+    }
+    assert v.is_valid(good)
+
+
+def test_analysis2_constraint_types_enforced():
+    """约束字段类型非法（长度非整数）应校验失败。"""
+    schema = _load_schema("schema_analysis2.json")
+    v = jsonschema.Draft202012Validator(schema)
+    bad = {
+        "数据库说明书": {
+            "整体说明": "x", "表清单与粒度": [], "字段说明与用户说法映射": [],
+            "表关系": [], "指标计算规则": [], "字段分类": [], "统计口径": [],
+            "特殊数据处理": [], "时间字段": [], "业务词映射": [], "SQL生成规则": [],
+        },
+        "检索Chunk": [],
+        "数据库schema与入库材料": {
+            "tables": [{
+                "表名": "t", "表说明": "x",
+                "columns": [{"字段名": "c", "字段类型": "VARCHAR", "是否可空": True,
+                             "主键": False, "默认值": None, "说明": "x", "源列": "运量",
+                             "长度": "abc"}],
+                "表关系": [],
+            }],
+            "清洗规则": [],
+        },
+        "处理说明": "x",
+    }
+    errors = list(v.iter_errors(bad))
+    assert any("abc" in e.message or "长度" in str(e.path) for e in errors)

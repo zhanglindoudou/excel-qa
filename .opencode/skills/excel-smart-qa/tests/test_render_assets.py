@@ -209,3 +209,33 @@ def test_main_default_output_dir():
     ns = ap.parse_args(["--structure", "s.json", "--analysis1", "a1.json",
                         "--analysis2", "a2.json", "--name", "数据集"])
     assert ns.output == "data/knowledge-assets"
+
+
+# ---- Task 2: schema 建表约束增强 ----
+
+def test_create_sql_with_constraints():
+    """VARCHAR 长度、DECIMAL 精度/标度、索引标记应渲染进 create_sql。"""
+    t = {
+        "表名": "t",
+        "columns": [
+            {"字段名": "name", "字段类型": "VARCHAR", "是否可空": True, "主键": False, "长度": 50},
+            {"字段名": "amount", "字段类型": "DECIMAL", "是否可空": True, "主键": False, "精度": 12, "标度": 2},
+            {"字段名": "code", "字段类型": "VARCHAR", "是否可空": True, "主键": False, "长度": 10, "索引": "unique"},
+        ],
+    }
+    sql = render_assets._render_create_sql(t)
+    assert "VARCHAR(50)" in sql
+    assert "DECIMAL(12,2)" in sql
+    assert "UNIQUE" in sql
+
+
+def test_create_sql_constraint_fallback():
+    """缺约束时回退默认长度/精度并返回警告。"""
+    t = {"表名": "t", "columns": [
+        {"字段名": "a", "字段类型": "VARCHAR", "是否可空": True, "主键": False},
+        {"字段名": "b", "字段类型": "DECIMAL", "是否可空": True, "主键": False},
+    ]}
+    sql, warnings = render_assets._render_create_sql_with_warnings(t)
+    assert "VARCHAR(255)" in sql
+    assert "DECIMAL(18,2)" in sql
+    assert len(warnings) == 2

@@ -22,6 +22,10 @@ def _error(code, message, path=None):
     return {"severity": "error", "code": code, "message": message, "path": path}
 
 
+def _warning(code, message, path=None):
+    return {"severity": "warning", "code": code, "message": message, "path": path}
+
+
 def _model_fields(analysis1):
     """确认逻辑模型中的字段集合：{(表名, 字段名)} 与全字段名集合。"""
     pairs = set()
@@ -125,6 +129,29 @@ def _validate_chunk_purity(analysis2, errors):
                 break
 
 
+def _validate_column_constraints(analysis2, errors):
+    """schema 列约束合法性：长度/精度/标度正整数、索引枚举合法（warning 不阻塞）。"""
+    valid_index = {"none", "index", "unique"}
+    for t in analysis2.get("数据库schema与入库材料", {}).get("tables", []):
+        for c in t.get("columns", []):
+            fname = c.get("字段名")
+            for field in ("长度", "精度", "标度"):
+                v = c.get(field)
+                if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v <= 0):
+                    errors.append(_warning(
+                        "CONSTRAINT_INVALID",
+                        f"字段约束非法: {fname}.{field}={v!r}（应为正整数）",
+                        f"schema.columns[{fname}]",
+                    ))
+            idx = c.get("索引")
+            if idx is not None and idx not in valid_index:
+                errors.append(_warning(
+                    "CONSTRAINT_INVALID",
+                    f"索引标记非法: {fname}.索引={idx!r}（应为 none/index/unique）",
+                    f"schema.columns[{fname}]",
+                ))
+
+
 def validate(structure, analysis1, analysis2, chunks=None):
     errors = []
     _validate_spec_fields(structure, analysis1, analysis2, errors)
@@ -132,6 +159,7 @@ def validate(structure, analysis1, analysis2, chunks=None):
     _validate_relations(structure, analysis1, analysis2, errors)
     _validate_chunks(analysis2, chunks, errors)
     _validate_chunk_purity(analysis2, errors)
+    _validate_column_constraints(analysis2, errors)
     return errors
 
 

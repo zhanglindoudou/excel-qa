@@ -131,29 +131,63 @@ def _safe_identifier(name, label="标识符"):
     return name
 
 
-def _render_create_sql(table):
-    """生成 CREATE TABLE IF NOT EXISTS 语句（支持表不存在则创建；标识符经校验）。"""
+def _type_with_constraint(col, warnings):
+    """字段类型 + 长度/精度约束；缺约束回退默认并记警告。"""
+    ftype = col["字段类型"]
+    if ftype == "VARCHAR":
+        length = col.get("长度")
+        if isinstance(length, int) and length > 0:
+            return f"VARCHAR({length})"
+        warnings.append(f"字段「{col.get('字段名')}」缺 VARCHAR 长度，回退 VARCHAR(255)")
+        return "VARCHAR(255)"
+    if ftype == "DECIMAL":
+        precision = col.get("精度")
+        scale = col.get("标度")
+        if isinstance(precision, int) and precision > 0 and isinstance(scale, int) and scale >= 0:
+            return f"DECIMAL({precision},{scale})"
+        warnings.append(f"字段「{col.get('字段名')}」缺 DECIMAL 精度/标度，回退 DECIMAL(18,2)")
+        return "DECIMAL(18,2)"
+    return ftype
+
+
+def _render_create_sql_with_warnings(table):
+    """生成 CREATE TABLE 语句并收集约束回退警告，返回 (sql, warnings)。"""
     table_name = _safe_identifier(table["表名"], "表名")
+    warnings = []
     col_defs = []
     for c in table["columns"]:
         col_name = _safe_identifier(c["字段名"], "字段名")
-        parts = [col_name, c["字段类型"]]
+        parts = [col_name, _type_with_constraint(c, warnings)]
         if c.get("是否可空") is False:
             parts.append("NOT NULL")
         if c.get("主键"):
             parts.append("PRIMARY KEY")
+        elif c.get("索引") == "unique":
+            parts.append("UNIQUE")
+        elif c.get("索引") == "index":
+            parts.append("INDEX")
         col_defs.append(" ".join(parts))
-    return "CREATE TABLE IF NOT EXISTS " + table_name + " (\n  " + ",\n  ".join(col_defs) + "\n);"
+    sql = "CREATE TABLE IF NOT EXISTS " + table_name + " (\n  " + ",\n  ".join(col_defs) + "\n);"
+    return sql, warnings
+
+
+def _render_create_sql(table):
+    """生成 CREATE TABLE IF NOT EXISTS 语句（支持表不存在则创建；标识符经校验）。"""
+    sql, _warnings = _render_create_sql_with_warnings(table)
+    return sql
 
 
 def _render_database_schema(analysis2, dataset_name, cleaning_rules):
     """database_schema.json：建表定义 + 源列↔库字段↔类型/单位/清洗映射。"""
     tables = []
+    warnings = []
     for t in analysis2["数据库schema与入库材料"]["tables"]:
+        sql, twarn = _render_create_sql_with_warnings(t)
+        warnings.extend(twarn)
         tables.append({
             "表名": t["表名"],
             "表说明": t["表说明"],
-            "create_sql": _render_create_sql(t),
+            "create_sql": sql,
             "columns": t["columns"],
             "表关系": t["表关系"],
         })
@@ -162,6 +196,7 @@ def _render_database_schema(analysis2, dataset_name, cleaning_rules):
         "tables": tables,
         "清洗规则": cleaning_rules,
         "导入说明": "入库程序应按「表不存在则创建」逻辑执行建表与入库（create_sql 已含 CREATE TABLE IF NOT EXISTS）。",
+        "schema约束回退警告": warnings,
     }
 
 
