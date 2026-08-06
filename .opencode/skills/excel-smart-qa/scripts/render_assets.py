@@ -34,10 +34,10 @@ ASSET_FILES = [
 
 TEMPLATE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "templates")
 
-# 资产输出根：仓库根下的 data/knowledge-assets（skill 目录 = <仓库根>/.opencode/skills/excel-smart-qa，
-# 故仓库根 = skill 目录再向上两级）
+# 资产输出根：仓库根下的 data/knowledge-assets
+# 目录链：scripts/ -> skill根(excel-smart-qa) -> skills/ -> .opencode/ -> 仓库根
 _SKILL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REPO_ROOT = os.path.dirname(os.path.dirname(_SKILL_ROOT))
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(_SKILL_ROOT)))
 DEFAULT_ASSET_OUTPUT = os.path.join(REPO_ROOT, "data", "knowledge-assets")
 
 

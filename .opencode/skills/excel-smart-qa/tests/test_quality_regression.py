@@ -2,7 +2,7 @@
 """质量回归：Chunk 命中率 + SQL 可达性（Task 5）。
 
 query 集合按样例数据集专属——新数据集需更新 QUERIES 与 SQL_CASES。
-测试资产由 Task 6 生成至 data/knowledge-assets/<数据集名>/。
+测试资产由端到端流水线生成至仓库根 data/knowledge-assets/<数据集名>/。
 """
 import json
 import os
@@ -10,8 +10,10 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-ASSETS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                      "data", "knowledge-assets", "LNG接收站-进口量-预测-年")
+# 仓库根 = skill 目录向上 3 级（scripts -> skill -> skills -> .opencode -> 仓库根）
+_SKILL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(_SKILL_ROOT)))
+ASSETS = os.path.join(_REPO_ROOT, "data", "knowledge-assets", "LNG接收站-进口量-预测-年")
 
 HIT_RATE_THRESHOLD = 0.8
 
