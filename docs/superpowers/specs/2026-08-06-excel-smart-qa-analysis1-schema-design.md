@@ -2,6 +2,8 @@
 comet_change: excel-smart-qa-analysis1-schema
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-08-06-excel-smart-qa-analysis1-schema
+status: final
 ---
 
 # 分析1 扩写提示词与 Schema 对齐 技术设计

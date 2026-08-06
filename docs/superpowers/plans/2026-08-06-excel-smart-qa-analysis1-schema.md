@@ -1,3 +1,7 @@
+---
+archived-with: 2026-08-06-excel-smart-qa-analysis1-schema
+status: final
+---
 ﻿---
 change: excel-smart-qa-analysis1-schema
 design-doc: docs/superpowers/specs/2026-08-06-excel-smart-qa-analysis1-schema-design.md
