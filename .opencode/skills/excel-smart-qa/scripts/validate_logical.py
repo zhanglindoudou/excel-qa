@@ -16,6 +16,20 @@ from scripts.parse_excel import ALLOWED_CLEANING_RULES
 
 MAX_CORRECTION_ROUNDS = 3
 
+# 类型家族映射：结构推断类型 ↔ 允许的建议类型（白名单，仅放宽这两族）
+TYPE_FAMILIES = {
+    "number": {"number", "integer", "decimal"},
+    "date": {"date", "datetime"},
+}
+
+
+def _type_compatible(inferred, suggested):
+    """判断结构推断类型与建议类型是否兼容（同族白名单）。"""
+    if inferred == suggested:
+        return True
+    fam = TYPE_FAMILIES.get(inferred)
+    return fam is not None and suggested in fam
+
 
 def _error(code, message, path=None):
     return {"severity": "error", "code": code, "message": message, "path": path}
@@ -65,8 +79,9 @@ def _field_stats(structure, col_name, analysis=None):
 
 
 def _validate_semantics(structure, analysis, errors):
-    """字段语义：列名存在性、类型一致性、枚举取值在数据中。"""
+    """字段语义：列名存在性、类型一致性、枚举取值、来源Sheet。"""
     cols = _all_column_names(structure, analysis)
+    sheet_names = _all_sheet_names(structure)
     for item in analysis.get("字段语义", []):
         col = item.get("列名")
         path = f"字段语义[{col}]"
@@ -76,12 +91,19 @@ def _validate_semantics(structure, analysis, errors):
         stats = _field_stats(structure, col, analysis)
         if stats and stats["type"] not in ("empty", "mixed"):
             suggested = item.get("字段类型建议")
-            if suggested and suggested != stats["type"]:
+            if suggested and not _type_compatible(stats["type"], suggested):
                 errors.append(_error(
                     "TYPE_MISMATCH",
                     f"类型不一致: 列「{col}」结构推断为 {stats['type']}，建议为 {suggested}",
                     path,
                 ))
+        src_sheet = item.get("来源Sheet")
+        if src_sheet and src_sheet not in sheet_names:
+            errors.append(_warning(
+                "UNKNOWN_SHEET",
+                f"引用了不存在的 Sheet: {src_sheet}",
+                path,
+            ))
         enum = item.get("枚举取值") or []
         if enum and stats:
             uniques = {s for s in stats.get("samples", [])}

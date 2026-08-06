@@ -156,3 +156,41 @@ def test_validate_returns_clean_for_valid():
 
 def test_max_correction_rounds_constant():
     assert validate_logical.MAX_CORRECTION_ROUNDS == 3
+
+
+# ---- analysis1-schema change: 类型家族映射与来源Sheet ----
+
+def test_number_family_compatible():
+    """结构推断 number ↔ 建议 decimal 应兼容。"""
+    st = _structure()  # 运量 type=number
+    a = _analysis()
+    a["字段语义"][1]["字段类型建议"] = "decimal"
+    errors = _errors(structure=st, analysis=a)
+    assert not any("类型不一致" in e["message"] for e in errors)
+
+
+def test_text_number_still_mismatch():
+    """text ↔ number 仍应报类型不一致。"""
+    st = _structure()
+    a = _analysis()
+    a["字段语义"][1]["字段类型建议"] = "text"  # 结构推断 number
+    errors = _errors(structure=st, analysis=a)
+    assert any("类型不一致" in e["message"] for e in errors)
+
+
+def test_unknown_source_sheet_warning():
+    """字段语义含不存在的来源Sheet 应报 warning（UNKNOWN_SHEET）。"""
+    st = _structure()
+    a = _analysis()
+    a["字段语义"][0]["来源Sheet"] = "幽灵Sheet"
+    errors = _errors(structure=st, analysis=a)
+    assert any(e["severity"] == "warning" and "幽灵Sheet" in e["message"] for e in errors)
+
+
+def test_existing_source_sheet_ok():
+    """来源Sheet 存在于结构描述时不报错。"""
+    st = _structure()
+    a = _analysis()
+    a["字段语义"][0]["来源Sheet"] = "主表"
+    errors = _errors(structure=st, analysis=a)
+    assert not any("来源Sheet" in e["message"] for e in errors)
