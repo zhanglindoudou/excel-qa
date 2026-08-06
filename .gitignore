@@ -11,6 +11,7 @@ venv/
 # Skill 运行产物（运行时生成，不入版本控制）
 .opencode/skills/excel-smart-qa/work/
 .opencode/skills/excel-smart-qa/output/
+.opencode/skills/excel-smart-qa/data/
 
 # 工具索引/本地状态
 .codegraph/
