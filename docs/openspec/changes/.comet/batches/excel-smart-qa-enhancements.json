@@ -1,0 +1,23 @@
+﻿{
+  "version": 1,
+  "purpose": "excel-smart-qa 架构增强拆分：分析1 schema 同步 + Analysis2 子工作流",
+  "created_at": "2026-08-06",
+  "changes": [
+    {
+      "name": "excel-smart-qa-analysis1-schema",
+      "goal": "将扩写的分析1 prompt（业务语义层定位、六项任务）与 templates/schema_analysis1.json 对齐：新增 来源Sheet/业务角色/类型细化 字段，保持程序校验与测试兼容",
+      "scope": ".opencode/skills/excel-smart-qa/templates/schema_analysis1.json + prompts/分析1.prompt.md + tests/test_schemas.py + scripts/validate_logical.py（如需）",
+      "non_goal": "不涉及分析2/Chunk/schema_analysis2 变更",
+      "acceptance": ["扩写 prompt 输出可通过 jsonschema", "93+ 测试全绿", "LNG 样例重新解析成功"],
+      "status": "pending"
+    },
+    {
+      "name": "excel-smart-qa-analysis2-workflow",
+      "goal": "将 Analysis2 从单 prompt 拆为 LLM 子工作流（字段映射→schema→Chunk 分步生成+程序校验+修正循环），合并为 analysis2.json 保持下游不变",
+      "scope": ".opencode/skills/excel-smart-qa/prompts/（分析2 拆分子 prompt）+ scripts/（新增合并脚本）+ SKILL.md（阶段四编排）+ tests/",
+      "non_goal": "不改 analysis2.json 结构/下游渲染；不涉及分析1",
+      "acceptance": ["大 Excel 分步生成稳定", "子步骤校验+修正循环", "下游 render/validate 不变全绿"],
+      "status": "pending"
+    }
+  ]
+}
