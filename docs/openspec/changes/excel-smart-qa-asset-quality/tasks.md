@@ -7,9 +7,9 @@
 
 ## 2. schema 建表定义增强
 
-- [ ] 2.1 扩展 `templates/schema_analysis2.json`：columns 增加可选约束字段（VARCHAR 长度、DECIMAL 精度/标度、索引标记）
-- [ ] 2.2 修改 `render_assets.py` 的 `_render_create_sql`：渲染 VARCHAR(n)、DECIMAL(p,s)、索引（INDEX/UNIQUE）；约束缺失时回退默认值并记警告
-- [ ] 2.3 更新测试：断言 create_sql 含长度/精度/索引，缺失约束有回退与警告
+- [x] 2.1 扩展 `templates/schema_analysis2.json`：columns 增加可选约束字段（VARCHAR 长度、DECIMAL 精度/标度、索引标记）
+- [x] 2.2 修改 `render_assets.py` 的 `_render_create_sql`：渲染 VARCHAR(n)、DECIMAL(p,s)、索引（INDEX/UNIQUE）；约束缺失时回退默认值并记警告
+- [x] 2.3 更新测试：断言 create_sql 含长度/精度/索引，缺失约束有回退与警告
 
 ## 3. 处理报告行数修正
 

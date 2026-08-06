@@ -92,7 +92,7 @@ git commit -m "feat(skill): 资产输出目录移至 data/knowledge-assets"
 
 ---
 
-- [ ] Task 2: schema 建表定义增强（tasks.md 2.1-2.3）
+- [x] Task 2: schema 建表定义增强（tasks.md 2.1-2.3）
 
 **Files:**
 - Modify: `.opencode/skills/excel-smart-qa/templates/schema_analysis2.json`
