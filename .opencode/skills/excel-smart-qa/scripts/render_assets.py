@@ -20,6 +20,7 @@ import sys
 from datetime import datetime
 
 from scripts import common
+from scripts.validate_logical import corrected_total_rows
 
 # 输出资产清单（断点续跑判定）
 ASSET_FILES = [
@@ -308,7 +309,7 @@ def render_processing_report(structure, analysis1, analysis2, dataset_name, vali
         f"- 数据集: {dataset_name}",
         f"- 输入文件: {structure['file']['name']}",
         f"- Sheet 数: {len(structure['sheets'])}",
-        f"- 总行数: {structure['total_rows']}",
+        f"- 总行数: {corrected_total_rows(structure, analysis1)}",
         f"- 修正轮次: {rounds}",
         f"- 一致性校验: {'通过' if validation_ok else '失败'}",
         f"- 生成时间: {datetime.now().isoformat(timespec='seconds')}",

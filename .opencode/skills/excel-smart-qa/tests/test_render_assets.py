@@ -239,3 +239,16 @@ def test_create_sql_constraint_fallback():
     assert "VARCHAR(255)" in sql
     assert "DECIMAL(18,2)" in sql
     assert len(warnings) == 2
+
+
+# ---- Task 3: 处理报告行数修正 ----
+
+def test_processing_report_corrected_rows():
+    """表头修正后，处理报告总行数应为修正后的有效行数。"""
+    st = _structure()
+    st["sheets"][0]["data_range"]["end_row"] = 53
+    st["total_rows"] = 51
+    a1 = _analysis1()
+    a1["表头确认"] = {"表头行号": 4, "列名修正": []}
+    report = render_assets.render_processing_report(st, a1, _analysis2(), "数据集A")
+    assert "总行数: 49" in report  # end_row 53 - 表头 4 = 49
