@@ -30,7 +30,7 @@
 
 ## 6. 端到端验证与收尾
 
-- [ ] 6.1 重新生成 v2 样例资产至新目录 `data/knowledge-assets/`，验证五阶段流水线 + 全部测试通过
-- [ ] 6.2 验证未归档修改（d8a824a、017b5f5）在本 change 下正确生效（表头修正、prompt 增强）
-- [ ] 6.3 全量回归：`python -m pytest .opencode/skills/excel-smart-qa/tests/ -q` 全部通过
-- [ ] 6.4 代码审查（按 review_mode standard 执行最终轻量审查）
+- [x] 6.1 重新生成 v2 样例资产至新目录 `data/knowledge-assets/`，验证五阶段流水线 + 全部测试通过
+- [x] 6.2 验证未归档修改（d8a824a、017b5f5）在本 change 下正确生效（表头修正、prompt 增强）
+- [x] 6.3 全量回归：`python -m pytest .opencode/skills/excel-smart-qa/tests/ -q` 全部通过
+- [x] 6.4 代码审查（按 review_mode standard 执行最终轻量审查）

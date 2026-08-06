@@ -431,7 +431,7 @@ git commit -m "feat(skill): 质量回归测试（Chunk 命中率 + SQL 可达性
 
 ---
 
-- [ ] Task 6: 端到端验证与收尾（tasks.md 6.1-6.4）
+- [x] Task 6: 端到端验证与收尾（tasks.md 6.1-6.4）
 
 **Files:**
 - 运行：`data/knowledge-assets/LNG接收站-进口量-预测-年/`（重新生成）
