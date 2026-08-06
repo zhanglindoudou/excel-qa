@@ -253,3 +253,46 @@ def test_processing_report_corrected_rows():
     a1["表头确认"] = {"表头行号": 4, "列名修正": []}
     report = render_assets.render_processing_report(st, a1, _analysis2(), "数据集A")
     assert "总行数: 49" in report  # end_row 53 - 表头 4 = 49
+
+
+# ---- verify 阶段修复：列级 INDEX 非法，需独立 CREATE INDEX ----
+
+def test_create_sql_index_uses_separate_statement():
+    """索引=index 应生成独立 CREATE INDEX 语句，而非列级 INDEX（非法语法）。"""
+    t = {
+        "表名": "t",
+        "columns": [
+            {"字段名": "province", "字段类型": "VARCHAR", "是否可空": True, "主键": False, "长度": 50, "索引": "index"},
+            {"字段名": "code", "字段类型": "VARCHAR", "是否可空": True, "主键": False, "长度": 10, "索引": "unique"},
+        ],
+    }
+    sql, extras = render_assets._render_create_sql_with_warnings(t)
+    # 列定义不得含 "INDEX"（非法列级语法）
+    assert "INDEX" not in sql
+    assert "UNIQUE" in sql  # unique 列级是标准，保留
+    # 独立 CREATE INDEX 语句生成（dict 形式）
+    index_stmts = [e["stmt"] for e in extras if isinstance(e, dict) and e.get("type") == "index"]
+    assert any("CREATE INDEX" in s and "province" in s for s in index_stmts)
+
+
+def test_create_sql_executable_in_sqlite():
+    """create_sql 与附加索引语句必须可被真实数据库执行（SQLite 模拟 PostgreSQL）。"""
+    import sqlite3
+    t = {
+        "表名": "t",
+        "columns": [
+            {"字段名": "id", "字段类型": "INT", "是否可空": False, "主键": True},
+            {"字段名": "province", "字段类型": "VARCHAR", "是否可空": True, "主键": False, "长度": 50, "索引": "index"},
+            {"字段名": "vol", "字段类型": "DECIMAL", "是否可空": True, "主键": False, "精度": 10, "标度": 2},
+        ],
+    }
+    sql, extras = render_assets._render_create_sql_with_warnings(t)
+    conn = sqlite3.connect(":memory:")
+    cur = conn.cursor()
+    cur.execute(sql)
+    for e in extras:
+        if isinstance(e, dict) and e.get("type") == "index":
+            cur.execute(e["stmt"])
+    cur.execute("INSERT INTO t (id, province, vol) VALUES (1, '河北省', 22.73)")
+    assert cur.execute("SELECT vol FROM t").fetchone()[0] == 22.73
+    conn.close()

@@ -102,11 +102,22 @@ python -m scripts.validate_assets --structure work/<数据集名>/结构描述.j
 - 有 error → 加载 `prompts/修正.prompt.md` 注入错误清单 → 会话模型重写 analysis2 对应部分（仅修正错误，上限 3 轮）→ 重渲染。
 - 通过后输出最终 `校验报告.md` 与 `处理报告.md`。
 
+### 入库（可选，程序确定性执行，无 LLM）
+
+按 `database_schema.json` 建表 + 从 Excel 读数据入库（示例 SQLite；换 PostgreSQL 改连接即可）：
+
+```bash
+python -m scripts.load_to_db --schema data/knowledge-assets/<数据集名>/database_schema.json --excel <xlsx> --db <output.db>
+```
+
+- 自动执行 `create_sql`（表不存在则创建）与 `索引语句`（独立 CREATE INDEX）
+- 按 `columns[].源列` 映射读取 Excel 数据并 INSERT，类型自动适配（数字年份→字符串、字符串数值→数值）
+
 ## 使用说明
 
 1. **触发**：会话中提及「Excel 问数 / 数据知识资产 / Excel 说明书」等触发词时应用本 Skill。
 2. **断点续跑**：任一阶段产物已存在即跳过；重新执行不会重复生成。
 3. **修正轮次**：阶段三/五各上限 3 轮，超限输出失败状态与错误清单，需人工介入。
 4. **调参入口**：`prompts/` 下三个提示词各自独立成文件，可单独调整；`templates/` 下为返回 JSON Schema 与渲染模板。
-5. **范围边界**：本 Skill 只生成知识资产（说明书/Chunk/schema/索引/报告）；建库、入库、向量化、检索、Text-to-SQL 均为后续工作，不在本 Skill 范围内。
+5. **范围边界**：本 Skill 生成知识资产（说明书/Chunk/schema/索引/报告）并可入库 SQLite；向量化、检索、Text-to-SQL 为后续工作。
 6. **质量回归**：`python -m pytest tests/test_quality_regression.py` 可对样例资产验证 Chunk 命中率与 SQL 可达性；新数据集需更新该测试的 QUERIES 与 SQL_CASES 集合（按数据集专属问题）。

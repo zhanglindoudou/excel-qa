@@ -158,10 +158,17 @@ def _type_with_constraint(col, warnings):
 
 
 def _render_create_sql_with_warnings(table):
-    """生成 CREATE TABLE 语句并收集约束回退警告，返回 (sql, warnings)。"""
+    """生成 CREATE TABLE 语句并收集约束回退警告与附加索引语句。
+
+    返回 (sql, extras)：
+    - sql: CREATE TABLE IF NOT EXISTS 语句（主键/UNIQUE 列级，索引=index 不放列级）
+    - extras: 附加语句列表（索引=index 生成独立 CREATE INDEX；约束回退警告为 str）
+    其中 extras 中 str 为回退警告，dict 为 {type: "index", stmt: "CREATE INDEX ..."}。
+    """
     table_name = _safe_identifier(table["表名"], "表名")
     warnings = []
     col_defs = []
+    index_statements = []
     for c in table["columns"]:
         col_name = _safe_identifier(c["字段名"], "字段名")
         parts = [col_name, _type_with_constraint(c, warnings)]
@@ -172,10 +179,14 @@ def _render_create_sql_with_warnings(table):
         elif c.get("索引") == "unique":
             parts.append("UNIQUE")
         elif c.get("索引") == "index":
-            parts.append("INDEX")
+            # 独立 CREATE INDEX（列级 INDEX 非标准语法）
+            idx_name = f"idx_{table_name}_{col_name}"
+            index_statements.append(
+                {"type": "index", "stmt": f"CREATE INDEX IF NOT EXISTS {idx_name} ON {table_name} ({col_name});"}
+            )
         col_defs.append(" ".join(parts))
     sql = "CREATE TABLE IF NOT EXISTS " + table_name + " (\n  " + ",\n  ".join(col_defs) + "\n);"
-    return sql, warnings
+    return sql, warnings + index_statements
 
 
 def _render_create_sql(table):
@@ -188,9 +199,14 @@ def _render_database_schema(analysis2, dataset_name, cleaning_rules):
     """database_schema.json：建表定义 + 源列↔库字段↔类型/单位/清洗映射。"""
     tables = []
     warnings = []
+    index_sql = []
     for t in analysis2["数据库schema与入库材料"]["tables"]:
-        sql, twarn = _render_create_sql_with_warnings(t)
-        warnings.extend(twarn)
+        sql, extras = _render_create_sql_with_warnings(t)
+        for e in extras:
+            if isinstance(e, dict) and e.get("type") == "index":
+                index_sql.append(e["stmt"])
+            else:
+                warnings.append(e)
         tables.append({
             "表名": t["表名"],
             "表说明": t["表说明"],
@@ -202,7 +218,8 @@ def _render_database_schema(analysis2, dataset_name, cleaning_rules):
         "database_name": dataset_name,
         "tables": tables,
         "清洗规则": cleaning_rules,
-        "导入说明": "入库程序应按「表不存在则创建」逻辑执行建表与入库（create_sql 已含 CREATE TABLE IF NOT EXISTS）。",
+        "导入说明": "入库程序应按「表不存在则创建」逻辑执行建表与入库（create_sql 已含 CREATE TABLE IF NOT EXISTS；索引语句需在建表后执行）。",
+        "索引语句": index_sql,
         "schema约束回退警告": warnings,
     }
 
