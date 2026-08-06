@@ -83,3 +83,4 @@ python -m scripts.validate_assets --structure work/<数据集名>/结构描述.j
 3. **修正轮次**：阶段三/五各上限 3 轮，超限输出失败状态与错误清单，需人工介入。
 4. **调参入口**：`prompts/` 下三个提示词各自独立成文件，可单独调整；`templates/` 下为返回 JSON Schema 与渲染模板。
 5. **范围边界**：本 Skill 只生成知识资产（说明书/Chunk/schema/索引/报告）；建库、入库、向量化、检索、Text-to-SQL 均为后续工作，不在本 Skill 范围内。
+6. **质量回归**：`python -m pytest tests/test_quality_regression.py` 可对样例资产验证 Chunk 命中率与 SQL 可达性；新数据集需更新该测试的 QUERIES 与 SQL_CASES 集合（按数据集专属问题）。
