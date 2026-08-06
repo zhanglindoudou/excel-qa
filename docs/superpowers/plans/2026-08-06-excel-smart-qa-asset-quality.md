@@ -1,4 +1,4 @@
----
+﻿---
 change: excel-smart-qa-asset-quality
 design-doc: docs/superpowers/specs/2026-08-06-excel-smart-qa-asset-quality-design.md
 base-ref: a07656983e6a83640cc8aa9e842c81dae57f3718
@@ -26,7 +26,7 @@ base-ref: a07656983e6a83640cc8aa9e842c81dae57f3718
 
 ---
 
-### Task 1: 输出目录调整（tasks.md 1.1-1.4）
+- [x] Task 1: 输出目录调整（tasks.md 1.1-1.4）
 
 **Files:**
 - Modify: `.opencode/skills/excel-smart-qa/scripts/render_assets.py`（main 参数默认值）
@@ -92,7 +92,7 @@ git commit -m "feat(skill): 资产输出目录移至 data/knowledge-assets"
 
 ---
 
-### Task 2: schema 建表定义增强（tasks.md 2.1-2.3）
+- [ ] Task 2: schema 建表定义增强（tasks.md 2.1-2.3）
 
 **Files:**
 - Modify: `.opencode/skills/excel-smart-qa/templates/schema_analysis2.json`
@@ -207,7 +207,7 @@ git commit -m "feat(skill): schema 建表约束增强与回退"
 
 ---
 
-### Task 3: 处理报告行数修正（tasks.md 3.1-3.2）
+- [ ] Task 3: 处理报告行数修正（tasks.md 3.1-3.2）
 
 **Files:**
 - Modify: `.opencode/skills/excel-smart-qa/scripts/render_assets.py`（render_processing_report）
@@ -259,7 +259,7 @@ git commit -m "feat(skill): 处理报告行数应用表头修正"
 
 ---
 
-### Task 4: 表头启发式程序化兜底（tasks.md 4.1-4.3）
+- [ ] Task 4: 表头启发式程序化兜底（tasks.md 4.1-4.3）
 
 **Files:**
 - Modify: `.opencode/skills/excel-smart-qa/scripts/parse_excel.py`（_header_heuristic、_build_sheet）
@@ -334,7 +334,7 @@ git commit -m "feat(skill): 表头启发式候选与数据完整性优先"
 
 ---
 
-### Task 5: 质量回归测试（tasks.md 5.1-5.3）
+- [ ] Task 5: 质量回归测试（tasks.md 5.1-5.3）
 
 **Files:**
 - Create: `.opencode/skills/excel-smart-qa/tests/test_quality_regression.py`
@@ -431,7 +431,7 @@ git commit -m "feat(skill): 质量回归测试（Chunk 命中率 + SQL 可达性
 
 ---
 
-### Task 6: 端到端验证与收尾（tasks.md 6.1-6.4）
+- [ ] Task 6: 端到端验证与收尾（tasks.md 6.1-6.4）
 
 **Files:**
 - 运行：`data/knowledge-assets/LNG接收站-进口量-预测-年/`（重新生成）

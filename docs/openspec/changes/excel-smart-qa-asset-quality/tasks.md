@@ -1,9 +1,9 @@
-## 1. 输出目录调整
+﻿## 1. 输出目录调整
 
-- [ ] 1.1 修改 `render_assets.py`：`--output` 默认值改为 `data/knowledge-assets`，输出根目录逻辑同步
-- [ ] 1.2 更新 `SKILL.md`：输出路径约定改为 `data/knowledge-assets/<数据集名>/`，更新使用说明与前置检查
-- [ ] 1.3 更新 `.gitignore`：忽略 `data/knowledge-assets/`
-- [ ] 1.4 新增/更新测试：断言渲染输出到 `data/knowledge-assets/<数据集名>/`（替换旧 `output/` 断言）
+- [x] 1.1 修改 `render_assets.py`：`--output` 默认值改为 `data/knowledge-assets`，输出根目录逻辑同步
+- [x] 1.2 更新 `SKILL.md`：输出路径约定改为 `data/knowledge-assets/<数据集名>/`，更新使用说明与前置检查
+- [x] 1.3 更新 `.gitignore`：忽略 `data/knowledge-assets/`
+- [x] 1.4 新增/更新测试：断言渲染输出到 `data/knowledge-assets/<数据集名>/`（替换旧 `output/` 断言）
 
 ## 2. schema 建表定义增强
 
