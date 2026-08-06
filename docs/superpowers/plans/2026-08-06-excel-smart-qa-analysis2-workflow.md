@@ -1,4 +1,4 @@
----
+﻿---
 change: excel-smart-qa-analysis2-workflow
 design-doc: docs/superpowers/specs/2026-08-06-excel-smart-qa-analysis2-workflow-design.md
 base-ref: 702981cf658a0faf6dfa196db3ac513c42486e17
@@ -26,7 +26,7 @@ base-ref: 702981cf658a0faf6dfa196db3ac513c42486e17
 
 ---
 
-### Task 1: 子 prompt 拆分（tasks.md 1.1-1.4）
+- [x] Task 1: 子 prompt 拆分（tasks.md 1.1-1.4）
 
 **Files:**
 - Create: `.opencode/skills/excel-smart-qa/prompts/分析2.结构骨架.prompt.md`
@@ -106,7 +106,7 @@ git commit -m "feat(skill): 分析2 四步子 prompt"
 
 ---
 
-### Task 2: 合并脚本与子步骤校验（tasks.md 2.1-2.3）
+- [ ] Task 2: 合并脚本与子步骤校验（tasks.md 2.1-2.3）
 
 **Files:**
 - Create: `.opencode/skills/excel-smart-qa/scripts/merge_analysis2.py`
@@ -381,7 +381,7 @@ git commit -m "feat(skill): 分析2 合并脚本与子步骤校验"
 
 ---
 
-### Task 3: SKILL 编排与端到端（tasks.md 3.1-3.4）
+- [ ] Task 3: SKILL 编排与端到端（tasks.md 3.1-3.4）
 
 **Files:**
 - Modify: `.opencode/skills/excel-smart-qa/SKILL.md`
