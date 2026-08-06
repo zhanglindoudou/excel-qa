@@ -13,7 +13,7 @@
 
 ## 3. SKILL 编排与端到端
 
-- [ ] 3.1 更新 `SKILL.md` 阶段四：多步推进（结构骨架→字段细节→schema→Chunk，每步校验+修正循环）
-- [ ] 3.2 LNG 样例分步跑通（4 子步骤生成→合并→渲染→一致性），说明书 11 章节完整无遗漏，下游无回归
-- [ ] 3.3 全量测试 `python -m pytest tests/ -q` 全绿
-- [ ] 3.4 代码审查（review_mode standard 最终轻量审查）
+- [x] 3.1 更新 `SKILL.md` 阶段四：多步推进（结构骨架→字段细节→schema→Chunk，每步校验+修正循环）
+- [x] 3.2 LNG 样例分步跑通（4 子步骤生成→合并→渲染→一致性），说明书 11 章节完整无遗漏，下游无回归
+- [x] 3.3 全量测试 `python -m pytest tests/ -q` 全绿
+- [x] 3.4 代码审查（review_mode standard 最终轻量审查）

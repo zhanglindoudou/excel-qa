@@ -38,7 +38,7 @@ base-ref: 702981cf658a0faf6dfa196db3ac513c42486e17
 - Consumes: 无（独立 prompt 文件）
 - Produces: 4 个子 prompt，供 SKILL 编排（Task 3）引用
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 新增 `tests/test_prompts.py`：
 ```python
@@ -83,21 +83,21 @@ def test_prompts_require_write_file():
         assert "写入文件" in c or "写文件" in c, f"{f} 未要求写文件"
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `python -m pytest tests/test_prompts.py -v`
 Expected: FAIL（4 个 prompt 文件不存在）
 
-- [ ] **Step 3: 创建 4 个子 prompt**
+- [x] **Step 3: 创建 4 个子 prompt**
 
 每个 prompt 结构：角色/任务/输入（SKILL 注入）/输出 JSON 结构（对应 part）/输出要求（写入 `work/<数据集名>/analysis2-*-part.json`）/硬性约束/常见错误修正指引。参照现有 `分析2.prompt.md` 的风格，但只输出本步骤的 part 结构（见 Design Doc 3.1-3.4）。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `python -m pytest tests/test_prompts.py -v`
 Expected: PASS（5 用例）
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add .opencode/skills/excel-smart-qa/prompts/ .opencode/skills/excel-smart-qa/tests/test_prompts.py
@@ -118,7 +118,7 @@ git commit -m "feat(skill): 分析2 四步子 prompt"
 - Consumes: `validate_assets._validate_column_constraints`、`_validate_chunk_purity`（复用）；`common.load_json/save_json`
 - Produces: `merge_analysis2.merge(structure_part, fields_part, schema_part, chunks_part, dataset_name) -> dict`；`validate_analysis2_parts.validate_part(part_name, data, structure, analysis1) -> errors`
 
-- [ ] **Step 1: 写失败测试**（merge）
+- [x] **Step 1: 写失败测试**（merge）
 
 `tests/test_merge_analysis2.py`：
 ```python
@@ -180,7 +180,7 @@ def test_merge_missing_part_raises():
         merge_analysis2.merge({}, p["fields"], p["schema"], p["chunks"], "数据集")
 ```
 
-- [ ] **Step 2: 写失败测试**（子步骤校验）
+- [x] **Step 2: 写失败测试**（子步骤校验）
 
 `tests/test_validate_analysis2_parts.py`：
 ```python
@@ -241,12 +241,12 @@ def test_valid_parts_pass():
         assert not any(e["severity"] == "error" for e in errs), f"{name}: {errs}"
 ```
 
-- [ ] **Step 3: 运行确认失败**
+- [x] **Step 3: 运行确认失败**
 
 Run: `python -m pytest tests/test_merge_analysis2.py tests/test_validate_analysis2_parts.py -v`
 Expected: FAIL（模块不存在）
 
-- [ ] **Step 4: 实现**
+- [x] **Step 4: 实现**
 
 `scripts/merge_analysis2.py`：
 ```python
@@ -367,12 +367,12 @@ def validate_part(part_name, data, structure, analysis1):
 ```
 （validate_assets 的 `_validate_column_constraints`/`_validate_chunk_purity` 接收 analysis2 结构，此处以包装 dict 传入）
 
-- [ ] **Step 5: 运行确认通过**
+- [x] **Step 5: 运行确认通过**
 
 Run: `python -m pytest tests/test_merge_analysis2.py tests/test_validate_analysis2_parts.py -v`
 Expected: PASS（6 用例）
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add .opencode/skills/excel-smart-qa/scripts/merge_analysis2.py .opencode/skills/excel-smart-qa/scripts/validate_analysis2_parts.py .opencode/skills/excel-smart-qa/tests/test_merge_analysis2.py .opencode/skills/excel-smart-qa/tests/test_validate_analysis2_parts.py
@@ -381,7 +381,7 @@ git commit -m "feat(skill): 分析2 合并脚本与子步骤校验"
 
 ---
 
-- [ ] Task 3: SKILL 编排与端到端（tasks.md 3.1-3.4）
+- [x] Task 3: SKILL 编排与端到端（tasks.md 3.1-3.4）
 
 **Files:**
 - Modify: `.opencode/skills/excel-smart-qa/SKILL.md`
@@ -390,11 +390,11 @@ git commit -m "feat(skill): 分析2 合并脚本与子步骤校验"
 **Interfaces:**
 - Consumes: Task 1（4 子 prompt）、Task 2（merge/validate parts）
 
-- [ ] **Step 1: 更新 SKILL.md 阶段四**
+- [x] **Step 1: 更新 SKILL.md 阶段四**
 
 将阶段四改为 4 步推进（Step A-D：加载对应子 prompt → 会话模型写 part → `validate_analysis2_parts.py` 校验 → 有 error 注入修正 → ≤3 轮 → 全部通过后 `merge_analysis2.py` 合并为 analysis2.json），更新命令与说明。
 
-- [ ] **Step 2: LNG 样例分步跑通**
+- [x] **Step 2: LNG 样例分步跑通**
 
 ```bash
 cd .opencode/skills/excel-smart-qa
@@ -406,16 +406,16 @@ cd .opencode/skills/excel-smart-qa
 ```
 （会话模型作为 LLM 执行者按子 prompt 生成各 part；验证 4 步 → 合并 → 渲染 → 一致性全链路）
 
-- [ ] **Step 3: 全量测试**
+- [x] **Step 3: 全量测试**
 
 Run: `python -m pytest .opencode/skills/excel-smart-qa/tests/ -q`
 Expected: 全部通过（100 + 新增）
 
-- [ ] **Step 4: 代码审查（review_mode standard 最终轻量审查）**
+- [x] **Step 4: 代码审查（review_mode standard 最终轻量审查）**
 
 主会话内联审查（子代理不可用经确认），覆盖 diff 正确性/兼容性/边界。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add .opencode/skills/excel-smart-qa/SKILL.md; git status --short
