@@ -1,0 +1,14 @@
+{
+  "change": "excel-smart-qa-materialize",
+  "phase": "design",
+  "mode": "compact",
+  "canonical_spec": "openspec",
+  "generated_by": "comet-handoff.sh",
+  "context_hash": "d740319c5d325a2a0ead0106004ccaa143c44fe335cf5beef573e3d06d64ec31",
+  "files": [
+    { "path": "docs/openspec/changes/excel-smart-qa-materialize/proposal.md", "sha256": "95a0375829c7b14df3507ad6c406354796ef19cddb936385f6791af934c22afa" },
+    { "path": "docs/openspec/changes/excel-smart-qa-materialize/design.md", "sha256": "1313e883c13d4d458f130f5a84dd9d1f59775efa9a9ef7778c14ddb14f05b63b" },
+    { "path": "docs/openspec/changes/excel-smart-qa-materialize/tasks.md", "sha256": "1906189a09fe43236d5213246ce5924b59bc6914f136f7c55d978db0cd922d00" },
+    { "path": "docs/openspec/changes/excel-smart-qa-materialize/specs/asset-materialization/spec.md", "sha256": "cd1efe0dfb4b71cdde35165d57543e19add4d4e4f43136b31e61e212ed9ac87c" }
+  ]
+}

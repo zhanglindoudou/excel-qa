@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "batchId": "excel-smart-qa-local-integration",
+  "createdAt": "2026-08-06",
+  "summary": "excel-smart-qa skill 接入本地环境：数据导入 PostgreSQL、资产文件传 MinIO、chunk 向量化入 pgvector、保存材料关联关系、支持向量检索回溯",
+  "changes": [
+    {
+      "name": "excel-smart-qa-materialize",
+      "goal": "结构化数据按 database_schema.json 导入本地 PostgreSQL（wenshu 库，pgvector/pg17），资产文件上传 MinIO，保存材料关联关系",
+      "scope": "scripts/ 新增/扩展入库（PostgreSQL 模式）、MinIO 上传、关联关系保存脚本；SKILL.md 阶段定义；setup-guide.md 更新",
+      "nonGoals": "不做向量化与检索；不改动五阶段流水线既有解析逻辑；不替换现有 SQLite 能力",
+      "acceptance": [
+        "pipeline_mileage 资产 → PostgreSQL 建表入库成功，回读行数与 Excel 一致",
+        "资产文件上传 MinIO 后对象可访问",
+        "关联关系落库（数据集→表→文件→chunk）",
+        "重复执行幂等，不产生重复数据"
+      ],
+      "status": "selected"
+    },
+    {
+      "name": "excel-smart-qa-vector-retrieval",
+      "goal": "chunk 内容调用 flm-embed :8006 向量化，导入 pgvector 向量表；提供 CLI 脚本与轻量 HTTP 服务两种向量检索入口，命中后回溯到原始材料",
+      "scope": "scripts/ 向量化导入、向量检索脚本与 HTTP 服务；SKILL.md 阶段定义；关联关系辅助回溯",
+      "nonGoals": "不做 Web 前端；不做权限体系、多租户；不替换 SQLite 检索能力",
+      "acceptance": [
+        "chunk 向量成功写入 pgvector 向量表",
+        "中文查询返回相关 chunk（相似度阈值过滤）",
+        "CLI 与 HTTP 两种入口均可检索",
+        "命中结果可回溯到数据表/MinIO 对象/原始文件"
+      ],
+      "status": "open-complete"
+    }
+  ]
+}
