@@ -111,3 +111,18 @@ def test_search_endpoint_server_error(client, monkeypatch):
     data = response.json()
     assert "error" in data
     assert "数据库连接失败" in data["error"]
+
+
+def test_main_pg_host_not_polluted_by_http_host(monkeypatch):
+    """未指定 --pg-host 时，PG host 不应回退到 HTTP 监听地址 0.0.0.0"""
+    captured = {}
+
+    def _fake_create_app(pg_args):
+        captured["pg_args"] = pg_args
+        return mock.Mock()
+
+    monkeypatch.setattr(vector_search_server, "create_app", _fake_create_app)
+    monkeypatch.setattr("uvicorn.run", lambda *a, **kw: None)
+
+    vector_search_server.main(["--host", "0.0.0.0", "--port", "8011"])
+    assert captured["pg_args"].host is None

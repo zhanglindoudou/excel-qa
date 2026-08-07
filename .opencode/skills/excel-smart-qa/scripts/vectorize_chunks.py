@@ -146,6 +146,10 @@ def vectorize(dataset, args):
     if not chunks:
         raise RuntimeError(f"未找到任何 chunk 文件: {assets_dir}/chunks/")
 
+    # 规范化 dataset_id 在收集与写入前统一计算，确保 DELETE/INSERT 使用同一值（幂等）
+    params = db_utils.postgres_params(args)
+    dataset_id_norm = db_utils.normalize_dataset_id(dataset)
+
     # 读取快照数据
     snapshot_tables, snapshot_files, snapshot_excel = load_snapshot_data(assets_dir)
 
@@ -157,15 +161,12 @@ def vectorize(dataset, args):
             embedding = call_embedding(text, embed_url, model)
         except RuntimeError:
             raise  # 服务不可用，直接退出
-        rows.append((dataset, topic, chunk_id, content, embedding,
+        rows.append((dataset_id_norm, topic, chunk_id, content, embedding,
                      json.dumps(snapshot_tables, ensure_ascii=False),
                      json.dumps(snapshot_files, ensure_ascii=False),
                      snapshot_excel))
 
     # 建表 + 写入
-    params = db_utils.postgres_params(args)
-    dataset_id_norm = db_utils.normalize_dataset_id(dataset)
-
     with db_utils.connect(params) as conn, conn.cursor() as cur:
         # 启用 pgvector 扩展
         try:

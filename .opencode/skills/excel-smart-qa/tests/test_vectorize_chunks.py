@@ -285,3 +285,39 @@ def test_vectorize_missing_assets_no_error(monkeypatch, tmp_path):
     assert rows[0][5] == "[]"  # tables 空 JSON 数组
     assert rows[0][6] == "[]"  # files 空 JSON 数组
     assert rows[0][7] == ""    # source_excel 空字符串
+
+
+def test_vectorize_dataset_id_normalized_consistently(monkeypatch, tmp_path):
+    """混合大小写数据集名：INSERT 与 DELETE 使用同一规范化 dataset_id（幂等）"""
+    _build_assets_dir(tmp_path, "My_Dataset",
+                      chunks_data={"T1": {"topic": "T1", "标题": "T1", "内容": "C1"}},
+                      schema_tables=["管道里程明细"], objects={}, source_excel="x.xlsx")
+    conn = FakeConn()
+    monkeypatch.setattr(vectorize_chunks.db_utils, "connect", lambda params: conn)
+    monkeypatch.setattr(vectorize_chunks, "call_embedding",
+                        lambda text, url, model: _fake_embedding(text))
+    monkeypatch.chdir(tmp_path)
+
+    args = mock.Mock()
+    args.dataset = "My_Dataset"
+    args.embed_url = "http://localhost:8006"
+    args.model = "gemma3:4b"
+    args.dim = 768
+    args.database = "excel_qa"
+    args.host = "localhost"
+    args.port = "5432"
+    args.user = "postgres"
+    args.password = ""
+
+    expected_id = vectorize_chunks.db_utils.normalize_dataset_id("My_Dataset")
+
+    vectorize_chunks.vectorize("My_Dataset", args)
+
+    delete_calls = [c for c in conn.cursor_.calls
+                    if c[0] == "execute" and "DELETE FROM" in str(c[1])]
+    assert delete_calls[0][2] == (expected_id,)
+
+    insert_calls = [c for c in conn.cursor_.calls
+                    if c[0] == "executemany" and "INSERT INTO" in str(c[1])]
+    rows = insert_calls[0][2]
+    assert all(row[0] == expected_id for row in rows)

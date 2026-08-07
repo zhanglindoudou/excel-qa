@@ -64,10 +64,11 @@ def main(argv=None):
     ap.add_argument("--pg-port", help="PG 端口")
     args = ap.parse_args(argv)
 
-    # 将 pg 连接参数整理进 args 对象
+    # 将 pg 连接参数整理进 args 对象；PG host 独立于 HTTP 监听地址，
+    # 未显式指定时留空交由 db_utils.postgres_params 回退环境变量/localhost
     pg_args = argparse.Namespace(
         database=getattr(args, "database", None),
-        host=getattr(args, "pg_host", None) or getattr(args, "host", None),
+        host=getattr(args, "pg_host", None),
         port=getattr(args, "pg_port", None),
         user=getattr(args, "user", None),
         password=getattr(args, "password", None),
