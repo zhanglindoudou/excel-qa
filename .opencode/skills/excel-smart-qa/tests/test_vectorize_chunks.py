@@ -321,3 +321,96 @@ def test_vectorize_dataset_id_normalized_consistently(monkeypatch, tmp_path):
                     if c[0] == "executemany" and "INSERT INTO" in str(c[1])]
     rows = insert_calls[0][2]
     assert all(row[0] == expected_id for row in rows)
+
+
+# ---- --assets-dir 参数测试 ----
+
+def test_vectorize_with_explicit_assets_dir(monkeypatch, tmp_path):
+    """显式 --assets-dir 指定自定义目录: vectorize 使用该目录读取 chunks。"""
+    # 在 tmp_path 下构造资产（不在 CWD 的 data/knowledge-assets 下依赖相对路径）
+    custom_dir = str(tmp_path / "data" / "knowledge-assets" / "myds")
+    _build_assets_dir(
+        tmp_path, "myds",
+        chunks_data={"主题A": {"topic": "主题A", "标题": "A", "内容": "测试内容A"}},
+    )
+
+    conn = FakeConn()
+    monkeypatch.setattr(vectorize_chunks.db_utils, "connect", lambda params: conn)
+    monkeypatch.setattr(vectorize_chunks, "call_embedding",
+                        lambda text, url, model: _fake_embedding(text))
+    # 不 monkeypatch.chdir，让 CWD 保持在项目根，确认 vectorize 走 args.assets_dir 而非相对路径
+
+    args = mock.Mock()
+    args.dataset = "myds"
+    args.assets_dir = custom_dir
+    args.embed_url = "http://localhost:8006"
+    args.model = "gemma3:4b"
+    args.dim = 768
+    args.database = "excel_qa"
+    args.host = "localhost"
+    args.port = "5432"
+    args.user = "postgres"
+    args.password = ""
+
+    count = vectorize_chunks.vectorize("myds", args)
+    assert count == 1
+
+    # 确认从自定义目录读取了 chunk
+    insert_calls = [c for c in conn.cursor_.calls
+                    if c[0] == "executemany" and "INSERT INTO" in str(c[1])]
+    assert len(insert_calls) == 1
+    rows = insert_calls[0][2]
+    assert rows[0][2] == "主题A"  # chunk_id
+
+
+def test_vectorize_with_nonexistent_assets_dir(monkeypatch, tmp_path):
+    """--assets-dir 指向不存在的目录 → RuntimeError 且包含该路径。"""
+    # 在默认位置构造资产确保默认路径存在（以证明错误是因为显式路径不存在）
+    _build_assets_dir(
+        tmp_path, "myds",
+        chunks_data={"主题A": {"topic": "主题A", "标题": "A", "内容": "C1"}},
+    )
+    monkeypatch.chdir(tmp_path)
+
+    args = mock.Mock()
+    args.dataset = "myds"
+    args.assets_dir = "/nonexistent/assets/dir"
+    args.embed_url = "http://localhost:8006"
+    args.model = "gemma3:4b"
+    args.dim = 768
+    args.database = "excel_qa"
+    args.host = "localhost"
+    args.port = "5432"
+    args.user = "postgres"
+    args.password = ""
+
+    with pytest.raises(RuntimeError, match="/nonexistent/assets/dir"):
+        vectorize_chunks.vectorize("myds", args)
+
+
+def test_vectorize_default_assets_dir_without_override(monkeypatch, tmp_path):
+    """不传 --assets-dir 时，默认使用 data/knowledge-assets/<dataset>（行为不变）。"""
+    _build_assets_dir(
+        tmp_path, "myds",
+        chunks_data={"主题A": {"topic": "主题A", "标题": "A", "内容": "C1"}},
+    )
+    conn = FakeConn()
+    monkeypatch.setattr(vectorize_chunks.db_utils, "connect", lambda params: conn)
+    monkeypatch.setattr(vectorize_chunks, "call_embedding",
+                        lambda text, url, model: _fake_embedding(text))
+    monkeypatch.chdir(tmp_path)
+
+    args = mock.Mock()
+    args.dataset = "myds"
+    # 不设置 args.assets_dir，模拟未传 --assets-dir
+    args.embed_url = "http://localhost:8006"
+    args.model = "gemma3:4b"
+    args.dim = 768
+    args.database = "excel_qa"
+    args.host = "localhost"
+    args.port = "5432"
+    args.user = "postgres"
+    args.password = ""
+
+    count = vectorize_chunks.vectorize("myds", args)
+    assert count == 1

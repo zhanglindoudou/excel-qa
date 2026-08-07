@@ -135,6 +135,9 @@ def vectorize(dataset, args):
         int: 写入行数。
     """
     assets_dir = os.path.join("data", "knowledge-assets", dataset)
+    override = getattr(args, "assets_dir", None)
+    if isinstance(override, str) and override:
+        assets_dir = override
     if not os.path.isdir(assets_dir):
         raise RuntimeError(f"资产目录不存在: {assets_dir}")
 
@@ -199,6 +202,7 @@ def vectorize(dataset, args):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Chunk 向量化导入 pgvector")
     ap.add_argument("--dataset", required=True, help="数据集名称（子目录名）")
+    ap.add_argument("--assets-dir", help="资产目录（默认 data/knowledge-assets/<数据集名>）")
     ap.add_argument("--dim", type=int, default=768, help="向量维度（默认 768）")
     ap.add_argument("--embed-url", default="http://localhost:8006", help="embedding 服务地址")
     ap.add_argument("--model", default="gemma3:4b", help="embedding 模型名")
