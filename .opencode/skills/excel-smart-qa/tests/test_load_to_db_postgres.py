@@ -192,3 +192,109 @@ def test_load_postgres_quoted_identifiers(monkeypatch, tmp_path):
     values_part = sql[sql.index("VALUES"):]
     assert "%s" in values_part
     assert "新增里程" not in values_part
+
+
+class _ParamsCursor(FakeCursor):
+    """捕获 executemany 完整参数（用于多 Sheet 回归测试）。"""
+
+    def __init__(self):
+        super().__init__()
+        self.exec_params: list[tuple[str, list]] = []  # [(table_name, list_of_rows), ...]
+
+    def executemany(self, sql, seq_of_params):
+        super().executemany(sql, seq_of_params)
+        for tname in ["管道里程明细", "区域汇总"]:
+            if f'"{tname}"' in sql:
+                self.exec_params.append((tname, list(seq_of_params)))
+                break
+
+
+MULTI_SHEET_SCHEMA = {
+    "tables": [
+        {
+            "表名": "管道里程明细",
+            "create_sql": "CREATE TABLE IF NOT EXISTS 管道里程明细 (省份 VARCHAR(50) PRIMARY KEY, 区域 VARCHAR(20), 里程 INT);",
+            "columns": [
+                {"字段名": "省份", "字段类型": "VARCHAR", "源列": "省份"},
+                {"字段名": "区域", "字段类型": "VARCHAR", "源列": "区域"},
+                {"字段名": "里程", "字段类型": "INT", "源列": "里程"},
+            ],
+        },
+        {
+            "表名": "区域汇总",
+            "create_sql": "CREATE TABLE IF NOT EXISTS 区域汇总 (区域 VARCHAR(20) PRIMARY KEY, 省份数 INT);",
+            "columns": [
+                {"字段名": "区域", "字段类型": "VARCHAR", "源列": "区域"},
+                {"字段名": "省份数", "字段类型": "INT", "源列": "省份数"},
+            ],
+        },
+    ],
+    "索引语句": [],
+}
+
+
+def test_load_postgres_multi_sheet_each_table_own_data(monkeypatch, tmp_path):
+    """真实多 Sheet Excel：每表从同名 Sheet 读取自己的数据（不共享 wb.active）。
+
+    构造结构：
+      Sheet「管道里程明细」: r1-r2 标题, r3 表头 [省份, 区域, 里程], r4-r6 数据(3 行)
+      Sheet「区域汇总」:      r1-r2 标题, r3 表头 [区域, 省份数],     r4-r5 数据(2 行)
+    """
+    import openpyxl
+
+    # ---- 构造多 Sheet xlsx ----
+    wb = openpyxl.Workbook()
+    ws1 = wb.active
+    ws1.title = "管道里程明细"
+    ws1.append(["管道里程明细表"])            # r1 标题
+    ws1.append(["单位：公里"])                # r2 说明
+    ws1.append(["省份", "区域", "里程"])       # r3 表头
+    ws1.append(["北京", "华北", 100])          # r4 数据
+    ws1.append(["上海", "华东", 200])          # r5
+    ws1.append(["广州", "华南", 300])          # r6
+
+    ws2 = wb.create_sheet("区域汇总")
+    ws2.append(["区域汇总表"])                 # r1
+    ws2.append(["统计"])                       # r2
+    ws2.append(["区域", "省份数"])             # r3 表头
+    ws2.append(["华北", 5])                    # r4 数据
+    ws2.append(["华东", 3])                    # r5
+
+    xlsx_path = tmp_path / "multi.xlsx"
+    wb.save(str(xlsx_path))
+
+    # ---- schema ----
+    schema_path = tmp_path / "schema.json"
+    schema_path.write_text(json.dumps(MULTI_SHEET_SCHEMA, ensure_ascii=False), encoding="utf-8")
+
+    # ---- mock DB ----
+    cursor = _ParamsCursor()
+    conn = FakeConn()
+    conn.cursor_ = cursor
+    monkeypatch.setattr(db_utils, "ensure_database", lambda params: None)
+    monkeypatch.setattr(db_utils, "connect", lambda params: conn)
+
+    # ---- run ----
+    stats = load_to_db.load_postgres(
+        str(schema_path), str(xlsx_path), "test_ds",
+        {"database": "excel_qa", "host": "h"},
+    )
+
+    # ---- 断言：管道里程明细 3 行，来自 Sheet1 ----
+    details = [p for name, p in cursor.exec_params if name == "管道里程明细"]
+    assert len(details) == 1, f"expected 1 executemany for 管道里程明细, got {len(details)}"
+    rows1 = details[0]
+    assert len(rows1) == 3, f"管道里程明细 expected 3 rows, got {len(rows1)}"
+    assert rows1[0] == ["北京", "华北", 100], f"r1: {rows1[0]}"
+
+    # ---- 断言：区域汇总 2 行，来自 Sheet2（区域='华北', 省份数=int 5） ----
+    summary = [p for name, p in cursor.exec_params if name == "区域汇总"]
+    assert len(summary) == 1, f"expected 1 executemany for 区域汇总, got {len(summary)}"
+    rows2 = summary[0]
+    assert len(rows2) == 2, f"区域汇总 expected 2 rows, got {len(rows2)}"
+    assert rows2[0] == ["华北", 5], f"r1 should be [华北, int 5], got {rows2[0]}"
+    assert rows2[1] == ["华东", 3], f"r2 should be [华东, int 3], got {rows2[1]}"
+
+    # ---- stats 验证 ----
+    assert stats["tables"]["管道里程明细"]["inserted"] == 3
+    assert stats["tables"]["区域汇总"]["inserted"] == 2
