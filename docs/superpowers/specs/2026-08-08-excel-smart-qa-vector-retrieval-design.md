@@ -2,6 +2,8 @@
 comet_change: excel-smart-qa-vector-retrieval
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-08-08-excel-smart-qa-vector-retrieval
+status: final
 ---
 
 # excel-smart-qa 向量化与检索（vector-retrieval）技术设计

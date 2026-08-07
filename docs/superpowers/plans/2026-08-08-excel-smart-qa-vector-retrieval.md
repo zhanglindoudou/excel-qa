@@ -2,6 +2,7 @@
 change: excel-smart-qa-vector-retrieval
 design-doc: docs/superpowers/specs/2026-08-08-excel-smart-qa-vector-retrieval-design.md
 base-ref: 59e12f7baf6ac1fba6b5cf22c1f5e1e60a53b8ab
+archived-with: 2026-08-08-excel-smart-qa-vector-retrieval
 ---
 
 # excel-smart-qa 向量化与检索（vector-retrieval）实施计划
