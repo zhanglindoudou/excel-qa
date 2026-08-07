@@ -113,6 +113,29 @@ python -m scripts.load_to_db --schema data/knowledge-assets/<数据集名>/datab
 - 自动执行 `create_sql`（表不存在则创建）与 `索引语句`（独立 CREATE INDEX）
 - 按 `columns[].源列` 映射读取 Excel 数据并 INSERT，类型自动适配（数字年份→字符串、字符串数值→数值）
 
+### 落地（可选，程序确定性执行，无 LLM）
+
+将知识资产落地到本地环境（PostgreSQL 独立库 excel_qa + MinIO）：
+
+```bash
+# 一键落地：入库 → MinIO 上传 → 关联关系保存
+python -m scripts.materialize --dataset <数据集名> --excel <xlsx>
+
+# 部分重跑
+python -m scripts.materialize --dataset <数据集名> --excel <xlsx> --only load --only upload
+
+# 单步执行
+python -m scripts.load_to_db --schema data/knowledge-assets/<数据集名>/database_schema.json \
+    --excel <xlsx> --engine postgres --dataset <数据集名>
+python -m scripts.upload_assets --dataset <数据集名>
+python -m scripts.save_relationships --dataset <数据集名>
+```
+
+前置条件：PostgreSQL（目标库 excel_qa 自动创建，每数据集独立 schema）与 MinIO（bucket excel-assets 自动创建）。
+连接凭据：CLI 参数优先，环境变量回退（PGHOST/PGPORT/PGUSER/PGPASSWORD、MINIO_ENDPOINT/MINIO_ACCESS_KEY/MINIO_SECRET_KEY）。
+幂等语义：表 DROP→CREATE→重插，元数据先删后插，MinIO 对象覆盖；重复执行结果一致。
+清理：`DROP SCHEMA <dataset_id> CASCADE`（仅显式执行，会级联删除该数据集全部表）。
+
 ## 使用说明
 
 1. **触发**：会话中提及「Excel 问数 / 数据知识资产 / Excel 说明书」等触发词时应用本 Skill。

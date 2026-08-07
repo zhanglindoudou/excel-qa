@@ -200,7 +200,89 @@ volumes:
   miniodata:
 ```
 
-启动：`docker compose up -d`，然后用 3.2 的脚本入库。
+启动：`docker compose up -d`，然后用 3.5 的 `materialize.py` 落地。
+
+### 3.5 落地环境（materialize.py 实际用法）
+
+Docker 环境就绪后（见 3.4），使用 `scripts/materialize.py` 将知识资产落地到 PostgreSQL + MinIO。
+
+**目标库与 schema**
+
+目标库 `excel_qa` 由脚本自动创建（不存在时 CREATE DATABASE）。每数据集独立 schema（数据集名经规范化后作为 schema 标识符），实现「抽屉式」隔离：不同数据集各自独立 schema，互不干扰。
+
+公共 schema 下四张元数据表记录全局关联关系：
+
+| 表名 | 用途 |
+|---|---|
+| `public.asset_datasets` | 数据集注册（dataset_id, dataset_name, source_file） |
+| `public.asset_tables` | 数据集→表映射（dataset_id, table_name, row_count） |
+| `public.asset_files` | 数据集→MinIO 文件映射（dataset_id, rel_path, object_key, file_type） |
+| `public.asset_chunks` | 数据集→Chunk 映射（dataset_id, topic, chunk_file, chunk_count） |
+
+**凭据来源**
+
+CLI 参数优先，环境变量回退。完整连接参数：
+
+PostgreSQL 连接（环境变量 / CLI 参数）：
+- 主机：`PGHOST` / `--host`（默认 `localhost`）
+- 端口：`PGPORT` / `--port`（默认 `5432`）
+- 用户：`PGUSER` / `--user`（默认 `postgres`）
+- 密码：`PGPASSWORD` / `--password`
+- 数据库：`--database`（默认 `excel_qa`）
+
+MinIO 连接（环境变量 / CLI 参数）：
+- 端点：`MINIO_ENDPOINT` / `--endpoint`（默认 `localhost:9000`）
+- Access Key：`MINIO_ACCESS_KEY` / `--access-key`
+- Secret Key：`MINIO_SECRET_KEY` / `--secret-key`
+- Bucket：`--bucket`（默认 `excel-assets`）
+
+**materialize.py 三模式用法**
+
+```bash
+# 模式 1：一键落地（全部三步：入库 → MinIO 上传 → 关联关系保存）
+python -m scripts.materialize --dataset <数据集名> --excel <xlsx>
+
+# 模式 2：部分重跑（只跑指定步骤，可多次 --only）
+python -m scripts.materialize --dataset <数据集名> --excel <xlsx> --only load --only upload
+
+# 模式 3：单步执行（等价于单独调用各脚本）
+python -m scripts.load_to_db --schema data/knowledge-assets/<数据集名>/database_schema.json \
+    --excel <xlsx> --engine postgres --dataset <数据集名>
+python -m scripts.upload_assets --dataset <数据集名>
+python -m scripts.save_relationships --dataset <数据集名>
+```
+
+**产物**
+
+| 步骤 | 产物 | 位置 |
+|---|---|---|
+| load | PostgreSQL 表（数据集 schema 下） | `excel_qa` 库，`<dataset_id>` schema |
+| upload | MinIO 对象 | bucket `excel-assets`，前缀 `<数据集名>/` |
+| upload | `minio-objects.json` | `data/knowledge-assets/<数据集名>/` |
+| load | `load-stats.json` | `data/knowledge-assets/<数据集名>/` |
+| relations | 四张元数据表写入 | `excel_qa` 库 `public` schema |
+| all | `assets-index.json` | `data/knowledge-assets/<数据集名>/` |
+
+**幂等语义**
+
+- 表：`DROP TABLE IF EXISTS` → `CREATE TABLE` → 重插数据
+- 元数据表：`DELETE WHERE dataset_id = ...` → `INSERT`（先删后插，事务保护）
+- MinIO 对象：同名覆盖（`fput_object`）
+- 重复执行结果一致，可安全重跑
+
+**回滚方式**
+
+```sql
+-- 方式 A：删除单个数据集的全部表 + 元数据记录
+DROP SCHEMA <dataset_id> CASCADE;
+DELETE FROM public.asset_datasets WHERE dataset_id = '<dataset_id>';
+DELETE FROM public.asset_tables WHERE dataset_id = '<dataset_id>';
+DELETE FROM public.asset_files WHERE dataset_id = '<dataset_id>';
+DELETE FROM public.asset_chunks WHERE dataset_id = '<dataset_id>';
+
+-- 方式 B：清空整个 excel_qa 库（所有数据集）
+DROP DATABASE excel_qa;
+```
 
 ## 4. 常见问题
 
