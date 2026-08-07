@@ -189,8 +189,6 @@ def load_postgres(schema_path, excel_path, dataset, params):
             create_sql = db_utils.qualify_create_sql(table["create_sql"], schema_name)
             cur.execute(f'DROP TABLE IF EXISTS "{schema_name}"."{table_name}"')
             cur.execute(create_sql)
-            for stmt in schema.get("索引语句", []):
-                cur.execute(db_utils.qualify_index_sql(stmt, schema_name))
 
             source_cols = [c["源列"] for c in table["columns"]]
             field_order = [c["字段名"] for c in table["columns"]]
@@ -213,6 +211,8 @@ def load_postgres(schema_path, excel_path, dataset, params):
             counted = cur.fetchone()[0]
             stats["tables"][table_name] = {"inserted": len(batches), "counted": counted}
             print(f"  表: {table_name}  写入 {len(batches)} 行 / 回读 {counted} 行")
+        for stmt in schema.get("索引语句", []):
+            cur.execute(db_utils.qualify_index_sql(stmt, schema_name))
         conn.commit()
 
     stats_path = os.path.join(os.path.dirname(schema_path), "load-stats.json")
