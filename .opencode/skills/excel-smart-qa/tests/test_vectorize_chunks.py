@@ -1,0 +1,287 @@
+# -*- coding: utf-8 -*-
+"""向量化导入测试（mock 连接与 embedding 服务）"""
+import json
+import os
+import sys
+from unittest import mock
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from scripts import vectorize_chunks
+
+
+# ---- Fake 数据库层 ----
+class FakeCursor:
+    def __init__(self):
+        self.calls = []
+        self._executemany_rows = []
+
+    def execute(self, sql, params=None):
+        self.calls.append(("execute", sql, params))
+
+    def executemany(self, sql, seq_of_params):
+        rows = list(seq_of_params)
+        self.calls.append(("executemany", sql, rows))
+        self._executemany_rows.append((sql, rows))
+
+    def fetchall(self):
+        return []
+
+    def fetchone(self):
+        return None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class FakeConn:
+    def __init__(self):
+        self.cursor_ = FakeCursor()
+        self.committed = False
+
+    def cursor(self):
+        return self.cursor_
+
+    def commit(self):
+        self.committed = True
+
+    def rollback(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+# ---- 测试用 embedding 向量 ----
+def _fake_embedding(text):
+    """返回固定 768 维向量（全 0.1）"""
+    return [0.1] * 768
+
+
+# ---- 辅助：构造资产目录结构 ----
+def _build_assets_dir(tmp_path, dataset="test_ds", chunks_data=None,
+                      schema_tables=None, objects=None, source_excel=None):
+    """在 tmp_path/data/knowledge-assets/<dataset>/ 下构造完整资产结构。"""
+    base = tmp_path / "data" / "knowledge-assets" / dataset
+    chunks_dir = base / "chunks"
+    chunks_dir.mkdir(parents=True)
+
+    if chunks_data is None:
+        chunks_data = {
+            "总览": {"topic": "总览", "标题": "管道里程总览", "内容": "管道总里程为 15000 公里"},
+            "区域分布": {"topic": "区域分布", "标题": "区域分布", "内容": "华东地区里程最长"},
+        }
+    for topic, data in chunks_data.items():
+        tdir = chunks_dir / topic
+        tdir.mkdir(parents=True)
+        (tdir / "chunk.json").write_text(
+            json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    if schema_tables is not None:
+        (base / "database_schema.json").write_text(
+            json.dumps({"tables": [{"表名": t} for t in schema_tables]}, ensure_ascii=False),
+            encoding="utf-8")
+
+    if objects is not None:
+        (base / "minio-objects.json").write_text(
+            json.dumps({"objects": objects}, ensure_ascii=False), encoding="utf-8")
+
+    if source_excel is not None:
+        (base / "assets-index.json").write_text(
+            json.dumps({"来源Excel": source_excel}, ensure_ascii=False), encoding="utf-8")
+
+    return base
+
+
+# ---- 测试 ----
+def test_vectorize_success(monkeypatch, tmp_path):
+    """单数据集成功写入：chunks 向量化 → 建表 → 写入 → 提交"""
+    _build_assets_dir(
+        tmp_path, "test_ds",
+        schema_tables=["管道里程明细", "区域汇总"],
+        objects={"chunks/总览/chunk.json": "s3://bucket/chunks/总览/chunk.json"},
+        source_excel="test.xlsx",
+    )
+
+    conn = FakeConn()
+    monkeypatch.setattr(vectorize_chunks.db_utils, "connect", lambda params: conn)
+    monkeypatch.setattr(vectorize_chunks, "call_embedding",
+                        lambda text, url, model: _fake_embedding(text))
+
+    # 需要将 cwd 切到 tmp_path 以便资产路径 data/knowledge-assets/... 可访问
+    monkeypatch.chdir(tmp_path)
+
+    args = mock.Mock()
+    args.dataset = "test_ds"
+    args.embed_url = "http://localhost:8006"
+    args.model = "gemma3:4b"
+    args.dim = 768
+    # db params
+    args.database = "excel_qa"
+    args.host = "localhost"
+    args.port = "5432"
+    args.user = "postgres"
+    args.password = ""
+
+    count = vectorize_chunks.vectorize("test_ds", args)
+    assert count == 2
+
+    # 断言 CREATE EXTENSION
+    ext_sqls = [c[1] for c in conn.cursor_.calls
+                if c[0] == "execute" and "CREATE EXTENSION" in str(c[1])]
+    assert len(ext_sqls) >= 1
+
+    # 断言 CREATE TABLE
+    create_sqls = [c[1] for c in conn.cursor_.calls
+                   if c[0] == "execute" and "CREATE TABLE" in str(c[1])]
+    assert len(create_sqls) >= 1
+
+    # 断言 DELETE 先于 INSERT
+    delete_calls = [c for c in conn.cursor_.calls
+                    if c[0] == "execute" and "DELETE FROM" in str(c[1])]
+    assert len(delete_calls) == 1
+    insert_calls = [c for c in conn.cursor_.calls
+                    if c[0] == "executemany" and "INSERT INTO" in str(c[1])]
+    assert len(insert_calls) == 1
+
+    # 断言 COMMIT
+    assert conn.committed
+
+    # 断言插入行包含快照数据
+    rows = insert_calls[0][2]  # list of rows
+    assert len(rows) == 2
+    for row in rows:
+        assert row[0] == "test_ds"  # dataset_id (normalized: test_ds)
+        assert "管道里程明细" in row[5]  # tables JSONB
+        assert "chunks/总览/chunk.json" in row[6]  # files JSONB
+        assert row[7] == "test.xlsx"  # source_excel
+
+
+def test_vectorize_table_auto_create(monkeypatch, tmp_path):
+    """表不存在时自动建表（IF NOT EXISTS 幂等）"""
+    _build_assets_dir(tmp_path, "new_ds",
+                      chunks_data={"主题A": {"topic": "主题A", "标题": "A", "内容": "测试内容A"}})
+    conn = FakeConn()
+    monkeypatch.setattr(vectorize_chunks.db_utils, "connect", lambda params: conn)
+    monkeypatch.setattr(vectorize_chunks, "call_embedding",
+                        lambda text, url, model: _fake_embedding(text))
+    monkeypatch.chdir(tmp_path)
+
+    args = mock.Mock()
+    args.dataset = "new_ds"
+    args.embed_url = "http://localhost:8006"
+    args.model = "gemma3:4b"
+    args.dim = 768
+    args.database = "excel_qa"
+    args.host = "localhost"
+    args.port = "5432"
+    args.user = "postgres"
+    args.password = ""
+
+    count = vectorize_chunks.vectorize("new_ds", args)
+    assert count == 1
+
+    # CREATE TABLE 语句存在且包含 IF NOT EXISTS
+    create_calls = [c[1] for c in conn.cursor_.calls
+                    if c[0] == "execute" and "CREATE TABLE" in str(c[1])]
+    assert any("IF NOT EXISTS" in s for s in create_calls)
+    assert any("vector(768)" in s for s in create_calls)
+
+
+def test_vectorize_idempotent(monkeypatch, tmp_path):
+    """重复执行幂等：多次执行写入行数一致，每次先删后插。"""
+    _build_assets_dir(tmp_path, "idem_ds",
+                      chunks_data={"T1": {"topic": "T1", "标题": "T1", "内容": "C1"}})
+    conn = FakeConn()
+    monkeypatch.setattr(vectorize_chunks.db_utils, "connect", lambda params: conn)
+    monkeypatch.setattr(vectorize_chunks, "call_embedding",
+                        lambda text, url, model: _fake_embedding(text))
+    monkeypatch.chdir(tmp_path)
+
+    args = mock.Mock()
+    args.dataset = "idem_ds"
+    args.embed_url = "http://localhost:8006"
+    args.model = "gemma3:4b"
+    args.dim = 768
+    args.database = "excel_qa"
+    args.host = "localhost"
+    args.port = "5432"
+    args.user = "postgres"
+    args.password = ""
+
+    for _ in range(3):
+        count = vectorize_chunks.vectorize("idem_ds", args)
+        assert count == 1
+
+    # 每轮一次 DELETE
+    delete_calls = [c for c in conn.cursor_.calls
+                    if c[0] == "execute" and "DELETE FROM" in str(c[1])]
+    assert len(delete_calls) == 3
+
+
+def test_vectorize_embedding_unavailable(monkeypatch, tmp_path):
+    """embedding 服务不可用时抛出 RuntimeError（非零退出）"""
+    _build_assets_dir(tmp_path, "err_ds",
+                      chunks_data={"T1": {"topic": "T1", "标题": "T1", "内容": "C1"}})
+    monkeypatch.chdir(tmp_path)
+
+    def _fail_embedding(text, url, model):
+        raise RuntimeError("embedding 服务不可用 (http://localhost:8006/v1/embeddings): Connection refused")
+
+    monkeypatch.setattr(vectorize_chunks, "call_embedding", _fail_embedding)
+
+    args = mock.Mock()
+    args.dataset = "err_ds"
+    args.embed_url = "http://localhost:8006"
+    args.model = "gemma3:4b"
+    args.dim = 768
+    args.database = "excel_qa"
+    args.host = "localhost"
+    args.port = "5432"
+    args.user = "postgres"
+    args.password = ""
+
+    with pytest.raises(RuntimeError, match="embedding 服务不可用"):
+        vectorize_chunks.vectorize("err_ds", args)
+
+
+def test_vectorize_missing_assets_no_error(monkeypatch, tmp_path):
+    """资产文件缺失时快照列为空，不报错，正常写入。"""
+    _build_assets_dir(tmp_path, "minimal_ds",
+                      chunks_data={"T1": {"topic": "T1", "标题": "T1", "内容": "C1"}})
+    # 不创建 database_schema.json / minio-objects.json / assets-index.json
+    conn = FakeConn()
+    monkeypatch.setattr(vectorize_chunks.db_utils, "connect", lambda params: conn)
+    monkeypatch.setattr(vectorize_chunks, "call_embedding",
+                        lambda text, url, model: _fake_embedding(text))
+    monkeypatch.chdir(tmp_path)
+
+    args = mock.Mock()
+    args.dataset = "minimal_ds"
+    args.embed_url = "http://localhost:8006"
+    args.model = "gemma3:4b"
+    args.dim = 768
+    args.database = "excel_qa"
+    args.host = "localhost"
+    args.port = "5432"
+    args.user = "postgres"
+    args.password = ""
+
+    count = vectorize_chunks.vectorize("minimal_ds", args)
+    assert count == 1
+
+    insert_calls = [c for c in conn.cursor_.calls
+                    if c[0] == "executemany" and "INSERT INTO" in str(c[1])]
+    assert len(insert_calls) == 1
+    rows = insert_calls[0][2]
+    assert rows[0][5] == "[]"  # tables 空 JSON 数组
+    assert rows[0][6] == "[]"  # files 空 JSON 数组
+    assert rows[0][7] == ""    # source_excel 空字符串

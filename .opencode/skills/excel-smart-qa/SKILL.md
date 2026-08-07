@@ -136,11 +136,30 @@ python -m scripts.save_relationships --dataset <数据集名>
 幂等语义：表 DROP→CREATE→重插，元数据先删后插，MinIO 对象覆盖；重复执行结果一致。
 清理：`DROP SCHEMA <dataset_id> CASCADE`（仅显式执行，会级联删除该数据集全部表）。
 
+### 向量检索（可选，程序确定性执行，无 LLM）
+
+将 Chunk 资产向量化入 pgvector（excel_qa 库 `asset_chunk_vectors` 表，每行自带关联快照：业务表名 + MinIO 对象路径 + 来源 Excel），并提供 CLI 与 HTTP 双入口检索：
+
+```bash
+# 1. 向量化入库（embedding 服务默认 http://localhost:8006，模型 gemma3:4b，768 维）
+python -m scripts.vectorize_chunks --dataset <数据集名> --maintenance-db wenshu
+
+# 2. CLI 检索（命中直接带回关联表名与 MinIO 路径，无需二次查询）
+python -m scripts.vector_search --query "全国管道总里程是多少" --dataset <数据集名>
+
+# 3. HTTP 检索服务（FastAPI，默认 :8010，GET /search?q=...&k=5&threshold=0.6）
+python -m scripts.vector_search_server --port 8010
+```
+
+- 前置条件：embedding 服务可用（`curl http://localhost:8006/v1/embeddings`）、excel_qa 库已启用 pgvector（脚本自动 `CREATE EXTENSION IF NOT EXISTS vector`）、materialize 关联关系可选（快照为空时自动回退 JOIN `asset_*` 元数据表，均缺失时 `trace_available: false` 不中断检索）。
+- 幂等语义：按 dataset_id 先删后插，重复执行结果一致；换 embedding 模型需重跑向量化（维度变化时脚本报错提示）。
+- 常用参数：`--top-k`（默认 5）、`--threshold`（相似度阈值，默认 0.6）、`--dim`（向量维度，默认 768）、`--embed-url`、`--model`。
+
 ## 使用说明
 
 1. **触发**：会话中提及「Excel 问数 / 数据知识资产 / Excel 说明书」等触发词时应用本 Skill。
 2. **断点续跑**：任一阶段产物已存在即跳过；重新执行不会重复生成。
 3. **修正轮次**：阶段三/五各上限 3 轮，超限输出失败状态与错误清单，需人工介入。
 4. **调参入口**：`prompts/` 下三个提示词各自独立成文件，可单独调整；`templates/` 下为返回 JSON Schema 与渲染模板。
-5. **范围边界**：本 Skill 生成知识资产（说明书/Chunk/schema/索引/报告）并可入库 SQLite；向量化、检索、Text-to-SQL 为后续工作。
+5. **范围边界**：本 Skill 生成知识资产（说明书/Chunk/schema/索引/报告）、入库落地（PostgreSQL/MinIO）并支持向量检索（pgvector CLI/HTTP）；Text-to-SQL 为后续工作。
 6. **质量回归**：`python -m pytest tests/test_quality_regression.py` 可对样例资产验证 Chunk 命中率与 SQL 可达性；新数据集需更新该测试的 QUERIES 与 SQL_CASES 集合（按数据集专属问题）。

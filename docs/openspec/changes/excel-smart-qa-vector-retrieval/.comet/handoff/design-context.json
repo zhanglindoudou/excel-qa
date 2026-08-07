@@ -1,0 +1,14 @@
+{
+  "change": "excel-smart-qa-vector-retrieval",
+  "phase": "design",
+  "mode": "compact",
+  "canonical_spec": "openspec",
+  "generated_by": "comet-handoff.sh",
+  "context_hash": "19775fa0f8e97a09ea731fb16a8baaaefb9390e2fe2670e911f30262e176c1ad",
+  "files": [
+    { "path": "docs/openspec/changes/excel-smart-qa-vector-retrieval/proposal.md", "sha256": "635cb133376c3fdd1fdc6ceafb39f2b2826aea184b1063e9c056117290803e58" },
+    { "path": "docs/openspec/changes/excel-smart-qa-vector-retrieval/design.md", "sha256": "79e9f2afcae63e0c782a2b00f8b4798f1723804310c312189ed2b5ed33badfdb" },
+    { "path": "docs/openspec/changes/excel-smart-qa-vector-retrieval/tasks.md", "sha256": "b24d4495d7655e2e8d1028e385a930201bf7fdd7cf38c22ed0353f647d0aa3ea" },
+    { "path": "docs/openspec/changes/excel-smart-qa-vector-retrieval/specs/vector-retrieval/spec.md", "sha256": "b31638c2e4b554c9ee3d3b161fb592375effc0ec6585d1e249b71a702f339d10" }
+  ]
+}
