@@ -1,0 +1,104 @@
+# -*- coding: utf-8 -*-
+"""PostgreSQL/MinIO 落地公共工具：dataset_id 规范化、SQL schema 限定、连接参数解析。"""
+
+import os
+import re
+
+import psycopg
+
+MAX_IDENTIFIER_BYTES = 63
+
+
+def normalize_dataset_id(name):
+    """数据集名 → PostgreSQL schema 标识符。
+
+    小写；非字母数字字符转下划线；UTF-8 截断到 63 字节；
+    以数字或下划线开头时加 ds_ 前缀。
+    """
+    s = name.lower()
+    # 在 Latin/数字与 CJK 之间插入下划线（controller 预检修正: lng_接收站 期望）
+    s = re.sub(r"([0-9a-zA-Z])([\u4e00-\u9fff])", r"\1_\2", s)
+    s = re.sub(r"([\u4e00-\u9fff])([0-9a-zA-Z])", r"\1_\2", s)
+    s = re.sub(r"[^0-9a-zA-Z\u4e00-\u9fff]", "_", s)
+    # 中文按 UTF-8 字节数截断，避免截断半个字符
+    while len(s.encode("utf-8")) > MAX_IDENTIFIER_BYTES:
+        s = s[:-1]
+    if s[:1].isdigit() or s[:1] == "_":
+        s = "ds_" + s
+    return s
+
+
+def _quoted(parts):
+    """将 schema.table 各部分用双引号包裹（中文/大写标识符必需）。"""
+    return ".".join('"%s"' % p for p in parts)
+
+
+def qualify_create_sql(create_sql, schema):
+    """把 CREATE TABLE IF NOT EXISTS <表名> 重写为 <schema>.<表名>。
+
+    表名为第一个 CREATE TABLE 语句后的裸标识符（不跨行）。
+    """
+    m = re.search(r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([^\s(]+)", create_sql, re.IGNORECASE)
+    if not m:
+        raise ValueError(f"无法解析 create_sql 表名: {create_sql[:80]}")
+    table = m.group(1)
+    qualified = _quoted([schema, table])
+    return create_sql.replace(m.group(0), f"CREATE TABLE IF NOT EXISTS {qualified}", 1)
+
+
+def qualify_index_sql(stmt, schema):
+    """把索引语句中的 ON <表名> 重写为 ON <schema>.<表名>。"""
+    m = re.search(r"\bON\s+([^\s(]+)", stmt, re.IGNORECASE)
+    if not m:
+        raise ValueError(f"无法解析索引语句表名: {stmt[:80]}")
+    table = m.group(1)
+    return stmt.replace(m.group(0), f"ON {_quoted([schema, table])}", 1)
+
+
+def _get(args, name, default):
+    """argparse.Namespace 与 dict 兼容读取（CLI 参数可能以任一种形态传入）。"""
+    if isinstance(args, dict):
+        return args.get(name) or default
+    return getattr(args, name, None) or default
+
+
+def postgres_params(args, env=None):
+    """CLI 参数优先，环境变量回退。args 为 argparse.Namespace 或 dict。"""
+    env = env or os.environ
+    return {
+        "database": _get(args, "database", None) or "excel_qa",
+        "maintenance_db": _get(args, "maintenance_db", None) or "postgres",
+        "host": _get(args, "host", None) or env.get("PGHOST", "localhost"),
+        "port": _get(args, "port", None) or env.get("PGPORT", "5432"),
+        "user": _get(args, "user", None) or env.get("PGUSER", "postgres"),
+        "password": _get(args, "password", None) or env.get("PGPASSWORD", ""),
+    }
+
+
+def minio_params(args, env=None):
+    env = env or os.environ
+    return {
+        "endpoint": _get(args, "endpoint", None) or env.get("MINIO_ENDPOINT", "localhost:9000"),
+        "access_key": _get(args, "access_key", None) or env.get("MINIO_ACCESS_KEY", ""),
+        "secret_key": _get(args, "secret_key", None) or env.get("MINIO_SECRET_KEY", ""),
+    }
+
+
+def connect(params):
+    """连接目标库（excel_qa 或指定 database）。"""
+    return psycopg.connect(
+        dbname=params["database"], host=params["host"], port=params["port"],
+        user=params["user"], password=params["password"], autocommit=False,
+    )
+
+
+def ensure_database(params):
+    """连接维护库，目标库不存在则 CREATE DATABASE（autocommit）。幂等。"""
+    with psycopg.connect(
+        dbname=params["maintenance_db"], host=params["host"], port=params["port"],
+        user=params["user"], password=params["password"], autocommit=True,
+    ) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM pg_database WHERE datname = %s", (params["database"],))
+            if cur.fetchone() is None:
+                cur.execute(f'CREATE DATABASE "{params["database"]}"')

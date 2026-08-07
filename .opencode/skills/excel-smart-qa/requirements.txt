@@ -2,3 +2,5 @@ openpyxl
 pandas
 jsonschema
 xlrd
+psycopg
+minio
