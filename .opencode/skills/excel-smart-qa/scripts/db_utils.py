@@ -34,7 +34,7 @@ def _quoted(parts):
 
 
 def qualify_create_sql(create_sql, schema):
-    """把 CREATE TABLE IF NOT EXISTS <表名> 重写为 <schema>.<表名>。
+    """把 CREATE TABLE IF NOT EXISTS <表名> 重写为 <schema>.<表名>，并对列名加双引号。
 
     表名为第一个 CREATE TABLE 语句后的裸标识符（不跨行）。
     """
@@ -43,16 +43,51 @@ def qualify_create_sql(create_sql, schema):
         raise ValueError(f"无法解析 create_sql 表名: {create_sql[:80]}")
     table = m.group(1)
     qualified = _quoted([schema, table])
-    return create_sql.replace(m.group(0), f"CREATE TABLE IF NOT EXISTS {qualified}", 1)
+    sql = create_sql.replace(m.group(0), f"CREATE TABLE IF NOT EXISTS {qualified}", 1)
+
+    # Quote column names inside the CREATE TABLE body parens (skip nested type parens)
+    paren_start = sql.index("(")
+    depth = 0
+    paren_end = None
+    for i in range(paren_start, len(sql)):
+        if sql[i] == "(":
+            depth += 1
+        elif sql[i] == ")":
+            depth -= 1
+            if depth == 0:
+                paren_end = i
+                break
+    if paren_end is None:
+        return sql  # malformed, return as-is
+    body = sql[paren_start + 1 : paren_end]
+    # Quote unquoted column-name tokens: first token on each line after optional indent
+    quoted_body = re.sub(
+        r"^(\s*)([^\s\"]\S*)(\s+\w)", r'\1"\2"\3', body, flags=re.MULTILINE
+    )
+    return sql[: paren_start + 1] + quoted_body + sql[paren_end:]
 
 
 def qualify_index_sql(stmt, schema):
-    """把索引语句中的 ON <表名> 重写为 ON <schema>.<表名>。"""
+    """把索引语句中的 ON <表名> 重写为 ON <schema>.<表名>，并对列名加双引号。"""
     m = re.search(r"\bON\s+([^\s(]+)", stmt, re.IGNORECASE)
     if not m:
         raise ValueError(f"无法解析索引语句表名: {stmt[:80]}")
     table = m.group(1)
-    return stmt.replace(m.group(0), f"ON {_quoted([schema, table])}", 1)
+    stmt = stmt.replace(m.group(0), f"ON {_quoted([schema, table])}", 1)
+
+    # Quote unquoted column names inside the trailing parenthesized list
+    col_m = re.search(r"\(([^()]*)\)\s*;?\s*$", stmt)
+    if col_m:
+        inner = col_m.group(1)
+        parts = [p.strip() for p in inner.split(",")]
+        new_parts = []
+        for p in parts:
+            if p and not p.startswith('"'):
+                p = '"' + p + '"'
+            new_parts.append(p)
+        new_inner = ", ".join(new_parts)
+        stmt = stmt[: col_m.start(1)] + new_inner + stmt[col_m.end(1) :]
+    return stmt
 
 
 def _get(args, name, default):
