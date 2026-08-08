@@ -40,12 +40,11 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
     """
     from scripts import db_utils, rag_pipeline
 
-    cfg = db_utils.load_config()
-    llm_cfg = db_utils.llm_params({}, cfg)
-    pg_params = db_utils.postgres_params({}, cfg)
-    embed_cfg = db_utils.embedding_params({}, cfg)
-    rerank_cfg = db_utils.rerank_params({}, cfg)
-    minio_cfg = db_utils.minio_params({}, cfg)
+    llm_cfg = db_utils.llm_params({})
+    pg_params = db_utils.postgres_params({})
+    embed_cfg = db_utils.embedding_params({})
+    rerank_cfg = db_utils.rerank_params({})
+    minio_cfg = db_utils.minio_params({})
 
     stop = threading.Event()
     t = threading.Thread(target=_mirror_loop, args=(task_id, store, stop), daemon=True)
