@@ -27,10 +27,13 @@ const order = { parsing: 0, analyzing1: 1, validating1: 2, analyzing2: 3,
                 validating2: 4, materializing: 5, vectorizing: 6, done: 7, failed: 8 }
 const activeStep = computed(() => {
   if (props.stage === 'failed' && props.failedStage)
-    return order[props.failedStage] ?? 0
-  return order[props.stage] ?? 0
+    return order[props.failedStage] ?? -1
+  if (!(props.stage in order)) return -1
+  return order[props.stage]
 })
 const stepStatus = (s) => {
+  // unknown stage: all steps wait
+  if (!(props.stage in order)) return 'wait'
   // failed with known failedStage: mark the failing stage as error
   if (props.stage === 'failed' && props.failedStage) {
     if (s.key === props.failedStage) return 'error'

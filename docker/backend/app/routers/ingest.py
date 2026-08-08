@@ -1,6 +1,7 @@
 # docker/backend/app/routers/ingest.py
 import asyncio
 import os
+import re
 import threading
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
@@ -17,6 +18,10 @@ store = TaskStore(settings.redis_url)
 
 @router.post("")
 async def create_ingest(file: UploadFile = File(...), dataset: str = Form(...)):
+    if not re.match(r'^[\w\u4e00-\u9fff-]+$', dataset):
+        raise HTTPException(400, "数据集名非法，请使用字母开头，仅含字母/数字/下划线/连字符")
+    if '..' in dataset or '/' in dataset or '\\' in dataset:
+        raise HTTPException(400, "数据集名包含非法路径字符")
     if not (file.filename or "").lower().endswith((".xlsx", ".xls")):
         raise HTTPException(400, "仅支持 .xlsx/.xls")
     ext = os.path.splitext(file.filename or "")[1]
@@ -51,8 +56,3 @@ async def ingest_events(task_id: str):
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
-
-
-@router.get("/tasks")
-def list_ingests(limit: int = 50):
-    return store.list("ingest", limit=limit)

@@ -47,8 +47,3 @@ async def ask_events(task_id: str):
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
-
-
-@router.get("/tasks")
-def list_asks(limit: int = 50):
-    return store.list("ask", limit=limit)
