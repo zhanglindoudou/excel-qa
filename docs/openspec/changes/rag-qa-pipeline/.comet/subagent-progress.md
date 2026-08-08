@@ -85,15 +85,33 @@
 
 ## Task 6: rag_pipeline.py — 阶段 5-6（SQL 生成/校验 + 执行 + 整理）(tasks 2.5, 2.6, 2.7)
 
-- **当前阶段**: `implementing`
-- **review_mode**: standard
+- **当前阶段**: `checkoff`（已通过 task-review + 1 轮修复；3 个 plan-mandated Important 由用户裁决 C 原文三项全做）
+- **review_mode**: standard（风险任务：SQL SELECT-only 校验 + DB 执行面 → 已派发每任务 reviewer + final reviewer）
 - **plan task**: "Task 6: rag_pipeline.py — 阶段 5-6（SQL 生成/校验 + 执行 + 整理）(tasks 2.5, 2.6, 2.7)"
 - **openspec task**: "2.5"、"2.6"、"2.7"（tasks.md）
-- **BASE**: 7e795c8
+- **BASE**: 028c9a8
+- **实现提交**: 46fa0e7（feat: rag_pipeline 阶段 5-7：SQL 生成/校验/执行 + 答案整理）
+- **修复提交**: 78f71fb（fix: validate_select_sql 支持 WITH CTE + 黑名单负向断言）
+- **RED/GREEN 证据**: RED 40 失败（AttributeError 函数缺失）→ GREEN 54/54 通过（含既有 14）；全量 122/126（4 个预失败为 test_quality_regression 环境缺数据）；修复后 GREEN 72/72，全量 140/144
+- **已通过审查阶段**: task reviewer（Spec ✅；3 Important：① WITH 子句拒绝 ② 黑名单 \b 误伤标识符 ③ 缺 WITH 测试）→ final reviewer（3 修复均 Approved）
+- **用户裁决 (C 原文三项全做)**: ① 规则 1 放宽 WITH（允许 WITH...SELECT，黑名单/注入仍检查全串）② 黑名单改负向断言 ③ 补 WITH 测试
+- **控制器验证**: ② 为误报——Python 正则 `_` 属 `\w`，`\bUPDATE\b` 不匹配 update_record/last_update 等（运行时已证）；负向断言改动为行为无操作，但按 C 原文执行并补回归测试锁定
+- **审查-修复轮次**: 1（修复 78f71fb 经 final reviewer Approved）
+- **结论**: complete
+
+---
+
+## Task 7: rag_qa.py CLI 主入口与流水线串联 (task 2.8)
+
+- **当前阶段**: `implementing`
+- **review_mode**: standard
+- **plan task**: "Task 7: rag_qa.py CLI 主入口与流水线串联 (task 2.8)"
+- **openspec task**: "2.8"（tasks.md）
+- **BASE**: 78f71fb
 - **model**: 默认（无 model 选择参数）
 - **实现提交**: 待派发
 - **RED/GREEN 证据**: 待回报
 - **已通过审查阶段**: 无
 - **未解决反馈**: 无
 - **审查-修复轮次**: 0
-- **风险信号**: 待 implementer 自报（SQL SELECT-only 校验 + 黑名单 + DB 执行错误捕获面，本 plan 最高风险区段）
+- **风险信号**: 待 implementer 自报（6 阶段串联编排 + argparse CLI + 配置加载面）

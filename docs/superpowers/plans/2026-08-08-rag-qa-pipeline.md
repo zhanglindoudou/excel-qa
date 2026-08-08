@@ -682,7 +682,7 @@ git commit -m "feat: rag_pipeline 阶段 3-4：rerank_top1 + locate_spec"
 - 生产：`execute_query(sql, task_id, pg_params) → (list[str], list[list])`
 - 生产：`summarize_answer(question, best, columns, rows, sql, task_id, llm_cfg) → str`
 
-- [ ] **步骤 1：在 rag_pipeline.py 追加 validate_select_sql 函数**
+- [x] **步骤 1：在 rag_pipeline.py 追加 validate_select_sql 函数**
 
 ```python
 # SQL 黑名单关键字（单词边界匹配）
@@ -814,7 +814,7 @@ def generate_sql(question, spec_content, task_id, llm_cfg):
     return sql
 ```
 
-- [ ] **步骤 2：在 rag_pipeline.py 追加 execute_query 函数**
+- [x] **步骤 2：在 rag_pipeline.py 追加 execute_query 函数**
 
 ```python
 def execute_query(sql, task_id, pg_params):
@@ -931,7 +931,7 @@ def summarize_answer(question, best, columns, rows, sql, task_id, llm_cfg):
         return fallback
 ```
 
-- [ ] **步骤 3：验证语法**
+- [x] **步骤 3：验证语法**
 
 ```bash
 python -c "import ast; ast.parse(open('.opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py').read()); print('OK')"
@@ -939,7 +939,7 @@ python -c "import ast; ast.parse(open('.opencode/skills/excel-smart-qa-search/sc
 
 预期：`OK`
 
-- [ ] **步骤 4：提交**
+- [x] **步骤 4：提交**
 
 ```bash
 git add .opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py
