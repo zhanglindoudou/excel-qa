@@ -1095,7 +1095,7 @@ git commit -m "feat: rag_qa CLI 主入口与流水线串联"
 - `POST /ask` Body: `{"query": "...", "dataset": "..."}` → `{"task_id": "abc123"}`
 - `GET /ask/result?task_id=abc123` → `{"stage": "...", "status": "...", "artifacts"/error}`
 
-- [ ] **步骤 1：在 vector_search_server.py 新增 /ask 与 /ask/result 端点**
+- [x] **步骤 1：在 vector_search_server.py 新增 /ask 与 /ask/result 端点**
 
 修改 `create_app` 函数，在 `search_endpoint` 之后追加两个新端点。同时增加顶层 `ThreadPoolExecutor` 与定期清理线程。
 
@@ -1203,11 +1203,11 @@ git commit -m "feat: rag_qa CLI 主入口与流水线串联"
         return response
 ```
 
-- [ ] **步骤 2：在文件头部新增必要的 import**
+- [x] **步骤 2：在文件头部新增必要的 import**
 
 在 `vector_search_server.py` 顶部，将 `from scripts import db_utils` 行之后需要追加的 import 在上述代码中已内联（`concurrent.futures`、`threading`、`time`、`pydantic.BaseModel`）。
 
-- [ ] **步骤 3：验证语法**
+- [x] **步骤 3：验证语法**
 
 ```bash
 python -c "import ast; ast.parse(open('.opencode/skills/excel-smart-qa-search/scripts/vector_search_server.py').read()); print('OK')"
@@ -1215,7 +1215,7 @@ python -c "import ast; ast.parse(open('.opencode/skills/excel-smart-qa-search/sc
 
 预期：`OK`
 
-- [ ] **步骤 4：提交**
+- [x] **步骤 4：提交**
 
 ```bash
 git add .opencode/skills/excel-smart-qa-search/scripts/vector_search_server.py

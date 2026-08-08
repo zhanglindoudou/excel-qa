@@ -16,7 +16,7 @@
 
 ## 3. HTTP 端点
 
-- [ ] 3.1 vector_search_server.py 新增 /ask 端点（query/dataset → 问答结果 JSON）
+- [x] 3.1 vector_search_server.py 新增 /ask 端点（query/dataset → 问答结果 JSON）
 
 ## 4. 测试
 

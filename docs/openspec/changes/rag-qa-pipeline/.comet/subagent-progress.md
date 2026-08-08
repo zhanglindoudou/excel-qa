@@ -121,15 +121,33 @@
 
 ## Task 8: HTTP 端点 /ask 与 /ask/result (task 3.1)
 
-- **当前阶段**: `implementing`
+- **当前阶段**: `checkoff`（已通过 task-review + 1 轮修复；1 blocking + 1 important 均 plan-mandated，由用户裁决 B/B）
 - **review_mode**: standard
 - **plan task**: "Task 8: HTTP 端点 /ask 与 /ask/result (task 3.1)"
 - **openspec task**: "3.1"（tasks.md）
 - **BASE**: 077a92e
+- **model**: 默认（无 model 选择参数）
+- **实现提交**: 2a52330（feat: HTTP /ask 与 /ask/result 异步问答端点）
+- **修复提交**: c2b6271（fix: _execute_pipeline 写入 artifacts__topic + submit 改传 args）
+- **RED/GREEN 证据**: RED 5 failed（端点不存在 404）→ GREEN 11/11 通过；全量 156/160；修复后 RED 2 failed（F1/F2 未应用）→ GREEN 13/13，全量 158/162（4 个预失败均为 test_quality_regression 环境缺数据）
+- **已通过审查阶段**: task reviewer（plan 符合度 100%；1 blocking：F1 artifacts__topic 无写入 → done 恒返回 topic:null [plan 自带]；1 important：F2 pg_params 当 args → LLM/embed/rerank 静默回退 [plan 自带]；2 minor：F3 submit 参数验证不完整、F4 缺 pre-rewrite running 态）→ final reviewer（4 项修复均 PASS，无新发现）
+- **用户裁决**: F1 → **B 在 _execute_pipeline 补写入**（rerank 后 update_task(artifacts__topic=best.get("topic"))，不跨任务，summarize_answer 的 artifacts__answer 不会覆盖）；F2 → **B 改传 args 修正语义**（executor.submit 传 create_app 的 args 而非 pg_params）
+- **审查-修复轮次**: 1（修复 c2b6271 经 final reviewer Approved）
+- **结论**: complete
+
+---
+
+## Task 9: test_rerank_client.py 单元测试 (task 4.2)
+
+- **当前阶段**: `implementing`
+- **review_mode**: standard
+- **plan task**: "Task 9: test_rerank_client.py 单元测试 (task 4.2)"
+- **openspec task**: "4.2"（tasks.md）
+- **BASE**: c2b6271
 - **model**: 默认（无 model 选择参数）
 - **实现提交**: 待派发
 - **RED/GREEN 证据**: 待回报
 - **已通过审查阶段**: 无
 - **未解决反馈**: 无
 - **审查-修复轮次**: 0
-- **风险信号**: 待 implementer 自报（HTTP 端点改造 vector_search_server.py + 流水线异步任务与轮询接口）
+- **风险信号**: 待 implementer 自报（既有 rerank_client.py 的补充单元测试）
