@@ -68,15 +68,32 @@
 
 ## Task 5: rag_pipeline.py — 阶段 3-4（重排序 + 说明书定位）(tasks 2.3, 2.4)
 
-- **当前阶段**: `implementing`
-- **review_mode**: standard
+- **当前阶段**: `checkoff`（已通过 task-review，无 Important）
+- **review_mode**: standard（风险任务：rerank 降级逻辑 + 资产目录读取面 → 已派发每任务 reviewer）
 - **plan task**: "Task 5: rag_pipeline.py — 阶段 3-4（重排序 + 说明书定位）(tasks 2.3, 2.4)"
 - **openspec task**: "2.3"、"2.4"（tasks.md）
-- **BASE**: d3ae697
+- **BASE**: 9093823
+- **实现提交**: 7e795c8（feat: rag_pipeline 阶段 3-4：rerank_top1 + locate_spec）
+- **RED/GREEN 证据**: RED 7 失败（AttributeError 函数缺失）→ GREEN 14/14 通过（含既有 7）；全量 82/86（4 个预失败为 test_quality_regression 环境缺数据）
+- **已通过审查阶段**: task reviewer（Spec ✅；0 Important；3 Minor 已 defer 台账）
+- **未解决反馈**: 无
+- **审查-修复轮次**: 0
+- **风险信号**: except (RerankError, Exception) 冗余（RerankError 是 Exception 子类，plan 原文）；rerank 函数内 import；_os 与内置 open 混用（均 plan 原文，与 Task 4 同模式已裁决）
+- **结论**: complete
+
+---
+
+## Task 6: rag_pipeline.py — 阶段 5-6（SQL 生成/校验 + 执行 + 整理）(tasks 2.5, 2.6, 2.7)
+
+- **当前阶段**: `implementing`
+- **review_mode**: standard
+- **plan task**: "Task 6: rag_pipeline.py — 阶段 5-6（SQL 生成/校验 + 执行 + 整理）(tasks 2.5, 2.6, 2.7)"
+- **openspec task**: "2.5"、"2.6"、"2.7"（tasks.md）
+- **BASE**: 7e795c8
 - **model**: 默认（无 model 选择参数）
 - **实现提交**: 待派发
 - **RED/GREEN 证据**: 待回报
 - **已通过审查阶段**: 无
 - **未解决反馈**: 无
 - **审查-修复轮次**: 0
-- **风险信号**: 待 implementer 自报（rerank 降级逻辑 + 资产目录读取面）
+- **风险信号**: 待 implementer 自报（SQL SELECT-only 校验 + 黑名单 + DB 执行错误捕获面，本 plan 最高风险区段）

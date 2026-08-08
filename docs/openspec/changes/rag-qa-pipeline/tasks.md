@@ -7,8 +7,8 @@
 
 - [x] 2.1 rewrite_query：LLM 改写（system prompt 保留业务语义），失败回退原始 query 并标记
 - [x] 2.2 retrieve_top5：复用 vector_search_core.search（top_k=5）
-- [ ] 2.3 rerank_top1：rerank 可用时取 top-1，否则降级向量 top-1（标记 rerank_used）
-- [ ] 2.4 locate_spec：按命中 chunk 的关联说明书从资产目录读 database-spec.md
+- [x] 2.3 rerank_top1：rerank 可用时取 top-1，否则降级向量 top-1（标记 rerank_used）
+- [x] 2.4 locate_spec：按命中 chunk 的关联说明书从资产目录读 database-spec.md
 - [ ] 2.5 generate_sql：LLM + 说明书生成 SQL；SELECT-only 校验（禁 DML/DDL）
 - [ ] 2.6 execute_query：在 excel_qa 库执行（超时+错误捕获），失败返回可理解错误
 - [ ] 2.7 summarize_answer：LLM 整理自然语言回答，附带支撑信息（topic/来源Excel/SQL/结果）

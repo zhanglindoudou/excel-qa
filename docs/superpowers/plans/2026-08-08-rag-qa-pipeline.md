@@ -566,7 +566,7 @@ git commit -m "feat: rag_pipeline 阶段 1-2：rewrite_query + retrieve_top5"
 - 生产：`rerank_top1(candidates, query, task_id, rerank_cfg) → dict`
 - 生产：`locate_spec(candidates, task_id) → str`
 
-- [ ] **步骤 1：在 rag_pipeline.py 追加 rerank_top1 函数**
+- [x] **步骤 1：在 rag_pipeline.py 追加 rerank_top1 函数**
 
 ```python
 def rerank_top1(candidates, query, task_id, rerank_cfg):
@@ -604,7 +604,7 @@ def rerank_top1(candidates, query, task_id, rerank_cfg):
         return best
 ```
 
-- [ ] **步骤 2：在 rag_pipeline.py 追加 locate_spec 函数**
+- [x] **步骤 2：在 rag_pipeline.py 追加 locate_spec 函数**
 
 ```python
 import os as _os
@@ -654,7 +654,7 @@ def locate_spec(candidates, task_id):
     return ""
 ```
 
-- [ ] **步骤 3：验证语法**
+- [x] **步骤 3：验证语法**
 
 ```bash
 python -c "import ast; ast.parse(open('.opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py').read()); print('OK')"
@@ -662,7 +662,7 @@ python -c "import ast; ast.parse(open('.opencode/skills/excel-smart-qa-search/sc
 
 预期：`OK`
 
-- [ ] **步骤 4：提交**
+- [x] **步骤 4：提交**
 
 ```bash
 git add .opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py
