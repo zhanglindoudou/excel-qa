@@ -171,15 +171,14 @@
 
 ## Task 11: 既有测试回归 (task 4.3)
 
-- **当前阶段**: `implementing`
+- **当前阶段**: `checkoff`（全量回归完成，无新回归）
 - **review_mode**: standard
 - **plan task**: "Task 11: 既有测试回归 (task 4.3)"
 - **openspec task**: "4.3"（tasks.md）
 - **BASE**: ae2868a
 - **model**: 默认（无 model 选择参数）
-- **实现提交**: 待派发（不改动任何文件，仅运行既有测试套件）
-- **RED/GREEN 证据**: 待回报
-- **已通过审查阶段**: 无
-- **未解决反馈**: 无
+- **实现提交**: 无（不改动任何文件，仅运行既有测试套件）
+- **RED/GREEN 证据**: 全量 158 passed + 4 failed（4 个失败均为已知 test_quality_regression.py 环境缺 knowledge-assets 样例数据，与本次改动无关）；test_vector_search_core/test_vector_search/test_vector_search_server 全绿，新增 test_rerank_client/test_rag_qa/test_rag_pipeline 全绿
+- **已通过审查阶段**: 无独立 review（纯回归验证）
 - **审查-修复轮次**: 0
-- **风险信号**: 待 implementer 自报（全量回归 test_vector_search* 全绿）
+- **结论**: complete（11 个 Task 全部完成）

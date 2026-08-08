@@ -1540,7 +1540,7 @@ git commit -m "test: rag_pipeline 降级矩阵全覆盖单元测试"
 **文件：**
 - 不改动任何文件，仅运行既有测试套件。
 
-- [ ] **步骤 1：运行全部既有测试**
+- [x] **步骤 1：运行全部既有测试**
 
 ```bash
 cd .opencode/skills/excel-smart-qa-search && python -m pytest tests/ -v --tb=short
@@ -1548,11 +1548,11 @@ cd .opencode/skills/excel-smart-qa-search && python -m pytest tests/ -v --tb=sho
 
 预期：所有既有测试（`test_vector_search_core.py`、`test_vector_search.py`、`test_vector_search_server.py`、`test_quality_regression.py`）全绿，新增的 `test_rerank_client.py`、`test_rag_qa.py` 也全绿。
 
-- [ ] **步骤 2：如发现回归，修复后重新提交**
+- [x] **步骤 2：如发现回归，修复后重新提交**
 
 仅修复因本次改动引入的回归问题。不修改既有的测试逻辑。
 
-- [ ] **步骤 3：提交（如有修复）**
+- [x] **步骤 3：提交（如有修复）**
 
 ```bash
 git add -A
