@@ -94,6 +94,10 @@ def main(argv=None):
     ap.add_argument("--temperature", type=float, help="LLM 温度")
     args = ap.parse_args(argv)
 
+    # db_utils.postgres_params 读取 host/port，桥接 --pg-host/--pg-port
+    args.host = args.pg_host
+    args.port = args.pg_port
+
     print(f"[info] 问题: {args.query}", file=sys.stderr)
     if args.dataset:
         print(f"[info] 数据集: {args.dataset}", file=sys.stderr)

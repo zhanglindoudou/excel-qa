@@ -114,8 +114,10 @@ def _exit_mocks(patch_tuples):
 # ============================================================
 
 def test_import_succeeds():
-    """GREEN 阶段：rag_qa.py 存在，import 应成功。"""
+    """GREEN 阶段：rag_qa.py 存在，import 应成功，且导出两个生产函数。"""
     from scripts import rag_qa  # noqa: F401 — 仅验证导入不崩溃
+    assert hasattr(rag_qa, "run_pipeline")
+    assert hasattr(rag_qa, "main")
 
 
 # ============================================================
@@ -142,6 +144,10 @@ def test_run_pipeline_happy_path():
     mock_generate = entered[6]
     mock_execute = entered[7]
     mock_summarize = entered[8]
+    mock_llm_params = entered[9]
+    mock_postgres_params = entered[10]
+    mock_embedding_params = entered[11]
+    mock_rerank_params = entered[12]
     try:
         result = rag_qa.run_pipeline("北京GDP是多少", "test_dataset", args)
     finally:
@@ -155,24 +161,33 @@ def test_run_pipeline_happy_path():
     assert "artifacts" in result
     assert "meta" in result
 
-    # 验证 create_task 被调用
+    # 验证 config loaders 各调用一次
+    mock_llm_params.assert_called_once_with(args)
+    mock_postgres_params.assert_called_once_with(args)
+    mock_embedding_params.assert_called_once_with(args)
+    mock_rerank_params.assert_called_once_with(args)
+
+    # 验证 create_task / get_task
     mock_create.assert_called_once_with("北京GDP是多少", "test_dataset")
-    # 验证 get_task 被调用
     mock_get.assert_called_once_with("mock-task-001")
-    # 验证阶段 1
-    mock_rewrite.assert_called_once()
-    # 验证阶段 2
-    mock_retrieve.assert_called_once()
-    # 验证阶段 3
-    mock_rerank.assert_called_once()
-    # 验证阶段 4
-    mock_locate.assert_called_once()
-    # 验证阶段 5
-    mock_generate.assert_called_once()
-    # 验证阶段 6
-    mock_execute.assert_called_once()
-    # 验证阶段 7
-    mock_summarize.assert_called_once()
+
+    # 阶段 1：rewrite_query(query, task_id, llm_cfg)
+    mock_rewrite.assert_called_once_with("北京GDP是多少", "mock-task-001", mock.ANY)
+    # 阶段 2：retrieve_top5(rewritten, dataset, task_id, pg_params, embed_cfg)
+    mock_retrieve.assert_called_once_with(
+        "rewritten query", "test_dataset", "mock-task-001", mock.ANY, mock.ANY)
+    # 阶段 3：rerank_top1(candidates, rewritten, task_id, rerank_cfg)
+    mock_rerank.assert_called_once_with(mock.ANY, "rewritten query", "mock-task-001", mock.ANY)
+    # 阶段 4：locate_spec(candidates, task_id)
+    mock_locate.assert_called_once_with(mock.ANY, "mock-task-001")
+    # 阶段 5：generate_sql(rewritten, spec_content, task_id, llm_cfg)
+    mock_generate.assert_called_once_with(
+        "rewritten query", "# Database Spec\n", "mock-task-001", mock.ANY)
+    # 阶段 6：execute_query(sql, task_id, pg_params)
+    mock_execute.assert_called_once_with("SELECT 1", "mock-task-001", mock.ANY)
+    # 阶段 7：summarize_answer(rewritten, best, columns, rows, sql, task_id, llm_cfg)
+    mock_summarize.assert_called_once_with(
+        "rewritten query", mock.ANY, mock.ANY, mock.ANY, "SELECT 1", "mock-task-001", mock.ANY)
 
 
 def test_run_pipeline_no_spec_warns_to_stderr():
@@ -216,6 +231,9 @@ def test_run_pipeline_no_rows_warns_to_stderr():
 
     assert result["answer"] == "The answer is 42!"
     mock_summarize.assert_called_once()
+    # rows 应为空列表（execute_query 返回 (["col1"], [])）
+    _, _, _, rows_arg, _, _, _ = mock_summarize.call_args[0]
+    assert rows_arg == []
 
 
 # ============================================================
@@ -350,3 +368,28 @@ def test_main_no_dataset_info():
         _exit_mocks(all_mocks)
 
     assert "[info] 数据集" not in stderr_output
+
+
+# ============================================================
+# F1 — pg-host/pg-port 桥接
+# ============================================================
+
+def test_main_pg_host_port_bridge():
+    """F1：--pg-host/--pg-port 桥接到 args.host/args.port ← RED 阶段先失败"""
+    from scripts import rag_qa
+    from io import StringIO
+
+    fake_result = {"answer": "ok", "stage": "done", "artifacts": {}, "meta": {}}
+    with mock.patch("scripts.rag_qa.run_pipeline", return_value=fake_result) as mock_run:
+        stdout_buf = StringIO()
+        stderr_buf = StringIO()
+        with mock.patch("sys.stdout", stdout_buf), mock.patch("sys.stderr", stderr_buf):
+            exit_code = rag_qa.main(
+                ["--query", "x", "--pg-host", "10.0.0.5", "--pg-port", "5433"]
+            )
+
+    assert exit_code == 0
+    call_args = mock_run.call_args[0]
+    actual_query, actual_dataset, actual_args = call_args
+    assert actual_args.host == "10.0.0.5"
+    assert actual_args.port == "5433"
