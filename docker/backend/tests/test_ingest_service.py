@@ -9,6 +9,7 @@ from app.ingest_service import (
     _extract_error_lines,
     _validate_json_schema,
     _build_schema_structure_hint,
+    _CHUNKS_PURITY_INSTRUCTION,
 )
 
 
@@ -348,3 +349,19 @@ def test_structure_hint_no_schema_path_returns_empty(tmp_path):
     """schema_path 为 None 或不存在 → 返回空字符串。"""
     assert _build_schema_structure_hint("") == ""
     assert _build_schema_structure_hint("/nonexistent/path.json") == ""
+
+
+# ——— _CHUNKS_PURITY_INSTRUCTION ———
+
+
+def test_chunks_purity_instruction_contains_required_phrases():
+    """chunks 修正 prompt 追加的纯净性指令必须包含所有硬性要求。"""
+    assert "禁止出现" in _CHUNKS_PURITY_INSTRUCTION
+    assert "表名" in _CHUNKS_PURITY_INSTRUCTION
+    assert "字段名" in _CHUNKS_PURITY_INSTRUCTION
+    assert "字段" in _CHUNKS_PURITY_INSTRUCTION
+    assert "业务语言" in _CHUNKS_PURITY_INSTRUCTION
+    assert "纯业务描述" in _CHUNKS_PURITY_INSTRUCTION
+    assert "数据库名" in _CHUNKS_PURITY_INSTRUCTION
+    assert "SQL" in _CHUNKS_PURITY_INSTRUCTION
+    assert "schema" in _CHUNKS_PURITY_INSTRUCTION

@@ -16,6 +16,13 @@ _MAX_FIX_ROUNDS = 3
 
 _JSON_INSTRUCTION = "\n\n请直接输出 JSON 对象（不要 markdown 代码块），键名严格使用模板 schema 的中文键。"
 
+_CHUNKS_PURITY_INSTRUCTION = """
+## Chunk 纯净性硬性要求（本次修正必须满足）
+1. chunk 内容只描述业务用途，**禁止出现**任何表名（如「管道里程明细表」「区域汇总表」）、任何字段名/列名（如「管道总里程」「里程密度」）、"字段"字样、数据库名、SQL 或 schema 细节
+2. 用业务语言描述（如「记录各省各类管道的里程规模」「可用于区域对比」），不要提及数据字典/字段说明
+3. 检查每个 chunk 的「内容」字段，把所有违规表述改为纯业务描述
+"""
+
 
 def _strip_markdown_fences(text: str) -> str:
     """移除 LLM 输出中可能包裹 JSON 的 markdown 代码围栏。"""
@@ -416,6 +423,8 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
             fix_prompt += field_context  # 修正时也注入字段清单防止再次编造
             a2_schema = os.path.join(skill, "templates", "schema_analysis2.json")
             fix_prompt += _build_schema_structure_hint(a2_schema)
+            if p == "chunks":
+                fix_prompt += _CHUNKS_PURITY_INSTRUCTION
             fix_prompt += _JSON_INSTRUCTION
             fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
             open(part_file, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
