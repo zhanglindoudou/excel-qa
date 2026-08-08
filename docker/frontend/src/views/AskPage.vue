@@ -14,7 +14,7 @@
 
     <!-- 中栏：对话流 -->
     <el-col :span="12">
-      <div class="chat-area">
+      <div ref="chatRef" class="chat-area">
         <div v-for="(m, i) in messages" :key="i" class="chat-msg" :class="m.role">
           <div class="bubble">{{ m.text }}</div>
         </div>
@@ -51,7 +51,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { askApi, datasetApi } from '../api'
 
@@ -63,6 +63,16 @@ const messages = ref([])
 const history = ref([])
 const current = ref({})
 const stage = ref('')
+const chatRef = ref(null)
+
+function scrollToBottom() {
+  nextTick(() => {
+    if (chatRef.value) {
+      chatRef.value.scrollTop = chatRef.value.scrollHeight
+    }
+  })
+}
+watch(() => messages.value.length, () => scrollToBottom())
 
 const STAGES = [
   { key: 'rewriting', label: '改写' }, { key: 'retrieving', label: '检索' },
@@ -92,6 +102,9 @@ async function send() {
     es.addEventListener('stage', (e) => {
       const d = JSON.parse(e.data)
       stage.value = d.stage
+      if (d.error) {
+        ElMessage.warning('阶段异常: ' + d.error)
+      }
     })
     es.addEventListener('done', (e) => {
       const d = JSON.parse(e.data)
