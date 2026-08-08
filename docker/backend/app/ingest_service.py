@@ -66,6 +66,88 @@ _EN_CN_KEY_MAP: dict[str, str] = {
 }
 
 
+def _build_schema_structure_hint(schema_path: str) -> str:
+    """从 jsonschema 模板提取结构要求文本，注入修正/生成 prompt。
+
+    提取内容：顶层所有键及其类型、每个数组属性的 items 结构（所有键 + 类型）。
+    输出为可读文本，帮助 LLM 了解期望的 JSON 结构，防止数组元素结构错误
+    （如将对象数组输出为纯字符串数组）。
+
+    若 schema_path 不存在，返回空字符串（不影响现有流程）。
+    """
+    if not schema_path or not os.path.exists(schema_path):
+        return ""
+    with open(schema_path, encoding="utf-8") as f:
+        schema = json.load(f)
+
+    lines = ["\n\n# 模板 schema 结构要求（必须严格遵循）", ""]
+
+    props = schema.get("properties", {})
+
+    # 顶层键及其类型
+    top_parts: list[str] = []
+    for key, prop in props.items():
+        ptype = prop.get("type", "unknown")
+        if isinstance(ptype, list):
+            ptype = "|".join(str(t) for t in ptype)
+        top_parts.append(f"{key}({ptype})")
+    lines.append(f"顶层必须包含键: {', '.join(top_parts)}")
+
+    # 递归描述数组属性
+    for key, prop in props.items():
+        desc = _describe_array_items(key, prop)
+        if desc:
+            lines.append(desc)
+
+    return "\n".join(lines)
+
+
+def _describe_array_items(key: str, prop: dict, prefix: str = "") -> str:
+    """递归描述数组属性的 items 结构。返回 '' 如果不是数组类型。"""
+    ptype = prop.get("type")
+    if ptype != "array":
+        return ""
+
+    items = prop.get("items", {})
+    if not isinstance(items, dict) or items.get("type") != "object":
+        return ""
+
+    item_props = items.get("properties", {})
+
+    path = f"{prefix}[].{key}" if prefix else key
+
+    # 描述所有属性（含可选键），让 LLM 知道完整结构
+    parts: list[str] = []
+    nested_descs: list[str] = []
+
+    for pk, pp in item_props.items():
+        rtype = pp.get("type", "unknown")
+        if isinstance(rtype, list):
+            rtype = "|".join(str(t) for t in rtype)
+
+        if rtype == "array":
+            parts.append(f"{pk}(array)")
+            ndesc = _describe_array_items(pk, pp, prefix=path)
+            if ndesc:
+                nested_descs.append(ndesc)
+        elif rtype == "object":
+            parts.append(f"{pk}(object)")
+        else:
+            enum_vals = pp.get("enum")
+            if enum_vals:
+                type_str = f"enum: {'/'.join(str(e) for e in enum_vals)}"
+            else:
+                type_str = str(rtype)
+            parts.append(f"{pk}({type_str})")
+
+    result = f"{path}: 每个元素必须是对象，必含键: {', '.join(parts)}"
+
+    if nested_descs:
+        result += "\n" + "\n".join(f"  {d}" for d in nested_descs)
+
+    return result
+
+
 def _validate_json_schema(data_path: str, schema_path: str) -> list[str]:
     """用 jsonschema 校验 JSON 文件，返回人类可读的错误列表。
 
@@ -213,7 +295,8 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
         store.update(task_id, stage="analyzing1")
         template = open(os.path.join(skill, "prompts", "分析1.prompt.md"), encoding="utf-8").read()
         struct = json.load(open(structure, encoding="utf-8"))
-        a1_prompt = build_analysis_prompt(template, struct) + _JSON_INSTRUCTION
+        a1_schema = os.path.join(skill, "templates", "schema_analysis1.json")
+        a1_prompt = build_analysis_prompt(template, struct) + _build_schema_structure_hint(a1_schema) + _JSON_INSTRUCTION
         a1_text = chat("你是企业级数据分析专家", a1_prompt, json_mode=True)
         open(a1, "w", encoding="utf-8").write(_strip_markdown_fences(a1_text))
 
@@ -280,6 +363,8 @@ async def _fix_loop(skill, work, structure, target, label, store, task_id, schem
         # 实际模板占位符为 {错误清单 JSON}，无 {分析结果}，故追加分析结果到 prompt 末尾
         prompt = template.replace("{错误清单 JSON}", "\n".join(error_lines))
         prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
+        if schema_path:
+            prompt += _build_schema_structure_hint(schema_path)
         prompt += _JSON_INSTRUCTION
         fixed = chat("你是数据建模专家", prompt, json_mode=True)
         open(target, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
@@ -329,6 +414,8 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
             fix_prompt = fix.replace("{错误清单 JSON}", _extract_error_lines(out))
             fix_prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
             fix_prompt += field_context  # 修正时也注入字段清单防止再次编造
+            a2_schema = os.path.join(skill, "templates", "schema_analysis2.json")
+            fix_prompt += _build_schema_structure_hint(a2_schema)
             fix_prompt += _JSON_INSTRUCTION
             fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
             open(part_file, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
@@ -353,6 +440,7 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
         current = open(a2_path, encoding="utf-8").read()
         fix_prompt = fix.replace("{错误清单 JSON}", "\n".join(schema_errors))
         fix_prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
+        fix_prompt += _build_schema_structure_hint(a2_schema)
         fix_prompt += _JSON_INSTRUCTION
         fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
         open(a2_path, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))

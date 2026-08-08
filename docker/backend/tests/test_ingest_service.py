@@ -8,6 +8,7 @@ from app.ingest_service import (
     _error_count,
     _extract_error_lines,
     _validate_json_schema,
+    _build_schema_structure_hint,
 )
 
 
@@ -311,3 +312,39 @@ def test_schema_type_error(tmp_path):
     errors = _validate_json_schema(str(data_path), str(schema_path))
     assert len(errors) > 0, "expected type error"
     assert any("类型错误" in e or "type" in e.lower() for e in errors), f"errors: {errors}"
+
+
+# ——— _build_schema_structure_hint ———
+
+
+def test_structure_hint_contains_field_semantics_and_logical_model(tmp_path):
+    """传入 schema_analysis1.json → 返回文本含 '字段语义' 与 '候选逻辑模型' 结构要求。"""
+    schema_path = tmp_path / "schema.json"
+    _write_json(schema_path, _ANALYSIS1_SCHEMA)
+    result = _build_schema_structure_hint(str(schema_path))
+    assert "模板 schema 结构要求" in result
+    assert "顶层必须包含键" in result
+    assert "字段语义" in result
+    assert "列名(string)" in result
+    assert "业务含义(string)" in result
+    assert "字段类型建议(enum:" in result
+    assert "候选逻辑模型" in result
+    assert "表名(string)" in result
+    assert "表说明(string)" in result
+    assert "每个元素必须是对象" in result
+
+
+def test_structure_hint_nested_array_notation(tmp_path):
+    """嵌套数组（候选逻辑模型[].字段）→ 使用 [] 路径记号。"""
+    schema_path = tmp_path / "schema.json"
+    _write_json(schema_path, _ANALYSIS1_SCHEMA)
+    result = _build_schema_structure_hint(str(schema_path))
+    assert "候选逻辑模型[].字段" in result or "字段(array)" in result
+    # 嵌套字段应包含字段名结构
+    assert "字段名(string)" in result
+
+
+def test_structure_hint_no_schema_path_returns_empty(tmp_path):
+    """schema_path 为 None 或不存在 → 返回空字符串。"""
+    assert _build_schema_structure_hint("") == ""
+    assert _build_schema_structure_hint("/nonexistent/path.json") == ""
