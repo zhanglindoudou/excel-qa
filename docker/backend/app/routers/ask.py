@@ -27,6 +27,11 @@ def create_ask(body: AskBody):
     return {"task_id": tid}
 
 
+@router.get("/tasks")
+def list_asks(limit: int = 50):
+    return store.list("ask", limit=limit)
+
+
 @router.get("/{task_id}")
 def get_ask(task_id: str):
     rec = store.get(task_id)

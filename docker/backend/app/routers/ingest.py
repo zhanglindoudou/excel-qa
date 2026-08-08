@@ -31,6 +31,11 @@ async def create_ingest(file: UploadFile = File(...), dataset: str = Form(...)):
     return {"task_id": tid}
 
 
+@router.get("/tasks")
+def list_ingests(limit: int = 50):
+    return store.list("ingest", limit=limit)
+
+
 @router.get("/{task_id}")
 def get_ingest(task_id: str):
     rec = store.get(task_id)

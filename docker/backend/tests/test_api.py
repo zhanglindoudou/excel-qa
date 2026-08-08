@@ -18,3 +18,16 @@ def test_datasets_empty_ok():
 def test_ask_missing_query_422():
     c = TestClient(app)
     assert c.post("/api/ask", json={}).status_code == 422
+
+
+def test_ingest_tasks_route_not_shadowed():
+    """/tasks 列表路由不被 /{task_id} 遮蔽（FastAPI 注册顺序）。"""
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app)
+    r = c.get("/api/ingest/tasks")
+    assert r.status_code == 200
+    assert isinstance(r.json(), list)
+    r2 = c.get("/api/ask/tasks")
+    assert r2.status_code == 200
+    assert isinstance(r2.json(), list)

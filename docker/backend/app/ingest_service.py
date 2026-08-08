@@ -14,6 +14,16 @@ STAGES = ["parsing", "analyzing1", "validating1", "analyzing2",
 _MAX_FIX_ROUNDS = 3
 
 
+def _strip_markdown_fences(text: str) -> str:
+    """移除 LLM 输出中可能包裹 JSON 的 markdown 代码围栏。"""
+    text = text.strip()
+    if text.startswith("```") and text.endswith("```"):
+        lines = text.splitlines()
+        if len(lines) >= 2:
+            return "\n".join(lines[1:-1]).strip()
+    return text
+
+
 def _error_count(out: str) -> int:
     """从校验脚本 stdout 解析 error=N 的错误数。"""
     m = re.search(r"error=(\d+)", out)
@@ -27,13 +37,16 @@ def _extract_error_lines(out: str) -> str:
     return "\n".join(error_lines) if error_lines else out
 
 
-def run_script(args: list[str], cwd: str, timeout: int = 600) -> str:
-    """在 skill 根目录运行 python -m scripts.<module>，返回 stdout。"""
+def run_script(args: list[str], cwd: str, timeout: int = 600, check: bool = True) -> str:
+    """在 skill 根目录运行 python -m scripts.<module>，返回 stdout。
+    若 check=True（默认）且 returncode≠0，则抛出 RuntimeError；
+    若 check=False，即使失败也返回 stdout（用于校验类脚本，校验错误≠非预期失败）。
+    """
     proc = subprocess.run(
         ["python3", "-m", *args],
         cwd=cwd, capture_output=True, text=True, timeout=timeout,
     )
-    if proc.returncode != 0:
+    if check and proc.returncode != 0:
         raise RuntimeError(f"脚本失败 {args}: {proc.stderr[-800:]}")
     return proc.stdout
 
@@ -62,7 +75,7 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
         template = open(os.path.join(skill, "prompts", "分析1.prompt.md"), encoding="utf-8").read()
         struct = json.load(open(structure, encoding="utf-8"))
         a1_text = chat("你是企业级数据分析专家", build_analysis_prompt(template, struct))
-        open(a1, "w", encoding="utf-8").write(a1_text)
+        open(a1, "w", encoding="utf-8").write(_strip_markdown_fences(a1_text))
 
         # ③ 校验 + 修正循环
         store.update(task_id, stage="validating1", meta={"fix_rounds": 0})
@@ -87,6 +100,9 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
         store.update(task_id, stage="vectorizing")
         run_script(["scripts.vectorize_chunks", "--dataset", dataset], cwd=skill)
 
+        # ⑧ 触发 opencode 审核（异步，失败不阻断）
+        await _trigger_audit(dataset)
+
         store.update(task_id, stage="done", status="success")
     except Exception as exc:
         store.update(task_id, stage="failed", status="error", error=str(exc))
@@ -97,7 +113,7 @@ async def _fix_loop(skill, work, structure, target, label, store, task_id):
     for round_no in range(1, _MAX_FIX_ROUNDS + 1):
         if label == "分析1":
             out = run_script(["scripts.validate_logical", "--structure", structure,
-                              "--analysis", target, "--round", str(round_no)], cwd=skill)
+                              "--analysis", target, "--round", str(round_no)], cwd=skill, check=False)
         else:
             raise ValueError(f"unknown fix label {label}")
         if _error_count(out) == 0:  # 无错误
@@ -108,9 +124,22 @@ async def _fix_loop(skill, work, structure, target, label, store, task_id):
         prompt = template.replace("{错误清单 JSON}", _extract_error_lines(out))
         prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
         fixed = chat("你是数据建模专家", prompt)
-        open(target, "w", encoding="utf-8").write(fixed)
+        open(target, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
         store.update(task_id, meta={"fix_rounds": round_no})
     raise RuntimeError(f"{label} 修正超限（{_MAX_FIX_ROUNDS} 轮）")
+
+
+async def _trigger_audit(dataset: str):
+    """入库 done 前异步触发 opencode 审核容器，失败不阻断入库流程。"""
+    try:
+        import subprocess
+        subprocess.Popen(
+            ["docker", "exec", "qa-opencode", "/app/audit.sh",
+             dataset, settings.work_dir, settings.assets_dir],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        pass  # 审核失败不阻断入库
 
 
 async def _run_analysis2(skill, work, structure, a1, store, task_id):
@@ -125,12 +154,12 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
         part_file = os.path.join(work, f"analysis2-{p}-part.json")
         template = open(os.path.join(skill, "prompts", prompts[p]), encoding="utf-8").read()
         text = chat("你是数据知识资产生成专家", template)
-        open(part_file, "w", encoding="utf-8").write(text)
+        open(part_file, "w", encoding="utf-8").write(_strip_markdown_fences(text))
         # 校验 + 修正（复用 _fix_loop 的循环模式，label 按 part 区分）
         for round_no in range(1, _MAX_FIX_ROUNDS + 1):
             out = run_script(["scripts.validate_analysis2_parts", "--part", p,
                               "--data", part_file, "--structure", structure,
-                              "--analysis1", a1], cwd=skill)
+                              "--analysis1", a1], cwd=skill, check=False)
             if _error_count(out) == 0:
                 break
             fix = open(os.path.join(skill, "prompts", "修正.prompt.md"), encoding="utf-8").read()
@@ -139,7 +168,7 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
             fix_prompt = fix.replace("{错误清单 JSON}", _extract_error_lines(out))
             fix_prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
             fixed = chat("你是数据知识资产生成专家", fix_prompt)
-            open(part_file, "w", encoding="utf-8").write(fixed)
+            open(part_file, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
         else:
             raise RuntimeError(f"analysis2 part {p} 修正超限")
     # merge + render

@@ -4,10 +4,37 @@ import threading
 import time
 
 from app.config import settings
+from app.llm_client import chat
 from app.task_store import TaskStore
 
 # 注入 search skill 路径
 sys.path.insert(0, settings.skill_search)
+
+
+def patch_skill_llm():
+    """运行时替换 skill 的 db_utils.call_chat 为带认证的 LLM 客户端。
+
+    原因：skill 的 call_chat 不支持 API key 认证（DeepSeek 等公网 API 需要
+    Bearer 头）。通过 monkeypatch 注入，不改 skill 任何文件。
+    惰性：仅当 skill 目录可导入时执行（测试环境无 skill 时不报错）。
+    """
+    try:
+        from scripts import db_utils
+    except ImportError:
+        return
+
+    def _chat(messages, url=None, model=None, temperature=0.3,
+              max_tokens=2000, timeout=120):
+        system = next((m["content"] for m in messages if m["role"] == "system"), "")
+        user = "\n".join(m["content"] for m in messages if m["role"] == "user")
+        return chat(system, user, url=url, model=model,
+                    temperature=temperature, max_tokens=max_tokens)
+
+    db_utils.call_chat = _chat
+
+
+# 模块加载时替换 skill 的 LLM 调用为带认证客户端（DeepSeek 兼容）
+patch_skill_llm()
 
 
 def resolve_schema(dataset: str | None, best: dict | None) -> str | None:
