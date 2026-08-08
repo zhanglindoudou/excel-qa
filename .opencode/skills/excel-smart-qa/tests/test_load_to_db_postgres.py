@@ -309,3 +309,44 @@ def test_load_postgres_multi_sheet_each_table_own_data(monkeypatch, tmp_path):
     # ---- stats 验证 ----
     assert stats["tables"]["管道里程明细"]["inserted"] == 3
     assert stats["tables"]["区域汇总"]["inserted"] == 2
+
+
+def test_load_postgres_skips_summary_rows(monkeypatch, tmp_path):
+    """汇总行（合计/总计/—）不入库：明细表只保留省级数据行。"""
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "管道里程明细"
+    ws.append(["省份", "区域", "里程"])
+    ws.append(["北京", "华北", 100])
+    ws.append(["上海", "华东", 200])
+    ws.append(["全国合计", "—", 300])   # 汇总行：含「合计」且区域为「—」
+    ws.append(["总计", "—", 300])        # 汇总行：含「总计」
+    ws.append(["广州", "华南", 300])
+
+    xlsx_path = tmp_path / "summary.xlsx"
+    wb.save(str(xlsx_path))
+
+    schema_path = tmp_path / "schema.json"
+    schema_path.write_text(json.dumps(TWO_TABLE_SCHEMA, ensure_ascii=False), encoding="utf-8")
+
+    cursor = _ParamsCursor()
+    conn = FakeConn()
+    conn.cursor_ = cursor
+    monkeypatch.setattr(db_utils, "ensure_database", lambda params: None)
+    monkeypatch.setattr(db_utils, "connect", lambda params: conn)
+
+    stats = load_to_db.load_postgres(
+        str(schema_path), str(xlsx_path), "test_ds",
+        {"database": "excel_qa", "host": "h"},
+    )
+
+    details = [p for name, p in cursor.exec_params if name == "管道里程明细"]
+    assert len(details) == 1
+    rows = details[0]
+    # 5 行输入中 2 行汇总行被剔除 → 3 行入库
+    assert len(rows) == 3, f"expected 3 rows after summary-row skip, got {len(rows)}"
+    provinces = [r[0] for r in rows]
+    assert provinces == ["北京", "上海", "广州"], f"provinces: {provinces}"
+    assert stats["tables"]["管道里程明细"]["inserted"] == 3

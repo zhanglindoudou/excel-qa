@@ -7,7 +7,7 @@
   "sheets": [{"name", "header_row", "columns": [{"name", "col_idx"}],
               "data_range": {"start_row", "end_row", "start_col", "end_col"},
               "merged_cells": [[r1,c1,r2,c2], ...],
-              "fields": {"<列名>": {"type", "samples", "null_rate", "unique_count", "min", "max"}}}],
+              "fields": {"<列名>": {"type", "samples", "null_rate", "unique_count", "min", "max", "枚举值"}}}],
   "total_rows": int
 }
 """
@@ -191,6 +191,9 @@ def _build_sheet(name, matrix, merged_ranges):
             "unique_count": len({_serialize(v) for v in nonempty_values}),
             "min": min(numeric_values) if numeric_values else None,
             "max": max(numeric_values) if numeric_values else None,
+            "枚举值": sorted({_serialize(v) for v in nonempty_values}, key=str)
+            if 0 < len({_serialize(v) for v in nonempty_values}) <= 50
+            else None,
         }
 
     # 数据区域（1-based 坐标）

@@ -79,8 +79,19 @@ def _read_table_rows(excel_path, sheet_name, source_cols):
     定位策略：优先同名 Sheet，其次逐个 Sheet 按表头匹配源列（_find_header_row
     要求 ≥ 半数源列匹配），全部失败则报错（不再静默按位序回退，避免列数错位
     导致 INSERT 目标列多于表达式）。返回行列表中每行的值顺序 = source_cols 顺序。
+
+    汇总行剔除：单元格文本含「合计/总计/Grand Total」或为「—」的行视为展示性
+    汇总行，跳过不入库（明细表不应混入汇总行，避免分省/分组查询被污染）。
     """
     wb = openpyxl.load_workbook(excel_path, data_only=True)
+
+    def _is_summary_row(row):
+        for v in row:
+            if isinstance(v, str):
+                s = v.strip()
+                if s in ("—", "-") or "合计" in s or "总计" in s or "Grand Total" in s:
+                    return True
+        return False
 
     def _read_by_header(ws):
         header_row_idx = _find_header_row(ws, source_cols)
@@ -94,7 +105,7 @@ def _read_table_rows(excel_path, sheet_name, source_cols):
         data_start = header_row_idx + 1
         all_rows = []
         for row in ws.iter_rows(min_row=data_start, values_only=True):
-            if any(v is not None for v in row):
+            if any(v is not None for v in row) and not _is_summary_row(row):
                 adapted_row = [
                     row[col_map[str(src)]] if str(src) in col_map else None
                     for src in source_cols

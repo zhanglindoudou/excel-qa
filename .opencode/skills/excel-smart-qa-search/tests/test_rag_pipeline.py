@@ -1213,3 +1213,66 @@ def test_summarize_answer_empty_rows():
     assert result == answer_text
     task = rag_task_store.get_task(tid)
     assert task["meta"]["answer_ok"] is True
+
+
+# ============================================================
+# validate_sql_semantics — 口径一致性 + 禁 CROSS JOIN
+# ============================================================
+
+def test_validate_sql_semantics_metric_alignment_pass():
+    """问题含指标词且 SELECT 命中同指标 → 通过"""
+    sql = 'SELECT "地区", SUM("确认收入") FROM "订单事实表" GROUP BY "地区" ORDER BY SUM("确认收入") DESC'
+    assert rag_pipeline.validate_sql_semantics(sql, "哪个地区的确认收入最高？") == (True, "")
+
+
+def test_validate_sql_semantics_metric_mismatch_fails():
+    """问题问确认收入，SQL 却按折后销售额排序 → 拒绝"""
+    sql = 'SELECT "地区", SUM("确认收入") FROM "订单事实表" GROUP BY "地区" ORDER BY SUM("折后销售额") DESC'
+    ok, reason = rag_pipeline.validate_sql_semantics(sql, "哪个地区的确认收入最高？")
+    assert ok is False
+    assert "指标" in reason or "SELECT/ORDER BY" in reason
+
+
+def test_validate_sql_semantics_cross_join_fails():
+    """SQL 含 CROSS JOIN → 拒绝"""
+    sql = 'SELECT a."渠道", b."会员" FROM t1 a CROSS JOIN t2 b'
+    ok, reason = rag_pipeline.validate_sql_semantics(sql, "渠道和会员分布")
+    assert ok is False
+    assert "CROSS JOIN" in reason
+
+
+def test_validate_sql_semantics_no_metric_word_passes():
+    """问题无指标词（如清单查询）→ 通过"""
+    sql = 'SELECT * FROM "客户维度表" LIMIT 5'
+    assert rag_pipeline.validate_sql_semantics(sql, "有哪些客户？") == (True, "")
+
+
+def test_validate_sql_semantics_empty_sql_fails():
+    """空 SQL → 拒绝"""
+    assert rag_pipeline.validate_sql_semantics("", "测试") == (False, "SQL 为空")
+
+
+def test_generate_sql_retries_on_semantic_fail():
+    """首次语义校验失败时带原因重生成；重生成通过则采用新 SQL"""
+    tid = _create_task("哪个区域的确认收入最高？")
+    llm_cfg = {"url": "http://llm:8000", "model": "test-model",
+               "temperature": 0.3, "max_tokens": 2000, "timeout": 120}
+    bad_sql = 'SELECT "区域", SUM("确认收入") FROM "预订事实表" GROUP BY "区域" ORDER BY SUM("折后销售额") DESC'
+    good_sql = 'SELECT "区域", SUM("确认收入") FROM "预订事实表" GROUP BY "区域" ORDER BY SUM("确认收入") DESC'
+    calls = {"n": 0}
+
+    def fake_chat(messages, url=None, model=None, temperature=None,
+                  max_tokens=None, timeout=None):
+        calls["n"] += 1
+        return good_sql if calls["n"] > 1 else bad_sql
+
+    with mock.patch("scripts.rag_pipeline.db_utils.call_chat",
+                    side_effect=fake_chat):
+        result = rag_pipeline.generate_sql(
+            "哪个区域的确认收入最高？", "# spec", tid, llm_cfg,
+            schema="test_schema", tables=["预订事实表"],
+        )
+
+    assert calls["n"] == 2, f"expected 2 LLM calls, got {calls['n']}"
+    assert "折后销售额" not in result
+    assert "确认收入" in result

@@ -57,6 +57,16 @@ def main(argv=None):
     ap.add_argument("--access-key")
     ap.add_argument("--secret-key")
     args = ap.parse_args(argv)
+    dataset_id = db_utils.normalize_dataset_id(args.dataset)
+    has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in args.dataset)
+    has_upper = any(ch.isupper() for ch in args.dataset)
+    if dataset_id != args.dataset or has_cjk or has_upper:
+        print(
+            f"[warn] 数据集名「{args.dataset}」normalize 后为「{dataset_id}」，"
+            "PG schema/MinIO 前缀/向量表均使用 normalize 后的标识。"
+            "建议使用英文小写下划线命名（如 pipeline_mileage），避免显示名与内部标识不一致。",
+            file=sys.stderr,
+        )
     if args.assets_dir:
         assets_dir = args.assets_dir
     else:

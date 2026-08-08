@@ -15,7 +15,7 @@
   },
   "embedding": {
     "url": "http://localhost:8006",
-    "model": "bge-m3",
+    "model": "embed-gemma:300m",
     "dim": 768
   },
   "llm": {

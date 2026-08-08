@@ -284,8 +284,67 @@ SQL_SYSTEM_PROMPT = (
     "2. 表名和列名必须与说明书完全一致（区分大小写时用双引号包裹）\n"
     "3. 使用 COALESCE/SUM/AVG/COUNT 等聚合函数时写好 GROUP BY\n"
     "4. 必要时用 LIMIT 控制返回行数\n"
-    "5. 不得包含 DROP/INSERT/UPDATE/DELETE/ALTER/TRUNCATE/CREATE 等写操作"
+    "5. 不得包含 DROP/INSERT/UPDATE/DELETE/ALTER/TRUNCATE/CREATE 等写操作\n"
+    "6. 排序/过滤字段必须与用户问题的指标口径一致：问哪个指标最高/最多/占比，"
+    "就用该指标字段做 ORDER BY/WHERE（如问「确认收入最高」则 ORDER BY 确认收入，"
+    "不得改用折后销售额/销售额等近似字段）\n"
+    "7. 禁止 CROSS JOIN 不同维度：多维度分析（如先定位 Top 实体再分别下钻其渠道、"
+    "会员画像）应分别 GROUP BY 查询，不得用 CROSS JOIN 产生笛卡尔积"
 )
+
+# 常见业务指标关键词 → 用于口径一致性校验（从问题中提取，检查 SQL 是否命中）
+_METRIC_KEYWORDS = [
+    "确认收入", "营业收入", "销售额", "折后销售额", "毛利", "利润", "交易金额",
+    "房费", "收入", "订单数", "订单量", "单量", "订单总量", "数量", "总量",
+]
+
+
+def _extract_metric_keywords(question):
+    """从问题文本中提取指标关键词（去重，按长度降序以优先长词）。"""
+    found = []
+    for kw in _METRIC_KEYWORDS:
+        if kw in question:
+            found.append(kw)
+    return sorted(set(found), key=len, reverse=True)
+
+
+def validate_sql_semantics(sql, question):
+    """SQL 语义校验：口径一致 + 禁 CROSS JOIN。
+
+    规则：
+    1. 含 CROSS JOIN → 拒绝（多维度下钻应用独立 GROUP BY 查询）
+    2. 问题中出现指标关键词时，SELECT/ORDER BY 部分必须包含其中之一
+       （避免问「确认收入最高」却按「折后销售额」排序）
+
+    Args:
+        sql: 生成的 SQL 文本
+        question: 用户原始问题（或改写后问题）
+
+    Returns:
+        tuple[bool, str]: (是否通过, 未通过原因；通过时原因为空)
+    """
+    if not sql:
+        return False, "SQL 为空"
+    upper = sql.upper()
+    if "CROSS JOIN" in upper:
+        return False, "SQL 含 CROSS JOIN（多维度下钻应用独立 GROUP BY 查询）"
+
+    kws = _extract_metric_keywords(question)
+    if kws:
+        upper_sql = sql.upper()
+        if "ORDER BY" in upper_sql:
+            # 有排序时：排序口径必须与问题指标一致（防「问确认收入却按折后销售额排序」）
+            order_part = upper_sql.split("ORDER BY")[1]
+            hit = any(kw in order_part for kw in kws)
+            if not hit:
+                return False, f"问题含指标词 {kws}，但 SQL 的 ORDER BY 未命中任一指标字段（排序口径与问题不一致）"
+        else:
+            # 无排序时：SELECT 必须命中指标词
+            select_part = upper_sql.split("FROM")[0] if "FROM" in upper_sql else upper_sql
+            hit = any(kw in select_part for kw in kws)
+            if not hit:
+                return False, f"问题含指标词 {kws}，但 SQL 的 SELECT 未命中任一指标字段"
+    return True, ""
 
 
 def generate_sql(question, spec_content, task_id, llm_cfg, schema=None, tables=None):
@@ -354,6 +413,44 @@ def generate_sql(question, spec_content, task_id, llm_cfg, schema=None, tables=N
     if not validate_select_sql(sql):
         update_task(task_id, stage="failed", meta__error=f"SQL 校验不通过: {sql[:200]}")
         raise RuntimeError(f"SQL 安全校验不通过。生成的 SQL 被拒绝: {sql[:200]}")
+
+    # 语义校验（口径一致 + 禁 CROSS JOIN）：不通过则带原因重生成一次
+    ok, reason = validate_sql_semantics(sql, question)
+    if not ok:
+        ok2 = False
+        retry_prompt = (
+            f"{user_prompt}\n\n上次生成的 SQL 未通过校验：{reason}\n"
+            f"请重新生成：{reason}"
+        )
+        try:
+            sql2 = db_utils.call_chat(
+                messages=[
+                    {"role": "system", "content": SQL_SYSTEM_PROMPT},
+                    {"role": "user", "content": retry_prompt},
+                ],
+                url=llm_cfg["url"],
+                model=llm_cfg["model"],
+                temperature=llm_cfg.get("temperature", 0.3),
+                max_tokens=llm_cfg.get("max_tokens", 2000),
+                timeout=llm_cfg.get("timeout", 120),
+            ).strip()
+            if sql2.startswith("```"):
+                lines = sql2.split("\n")
+                if lines[0].startswith("```"):
+                    lines = lines[1:]
+                if lines and lines[-1].startswith("```"):
+                    lines = lines[:-1]
+                sql2 = "\n".join(lines).strip()
+            if sql2 and validate_select_sql(sql2):
+                ok2, reason2 = validate_sql_semantics(sql2, question)
+                if ok2:
+                    sql = sql2
+                    update_task(task_id, meta__sql_retried=True)
+        except Exception:
+            # 重生成失败：保留原始 SQL（语义校验是增强项，不阻断主流程）
+            pass
+        if not ok2:
+            update_task(task_id, meta__sql_semantic_warning=reason)
 
     update_task(task_id, artifacts__sql=sql)
     return sql

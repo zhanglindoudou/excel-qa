@@ -10,6 +10,7 @@ description: 将 Excel（.xlsx/.xls）转换为标准化数据知识资产（数
 ## 输入输出
 
 - **输入**：一个或多个 Excel 文件路径（`.xlsx` / `.xls`），或包含 Excel 的目录。
+- **数据集名规范（重要）**：建议使用**英文小写下划线**命名（如 `pipeline_mileage`、`hotel_ops_2025`），不要用中文或大写。内部标识（PG schema、MinIO 前缀、向量表 dataset_id）由 `normalize_dataset_id()` 统一派生：小写、非字母数字转下划线、数字/字母与中文间插下划线（如 `智能问数测试数据_酒店经营V1` → `智能问数测试数据_酒店经营_v1`）。**英文小写命名时显示名与内部标识完全一致**，避免双轨；使用中文/大写名时 materialize 会给出警告。
 - **输出**：每个 Excel 独立产出至 `data/knowledge-assets/<数据集名>/`：
   - `database-spec.md`：数据库说明书（人读版）
   - `database_metadata.json`：数据库说明书（LLM 版，与 md 同源一致）
