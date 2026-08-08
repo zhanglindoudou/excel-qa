@@ -24,6 +24,10 @@ services:
       - LLM_API_KEY=${LLM_API_KEY:-}
       - RERANK_URL=${RERANK_URL:-http://llama-router:8081}
       - EMBED_URL=${EMBED_URL:-http://flm-embed:8006}
+      # PG/MinIO 连接地址覆盖（凭据仍从 skill config.json 读取，避免入库）
+      - PGHOST=wenshu-postgres
+      - PGPORT=5432
+      - MINIO_ENDPOINT=wenshu-minio:9000
     ports:
       - "8082:8000"
 

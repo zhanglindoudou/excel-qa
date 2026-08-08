@@ -11,6 +11,24 @@ from app.task_store import TaskStore
 sys.path.insert(0, settings.skill_search)
 
 
+def json_safe(value):
+    """把查询结果中的非 JSON 类型（Decimal/date 等）转为可序列化类型。"""
+    if isinstance(value, list):
+        return [json_safe(v) for v in value]
+    if isinstance(value, tuple):
+        return [json_safe(v) for v in value]
+    if isinstance(value, dict):
+        return {k: json_safe(v) for k, v in value.items()}
+    if isinstance(value, (int, float, str, bool)) or value is None:
+        return value
+    from decimal import Decimal
+    if isinstance(value, Decimal):
+        return float(value)
+    if hasattr(value, "isoformat"):  # date/datetime
+        return value.isoformat()
+    return str(value)
+
+
 def patch_skill_llm():
     """运行时替换 skill 的 db_utils.call_chat 为带认证的 LLM 客户端。
 
@@ -52,7 +70,7 @@ def _mirror_loop(task_id: str, store: TaskStore, stop: threading.Event):
         rec = rag_task_store.get_task(task_id)
         if rec:
             store.update(task_id, stage=rec.get("stage"),
-                         meta={**rec.get("meta", {}), "artifacts": rec.get("artifacts", {})})
+                         meta={**rec.get("meta", {}), "artifacts": json_safe(rec.get("artifacts", {}))})
         if rec and rec.get("stage") in ("done", "failed"):
             break
         time.sleep(0.5)
@@ -109,8 +127,8 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
             return
         answer = rag_pipeline.summarize_answer(rewritten, best, columns, rows, sql, task_id, llm_cfg)
         store.update(task_id, stage="done", status="success",
-                     artifacts={"answer": answer, "sql": sql, "columns": columns,
-                                "rows": rows, "source_excel": best.get("source_excel"),
+                     artifacts={"answer": answer, "sql": sql, "columns": json_safe(columns),
+                                "rows": json_safe(rows), "source_excel": best.get("source_excel"),
                                 "topic": best.get("topic"), "dataset_id": schema})
     except Exception as exc:
         store.update(task_id, stage="failed", status="error", error=str(exc))

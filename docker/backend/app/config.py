@@ -11,5 +11,7 @@ class Settings:
     llm_model: str = os.getenv("LLM_MODEL", "deepseek-chat")
     llm_api_key: str = os.getenv("LLM_API_KEY", "")
     llm_temperature: float = float(os.getenv("LLM_TEMPERATURE", "0.2"))
+    embed_url: str = os.getenv("EMBED_URL", "http://flm-embed:8006")
+    embed_model: str = os.getenv("EMBED_MODEL", "embed-gemma:300m")
 
 settings = Settings()

@@ -357,7 +357,10 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
 
         # ⑦ 向量化
         store.update(task_id, stage="vectorizing")
-        run_script(["scripts.vectorize_chunks", "--dataset", dataset], cwd=skill)
+        run_script(["scripts.vectorize_chunks", "--dataset", dataset,
+                    "--assets-dir", os.path.join(settings.assets_dir, dataset),
+                    "--embed-url", settings.embed_url,
+                    "--model", settings.embed_model], cwd=skill)
 
         # ⑧ 触发 opencode 审核（异步，失败不阻断）
         await _trigger_audit(dataset)
