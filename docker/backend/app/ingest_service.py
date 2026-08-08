@@ -316,18 +316,40 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
 
         # ④ 分析2 四步 + merge + render
         store.update(task_id, stage="analyzing2")
-        await _run_analysis2(skill, work, structure, a1, store, task_id)
+        a2_path = await _run_analysis2(skill, work, structure, a1, store, task_id)
 
-        # ⑤ 一致性校验
+        # ⑤ 一致性校验 + 修正循环（≤3 轮）
         store.update(task_id, stage="validating2")
-        run_script(["scripts.validate_assets", "--structure", structure,
-                    "--analysis1", a1, "--analysis2", os.path.join(work, "analysis2.json"),
-                    "--chunks-dir", os.path.join(assets, "chunks"),
-                    "--out", os.path.join(assets, "校验报告.md")], cwd=skill)
+        for v_round in range(1, _MAX_FIX_ROUNDS + 1):
+            out = run_script(["scripts.validate_assets", "--structure", structure,
+                              "--analysis1", a1, "--analysis2", a2_path,
+                              "--chunks-dir", os.path.join(assets, "chunks"),
+                              "--out", os.path.join(assets, "校验报告.md")],
+                             cwd=skill, check=False)
+            if "error=0" in out or "错误数: 0" in out:
+                break
+            # 有 error：读校验报告错误清单，让 LLM 修正 analysis2 对应部分
+            report = open(os.path.join(assets, "校验报告.md"), encoding="utf-8").read()
+            fix = open(os.path.join(skill, "prompts", "修正.prompt.md"), encoding="utf-8").read()
+            current = open(a2_path, encoding="utf-8").read()
+            fix_prompt = fix.replace("{错误清单 JSON}", report)
+            fix_prompt += f"\n\n# 当前 analysis2（需修正）\n\n```json\n{current}\n```"
+            fix_prompt += _build_schema_structure_hint(os.path.join(skill, "templates", "schema_analysis2.json"))
+            fix_prompt += _JSON_INSTRUCTION
+            fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
+            open(a2_path, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
+            store.update(task_id, meta={"fix_rounds": v_round})
+            # 重渲染（render_assets --output assets_dir）
+            run_script(["scripts.render_assets", "--structure", structure, "--analysis1", a1,
+                        "--analysis2", a2_path, "--output", settings.assets_dir,
+                        "--name", os.path.basename(work)], cwd=skill)
+        else:
+            raise RuntimeError(f"一致性校验修正超限（{_MAX_FIX_ROUNDS} 轮）")
 
         # ⑥ 落地
         store.update(task_id, stage="materializing")
-        run_script(["scripts.materialize", "--dataset", dataset, "--excel", excel_path], cwd=skill)
+        run_script(["scripts.materialize", "--dataset", dataset, "--excel", excel_path,
+                    "--assets-dir", os.path.join(settings.assets_dir, dataset)], cwd=skill)
 
         # ⑦ 向量化
         store.update(task_id, stage="vectorizing")
@@ -460,4 +482,6 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
 
     run_script(["scripts.render_assets", "--structure", structure, "--analysis1", a1,
                 "--analysis2", a2_path,
+                "--output", settings.assets_dir,
                 "--name", os.path.basename(work)], cwd=skill)
+    return a2_path
