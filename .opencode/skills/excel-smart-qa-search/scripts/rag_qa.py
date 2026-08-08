@@ -46,7 +46,9 @@ def run_pipeline(query, dataset, args):
     rewritten = rewrite_query(query, task_id, llm_cfg)
 
     # 阶段 2：检索
-    candidates = retrieve_top5(rewritten, dataset, task_id, pg_params, embed_cfg)
+    candidates = retrieve_top5(rewritten, dataset, task_id, pg_params, embed_cfg,
+                               threshold=getattr(args, "retrieve_threshold", None),
+                               top_k=getattr(args, "retrieve_top_k", None))
 
     # 阶段 3：重排序
     best = rerank_top1(candidates, rewritten, task_id, rerank_cfg)
@@ -91,6 +93,9 @@ def main(argv=None):
     ap.add_argument("--rerank-model", help="Rerank 模型名")
     ap.add_argument("--embed-url", help="Embedding 服务地址")
     ap.add_argument("--model", help="Embedding 模型名")
+    ap.add_argument("--retrieve-threshold", type=float,
+                    help="向量召回相似度阈值（embedding 服务区分度低时可调低，如 0.3）")
+    ap.add_argument("--retrieve-top-k", type=int, help="向量召回条数（默认 5）")
     ap.add_argument("--database", help="PG 目标库")
     ap.add_argument("--pg-host", help="PG 主机")
     ap.add_argument("--pg-port", help="PG 端口")

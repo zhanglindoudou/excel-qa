@@ -173,9 +173,10 @@ def test_run_pipeline_happy_path():
 
     # 阶段 1：rewrite_query(query, task_id, llm_cfg)
     mock_rewrite.assert_called_once_with("北京GDP是多少", "mock-task-001", mock.ANY)
-    # 阶段 2：retrieve_top5(rewritten, dataset, task_id, pg_params, embed_cfg)
+    # 阶段 2：retrieve_top5(rewritten, dataset, task_id, pg_params, embed_cfg, threshold=..., top_k=...)
     mock_retrieve.assert_called_once_with(
-        "rewritten query", "test_dataset", "mock-task-001", mock.ANY, mock.ANY)
+        "rewritten query", "test_dataset", "mock-task-001", mock.ANY, mock.ANY,
+        threshold=mock.ANY, top_k=mock.ANY)
     # 阶段 3：rerank_top1(candidates, rewritten, task_id, rerank_cfg)
     mock_rerank.assert_called_once_with(mock.ANY, "rewritten query", "mock-task-001", mock.ANY)
     # 阶段 4：locate_spec(candidates, task_id, minio_cfg)

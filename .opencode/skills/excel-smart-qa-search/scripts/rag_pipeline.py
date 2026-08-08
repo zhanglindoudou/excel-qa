@@ -16,9 +16,11 @@ from scripts import db_utils
 from scripts.rag_task_store import update_task
 
 REWRITE_SYSTEM_PROMPT = (
-    "你是一个数据分析查询改写助手。将用户的自然语言问题改写为更适合数据库检索与SQL生成的查询文本，"
-    "保留核心业务语义（如地区、指标、时间范围），去除无关语气词。"
-    "只输出改写后的查询文本，不要任何解释。"
+    "你是一个数据分析查询改写助手。将用户的自然语言问题改写为适合数据库检索与SQL生成的查询描述，"
+    "保留核心业务语义（如地区、指标、时间范围、对象），去除无关语气词，"
+    "并适当扩写：补充业务同义词与描述性上下文（如「确认收入/营业收入/营收」「区域/地区/大区」），"
+    "使改写结果能覆盖更广的检索表达。"
+    "输出一段 40-120 字的中文检索描述，不要任何解释。"
 )
 
 
@@ -57,7 +59,8 @@ def rewrite_query(query, task_id, llm_cfg):
         return query
 
 
-def retrieve_top5(query, dataset, task_id, pg_params, embed_cfg):
+def retrieve_top5(query, dataset, task_id, pg_params, embed_cfg,
+                  threshold=None, top_k=None):
     """阶段 2：向量检索 top-5（复用 vector_search_core.search）。
 
     Args:
@@ -66,6 +69,8 @@ def retrieve_top5(query, dataset, task_id, pg_params, embed_cfg):
         task_id: 任务 ID
         pg_params: postgres_params() 返回的配置 dict
         embed_cfg: embedding_params() 返回的配置 dict
+        threshold: 相似度阈值（None 用默认 0.6；embedding 服务区分度低时可调低）
+        top_k: 返回最大结果数（None 用默认 5）
 
     Returns:
         list[dict]: top-5 候选结果列表（已写入 task artifacts）
@@ -85,8 +90,8 @@ def retrieve_top5(query, dataset, task_id, pg_params, embed_cfg):
     candidates = search(
         query=query,
         dataset=dataset,
-        top_k=5,
-        threshold=0.6,
+        top_k=top_k or 5,
+        threshold=0.6 if threshold is None else threshold,
         params=pg_params,
         embed_url=embed_cfg["url"],
         model=embed_cfg["model"],

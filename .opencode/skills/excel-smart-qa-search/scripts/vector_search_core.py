@@ -7,7 +7,7 @@
 
 import psycopg
 
-from scripts.db_utils import call_embedding
+from scripts.db_utils import call_embedding, normalize_dataset_id
 
 
 def _resolve_trace(cur, row, dataset_id):
@@ -88,6 +88,8 @@ def search(query, dataset=None, top_k=5, threshold=0.6,
     embed_url = embed_url or "http://localhost:8006"
     model = model or "gemma3:4b"
     params = params or {}
+    if dataset:
+        dataset = normalize_dataset_id(dataset)
 
     # 查询向量化
     embedding = call_embedding(query, embed_url, model)

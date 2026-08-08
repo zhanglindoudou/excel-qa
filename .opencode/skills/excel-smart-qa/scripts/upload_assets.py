@@ -8,30 +8,35 @@ import sys
 from minio import Minio
 
 from scripts import common
-from scripts.db_utils import minio_params
+from scripts.db_utils import minio_params, normalize_dataset_id
 
 
 def upload(dataset_dir, dataset, bucket, params, client=None):
-    """递归上传 dataset_dir 下全部文件到 bucket/<数据集>/<相对路径>。返回映射。"""
+    """递归上传 dataset_dir 下全部文件到 bucket/<dataset_id>/<相对路径>。返回映射。
+
+    MinIO 对象前缀使用 normalize_dataset_id(dataset)（与 PG schema/向量表/关联
+    关系一致），保证检索侧按 dataset_id 定位说明书/Chunk 时可命中同一路径。
+    """
     if client is None:
         client = Minio(params["endpoint"], access_key=params["access_key"],
                        secret_key=params["secret_key"], secure=False)
     if not client.bucket_exists(bucket):
         client.make_bucket(bucket)
 
+    dataset_id = normalize_dataset_id(dataset)
     mapping = {}
     for root, _dirs, files in os.walk(dataset_dir):
         for fname in sorted(files):
             full = os.path.join(root, fname)
             rel = os.path.relpath(full, dataset_dir).replace(os.sep, "/")
-            object_name = f"{dataset}/{rel}"
+            object_name = f"{dataset_id}/{rel}"
             client.fput_object(bucket, object_name, full)
             mapping[rel] = f"s3://{bucket}/{object_name}"
             print(f"  [上传] {rel}")
 
     out = {"数据集": dataset, "bucket": bucket, "objects": mapping}
     common.save_json(out, os.path.join(dataset_dir, "minio-objects.json"))
-    print(f"上传完成: {len(mapping)} 个对象 → s3://{bucket}/{dataset}/")
+    print(f"上传完成: {len(mapping)} 个对象 → s3://{bucket}/{dataset_id}/")
     return mapping
 
 
