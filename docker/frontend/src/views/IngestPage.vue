@@ -37,7 +37,9 @@
         <el-table-column label="修正轮次" width="90">
           <template #default="{ row }">{{ row.meta?.fix_rounds ?? 0 }}</template>
         </el-table-column>
-        <el-table-column prop="created_at" label="时间" width="180" />
+        <el-table-column label="时间" width="180">
+          <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
+        </el-table-column>
       </el-table>
       <el-button style="margin-top:8px" @click="loadHistory">刷新</el-button>
     </el-tab-pane>
@@ -65,6 +67,13 @@ const failedStage = ref('')
 const lastActiveStage = ref('')
 
 function onFile(f) { file.value = f.raw }
+
+function fmtTime(ts) {
+  if (!ts) return '—'
+  const d = new Date(ts * 1000)
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
 
 async function start() {
   status.value = ''
