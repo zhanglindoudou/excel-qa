@@ -221,7 +221,8 @@ def _validate_json_schema(data_path: str, schema_path: str) -> list[str]:
 def run_script(args: list[str], cwd: str, timeout: int = 600, check: bool = True) -> str:
     """在 skill 根目录运行 python -m scripts.<module>，返回 stdout。
     若 check=True（默认）且 returncode≠0，则抛出 RuntimeError；
-    若 check=False，即使失败也返回 stdout（用于校验类脚本，校验错误≠非预期失败）。
+    若 check=False，即使失败也返回 stdout+stderr（合并且去空白首尾），
+    使调用方能同时拿到脚本的正常输出和错误信息（用于校验/merge 容错循环）。
     """
     proc = subprocess.run(
         ["python3", "-m", *args],
@@ -229,6 +230,9 @@ def run_script(args: list[str], cwd: str, timeout: int = 600, check: bool = True
     )
     if check and proc.returncode != 0:
         raise RuntimeError(f"脚本失败 {args}: {proc.stderr[-800:]}")
+    if not check:
+        merged = (proc.stdout + "\n" + proc.stderr).strip()
+        return merged
     return proc.stdout
 
 
@@ -454,14 +458,34 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
             open(part_file, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
         else:
             raise RuntimeError(f"analysis2 part {p} 修正超限")
-    # merge + render
+    # merge（带 jsonschema 校验）；失败时带错误重写 fields part，≤3 轮
     a2_path = os.path.join(work, "analysis2.json")
-    run_script(["scripts.merge_analysis2", "--structure",
-                os.path.join(work, "analysis2-structure-part.json"),
-                "--fields", os.path.join(work, "analysis2-fields-part.json"),
-                "--schema", os.path.join(work, "analysis2-schema-part.json"),
-                "--chunks", os.path.join(work, "analysis2-chunks-part.json"),
-                "--name", os.path.basename(work), "--out", a2_path], cwd=skill)
+    a2_schema_path = os.path.join(skill, "templates", "schema_analysis2.json")
+    merge_ok = False
+    for m_round in range(1, _MAX_FIX_ROUNDS + 1):
+        out = run_script(["scripts.merge_analysis2", "--structure",
+                          os.path.join(work, "analysis2-structure-part.json"),
+                          "--fields", os.path.join(work, "analysis2-fields-part.json"),
+                          "--schema", os.path.join(work, "analysis2-schema-part.json"),
+                          "--chunks", os.path.join(work, "analysis2-chunks-part.json"),
+                          "--name", os.path.basename(work), "--out", a2_path],
+                         cwd=skill, check=False)
+        if "analysis2 已合并" in out:
+            merge_ok = True
+            break
+        # merge 失败（stderr 含 jsonschema 错误）→ 重写 fields part
+        fields_part_file = os.path.join(work, "analysis2-fields-part.json")
+        fix = open(os.path.join(skill, "prompts", "修正.prompt.md"), encoding="utf-8").read()
+        current = open(fields_part_file, encoding="utf-8").read()
+        fix_prompt = fix.replace("{错误清单 JSON}", out)
+        fix_prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
+        fix_prompt += field_context
+        fix_prompt += _build_schema_structure_hint(a2_schema_path)
+        fix_prompt += _JSON_INSTRUCTION
+        fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
+        open(fields_part_file, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
+    else:
+        raise RuntimeError(f"analysis2 merge 修正超限（{_MAX_FIX_ROUNDS} 轮）")
 
     # ⑦ merge 后 jsonschema 格式校验 + 修正循环（防英文键/缺字段假通过）
     a2_schema = os.path.join(skill, "templates", "schema_analysis2.json")

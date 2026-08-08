@@ -26,6 +26,36 @@ def test_run_script_missing_module_raises(tmp_path):
         run_script(["scripts.no_such_module"], cwd=str(tmp_path))
 
 
+def test_run_script_check_false_merges_stderr(tmp_path):
+    """check=False 时 stdout 和 stderr 合并返回，调用方能拿到完整输出。"""
+    # 创建一个临时脚本，同时输出到 stdout 和 stderr
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    (scripts_dir / "__init__.py").write_text("")
+    (scripts_dir / "test_both.py").write_text(
+        "import sys\nsys.stdout.write('hello stdout')\nsys.stderr.write('hello stderr')\n"
+    )
+    (tmp_path / "conftest.py").write_text("")  # 避免 pytest 收集干扰
+    (tmp_path / "setup.py").write_text("from setuptools import setup\nsetup(name='x')\n")
+    out = run_script(["scripts.test_both"], cwd=str(tmp_path), check=False)
+    assert "hello stdout" in out
+    assert "hello stderr" in out
+
+
+def test_run_script_check_false_on_error_still_merges_stderr(tmp_path):
+    """check=False 且脚本失败（非零退出码）时仍合并 stderr，不抛异常。"""
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    (scripts_dir / "__init__.py").write_text("")
+    (scripts_dir / "test_fail.py").write_text(
+        "import sys\nsys.stdout.write('ok out')\nsys.stderr.write('fail err')\nsys.exit(1)\n"
+    )
+    (tmp_path / "conftest.py").write_text("")
+    out = run_script(["scripts.test_fail"], cwd=str(tmp_path), check=False)
+    assert "ok out" in out
+    assert "fail err" in out
+
+
 def test_error_count_no_error():
     """无错误时 error=0 → 返回 0"""
     assert _error_count("校验完成: 5 条（error=0）") == 0
