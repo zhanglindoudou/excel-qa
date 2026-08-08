@@ -147,7 +147,7 @@ def _make_mock_args():
 
 
 def _patch_store_and_app(monkeypatch, create_task_ret="mock-task-123", get_task_fn=None):
-    """Patch rag_task_store + executor, return (app, submit_calls)."""
+    """Patch rag_task_store + executor, return (app, submit_calls, mock_args)."""
     monkeypatch.setattr("scripts.rag_task_store.create_task",
                         lambda q, d=None: create_task_ret)
     if get_task_fn is not None:
@@ -171,14 +171,15 @@ def _patch_store_and_app(monkeypatch, create_task_ret="mock-task-123", get_task_
 
     monkeypatch.setattr(concurrent.futures.ThreadPoolExecutor, "submit", _mock_submit)
 
-    app = vector_search_server.create_app(_make_mock_args())
+    mock_args = _make_mock_args()
+    app = vector_search_server.create_app(mock_args)
     from fastapi.testclient import TestClient
-    return app, TestClient(app), submit_calls
+    return app, TestClient(app), submit_calls, mock_args
 
 
 def test_ask_endpoint_returns_task_id(monkeypatch):
     """POST /ask: returns {"task_id": "..."} and submits background job"""
-    app, client, submit_calls = _patch_store_and_app(monkeypatch)
+    app, client, submit_calls, mock_args = _patch_store_and_app(monkeypatch)
 
     response = client.post("/ask", json={"query": "测试查询", "dataset": "test_ds"})
     assert response.status_code == 200
@@ -186,9 +187,11 @@ def test_ask_endpoint_returns_task_id(monkeypatch):
     assert data["task_id"] == "mock-task-123"
     assert len(submit_calls) == 1
     # Verify the executor received correct args
+    assert submit_calls[0]["args"][0].__name__ == "_execute_pipeline"  # actual callable
     assert submit_calls[0]["args"][1] == "mock-task-123"   # task_id
     assert submit_calls[0]["args"][2] == "测试查询"          # query
     assert submit_calls[0]["args"][3] == "test_ds"           # dataset
+    assert submit_calls[0]["args"][4] is mock_args           # F2: must be args, not pg_params dict
 
 
 def test_ask_result_done_task(monkeypatch):
@@ -206,7 +209,7 @@ def test_ask_result_done_task(monkeypatch):
         },
         "meta": {},
     }
-    app, client, _ = _patch_store_and_app(
+    app, client, _, _ = _patch_store_and_app(
         monkeypatch,
         get_task_fn=lambda tid: done_task if tid == "done-123" else None,
     )
@@ -233,7 +236,7 @@ def test_ask_result_failed_task(monkeypatch):
         "artifacts": {},
         "meta": {"error": "LLM 调用超时"},
     }
-    app, client, _ = _patch_store_and_app(
+    app, client, _, _ = _patch_store_and_app(
         monkeypatch,
         get_task_fn=lambda tid: failed_task if tid == "fail-123" else None,
     )
@@ -256,7 +259,7 @@ def test_ask_result_running_task(monkeypatch):
         },
         "meta": {},
     }
-    app, client, _ = _patch_store_and_app(
+    app, client, _, _ = _patch_store_and_app(
         monkeypatch,
         get_task_fn=lambda tid: running_task if tid == "run-123" else None,
     )
@@ -271,7 +274,7 @@ def test_ask_result_running_task(monkeypatch):
 
 def test_ask_result_not_found(monkeypatch):
     """GET /ask/result: unknown task returns 404 JSON"""
-    app, client, _ = _patch_store_and_app(
+    app, client, _, _ = _patch_store_and_app(
         monkeypatch,
         get_task_fn=lambda tid: None,
     )
@@ -280,3 +283,104 @@ def test_ask_result_not_found(monkeypatch):
     assert response.status_code == 404
     data = response.json()
     assert data["error"] == "任务不存在"
+
+
+def test_ask_result_running_pre_rewrite(monkeypatch):
+    """F4: /ask/result for queued task with None rewritten_query and empty candidates"""
+    pre_rewrite_task = {
+        "task_id": "pre-123",
+        "stage": "queued",
+        "artifacts": {
+            "rewritten_query": None,
+            "candidates": [],
+        },
+        "meta": {},
+    }
+    app, client, _, _ = _patch_store_and_app(
+        monkeypatch,
+        get_task_fn=lambda tid: pre_rewrite_task if tid == "pre-123" else None,
+    )
+
+    response = client.get("/ask/result", params={"task_id": "pre-123"})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "running"
+    assert data["artifacts"]["rewritten_query"] is None
+    assert data["artifacts"]["candidates_count"] == 0
+
+
+# ========================
+# F1 helper: sync pipeline execution with fully mocked stages
+# ========================
+
+def _patch_for_pipeline_exec(monkeypatch):
+    """Mock all 7 pipeline stages + config loaders + task store;
+    make executor.submit run synchronously. Returns (app, client, update_calls)."""
+    update_calls = []
+
+    def _capture_update(task_id, **fields):
+        update_calls.append({"task_id": task_id, "fields": fields})
+
+    monkeypatch.setattr("scripts.rag_task_store.update_task", _capture_update)
+    monkeypatch.setattr("scripts.rag_task_store.create_task", lambda q, d=None: "pipe-tid")
+    monkeypatch.setattr("scripts.rag_task_store.get_task", lambda tid: {
+        "task_id": tid, "stage": "rewriting", "artifacts": {}, "meta": {}
+    })
+
+    # Mock all 7 pipeline stage functions
+    monkeypatch.setattr("scripts.rag_pipeline.rewrite_query", lambda q, tid, cfg: "rewritten q")
+    monkeypatch.setattr("scripts.rag_pipeline.retrieve_top5",
+                        lambda q, ds, tid, pg, emb: [{"content": "x", "topic": "管线总览"}])
+    monkeypatch.setattr("scripts.rag_pipeline.rerank_top1",
+                        lambda cands, q, tid, cfg: {"topic": "管线总览", "content": "x", "source_excel": "test.xlsx"})
+    monkeypatch.setattr("scripts.rag_pipeline.locate_spec", lambda cands, tid: "spec content")
+    monkeypatch.setattr("scripts.rag_pipeline.generate_sql", lambda q, spec, tid, cfg: "SELECT 1")
+    monkeypatch.setattr("scripts.rag_pipeline.execute_query", lambda sql, tid, pg: (["c"], [[1]]))
+    monkeypatch.setattr("scripts.rag_pipeline.summarize_answer",
+                        lambda q, b, cols, rows, sql, tid, cfg: "answer")
+
+    # Mock config loaders
+    monkeypatch.setattr(vector_search_server.db_utils, "llm_params",
+                        lambda args: {"url": "u", "model": "m", "temperature": 0.3,
+                                       "max_tokens": 2000, "timeout": 120})
+    monkeypatch.setattr(vector_search_server.db_utils, "postgres_params",
+                        lambda args: {"database": "d", "host": "h", "port": "p",
+                                       "user": "u", "password": "pw"})
+    monkeypatch.setattr(vector_search_server.db_utils, "embedding_params",
+                        lambda args: {"url": "u", "model": "m"})
+    monkeypatch.setattr(vector_search_server.db_utils, "rerank_params",
+                        lambda args: {"url": "u", "model": "m"})
+
+    # Intercept executor.submit to run synchronously
+    def _sync_submit(self, fn, *args, **kwargs):
+        fn(*args)
+
+        class _F:
+            def result(self, timeout=None):
+                pass
+
+            def done(self):
+                return True
+
+        return _F()
+
+    monkeypatch.setattr(concurrent.futures.ThreadPoolExecutor, "submit", _sync_submit)
+
+    args = _make_mock_args()
+    app = vector_search_server.create_app(args)
+    from fastapi.testclient import TestClient
+    return app, TestClient(app), update_calls
+
+
+def test_pipeline_writes_artifacts_topic(monkeypatch):
+    """F1: _execute_pipeline calls update_task(artifacts__topic=<topic from rerank_top1>)"""
+    app, client, update_calls = _patch_for_pipeline_exec(monkeypatch)
+
+    response = client.post("/ask", json={"query": "test", "dataset": "ds"})
+    assert response.status_code == 200
+    assert response.json()["task_id"] == "pipe-tid"
+
+    # Verify artifacts__topic was written with the mocked rerank_top1's topic
+    topic_calls = [c for c in update_calls if "artifacts__topic" in c["fields"]]
+    assert len(topic_calls) >= 1, f"Expected artifacts__topic in update calls, got: {update_calls}"
+    assert topic_calls[0]["fields"]["artifacts__topic"] == "管线总览"

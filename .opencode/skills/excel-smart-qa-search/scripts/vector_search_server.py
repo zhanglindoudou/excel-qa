@@ -79,6 +79,7 @@ def create_app(args=None):
             rewritten = rewrite_query(query, task_id, llm_cfg)
             candidates = retrieve_top5(rewritten, dataset, task_id, pg_params, embed_cfg)
             best = rerank_top1(candidates, rewritten, task_id, rerank_cfg)
+            update_task(task_id, artifacts__topic=best.get("topic"))
             spec_content = locate_spec(candidates, task_id)
             sql = generate_sql(rewritten, spec_content, task_id, llm_cfg)
             columns, rows = execute_query(sql, task_id, pg_params)
@@ -109,7 +110,7 @@ def create_app(args=None):
     async def ask_endpoint(req: AskRequest):
         """提交问答任务（Design Doc §5.4 POST /ask）。"""
         task_id = store_create_task(req.query, req.dataset)
-        executor.submit(_execute_pipeline, task_id, req.query, req.dataset, pg_params)
+        executor.submit(_execute_pipeline, task_id, req.query, req.dataset, args)
         return {"task_id": task_id}
 
     @app.get("/ask/result")
