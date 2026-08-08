@@ -47,5 +47,6 @@ docs/openspec/changes/archive/**/.comet/skill-snapshots/
 .DS_Store
 Thumbs.db
 # 知识资产输出（运行时生成，不入版本控制）
+data/
 data/knowledge-assets/
 data/*.db
