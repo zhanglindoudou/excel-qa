@@ -56,6 +56,55 @@ def build_analysis_prompt(template: str, structure: dict) -> str:
     return template.replace("{结构描述 JSON}", json.dumps(structure, ensure_ascii=False))
 
 
+def build_analysis1_field_context(a1_path: str) -> str:
+    """从 analysis1.json 提取候选逻辑模型的字段清单，构造注入 prompt 的文本。
+
+    返回格式化的字段清单文本，包含表名、字段名、来源Sheet、来源列、字段类型、字段说明。
+    供 _run_analysis2 注入各 part 生成 prompt 时使用，确保 LLM 使用真实中文字段名，
+    而非自行设计英文伪字段名（如 date_key/customer_id/sales_amount）。
+
+    若 analysis1 无候选逻辑模型，则返回空字符串（不注入）。
+    """
+    with open(a1_path, encoding="utf-8") as f:
+        a1 = json.load(f)
+    models = a1.get("候选逻辑模型", [])
+    if not models:
+        return ""
+
+    lines = [
+        "\n\n# 分析1 候选逻辑模型（字段名必须严格使用以下名称，禁止自行设计或使用英文伪字段名）",
+        "",
+        "**硬性约束：所有字段名必须与以下清单完全一致，不得编造、翻译或使用英文伪字段名。**",
+    ]
+    for table in models:
+        tname = table.get("表名", "未命名表")
+        lines.append("")
+        lines.append(f"## 表: {tname}")
+        for f in table.get("字段", []):
+            fname = f.get("字段名", "")
+            src_sheet = f.get("来源Sheet", "")
+            src_col = f.get("来源列", "")
+            ftype = f.get("字段类型", "")
+            fdesc = f.get("字段说明", "")
+            pk = "🔑 主键" if f.get("主键") else ""
+
+            meta_parts = []
+            if src_sheet or src_col:
+                meta_parts.append(f"来源: {src_sheet}.{src_col}")
+            if ftype:
+                meta_parts.append(f"类型: {ftype}")
+            if fdesc:
+                meta_parts.append(f"说明: {fdesc}")
+            if pk:
+                meta_parts.append(pk)
+
+            meta = "、".join(meta_parts)
+            line = f"- **{fname}** ({meta})" if meta else f"- **{fname}**"
+            lines.append(line)
+
+    return "\n".join(lines)
+
+
 async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: str, store: TaskStore):
     skill = settings.skill_old
     work = os.path.join(settings.work_dir, dataset)
@@ -150,10 +199,13 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
         "schema": "分析2.schema.prompt.md",
         "chunks": "分析2.chunk.prompt.md",
     }
+    # 注入 analysis1 候选逻辑模型的字段清单，确保 LLM 使用真实中文字段名
+    field_context = build_analysis1_field_context(a1)
     for p in parts:
         part_file = os.path.join(work, f"analysis2-{p}-part.json")
         template = open(os.path.join(skill, "prompts", prompts[p]), encoding="utf-8").read()
-        text = chat("你是数据知识资产生成专家", template)
+        user_prompt = template + field_context
+        text = chat("你是数据知识资产生成专家", user_prompt)
         open(part_file, "w", encoding="utf-8").write(_strip_markdown_fences(text))
         # 校验 + 修正（复用 _fix_loop 的循环模式，label 按 part 区分）
         for round_no in range(1, _MAX_FIX_ROUNDS + 1):
@@ -167,6 +219,7 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
             # 实际模板占位符为 {错误清单 JSON}，无 {分析结果}，故追加分析结果到 prompt 末尾
             fix_prompt = fix.replace("{错误清单 JSON}", _extract_error_lines(out))
             fix_prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
+            fix_prompt += field_context  # 修正时也注入字段清单防止再次编造
             fixed = chat("你是数据知识资产生成专家", fix_prompt)
             open(part_file, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
         else:
