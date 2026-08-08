@@ -19,7 +19,7 @@
       <template v-if="taskId">
         <el-alert v-if="status === 'success'" type="success" title="入库完成" style="margin-top:12px" />
         <el-alert v-else-if="status === 'error'" type="error" :title="error" style="margin-top:12px" />
-        <IngestProgress :stage="stage" style="margin-top:16px" />
+        <IngestProgress :stage="stage" :failed-stage="failedStage" style="margin-top:16px" />
       </template>
     </el-tab-pane>
 
@@ -61,10 +61,17 @@ const status = ref('')
 const error = ref('')
 const running = ref(false)
 const history = ref([])
+const failedStage = ref('')
+const lastActiveStage = ref('')
 
 function onFile(f) { file.value = f.raw }
 
 async function start() {
+  status.value = ''
+  error.value = ''
+  taskId.value = ''
+  failedStage.value = ''
+  lastActiveStage.value = ''
   running.value = true
   stage.value = 'queued'
   try {
@@ -74,16 +81,25 @@ async function start() {
     es.addEventListener('stage', (e) => {
       const d = JSON.parse(e.data)
       stage.value = d.stage
+      lastActiveStage.value = d.stage
       if (d.error) error.value = d.error
     })
     es.addEventListener('done', (e) => {
       const d = JSON.parse(e.data)
       status.value = d.status
       stage.value = d.stage
+      if (d.status === 'error') {
+        failedStage.value = d.stage === 'failed' ? lastActiveStage.value : d.stage
+      }
       es.close()
       running.value = false
       loadHistory()
     })
+    es.onerror = () => {
+      ElMessage.error('SSE 连接异常，请检查后端服务')
+      running.value = false
+      es.close()
+    }
   } catch (e) {
     ElMessage.error('上传失败: ' + e.message)
     running.value = false

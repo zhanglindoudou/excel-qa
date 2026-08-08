@@ -9,7 +9,10 @@
 <script setup>
 import { computed } from 'vue'
 
-const props = defineProps({ stage: String })
+const props = defineProps({
+  stage: String,
+  failedStage: { type: String, default: '' }
+})
 const stages = [
   { key: 'parsing', label: '结构解析' },
   { key: 'analyzing1', label: '业务分析1' },
@@ -21,11 +24,21 @@ const stages = [
   { key: 'done', label: '完成' },
 ]
 const order = { parsing: 0, analyzing1: 1, validating1: 2, analyzing2: 3,
-                validating2: 4, materializing: 5, vectorizing: 6, done: 7 }
-const activeStep = computed(() => order[props.stage] ?? 0)
+                validating2: 4, materializing: 5, vectorizing: 6, done: 7, failed: 8 }
+const activeStep = computed(() => {
+  if (props.stage === 'failed' && props.failedStage)
+    return order[props.failedStage] ?? 0
+  return order[props.stage] ?? 0
+})
 const stepStatus = (s) => {
+  // failed with known failedStage: mark the failing stage as error
+  if (props.stage === 'failed' && props.failedStage) {
+    if (s.key === props.failedStage) return 'error'
+    if (order[s.key] < order[props.failedStage]) return 'success'
+    return 'wait'
+  }
   const cur = order[props.stage]
-  if (props.stage === 'failed') return cur === order[s.key] ? 'error' : 'wait'
+  if (props.stage === 'failed') return 'wait' // fallback: no failedStage known
   if (order[s.key] < cur) return 'success'
   if (order[s.key] === cur) return 'process'
   return 'wait'
