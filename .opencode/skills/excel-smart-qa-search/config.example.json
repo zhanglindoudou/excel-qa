@@ -1,0 +1,33 @@
+{
+  "postgres": {
+    "host": "127.0.0.1",
+    "port": "5432",
+    "user": "postgres",
+    "password": "CHANGE_ME",
+    "database": "excel_qa",
+    "maintenance_db": "postgres"
+  },
+  "minio": {
+    "endpoint": "127.0.0.1:9000",
+    "access_key": "CHANGE_ME",
+    "secret_key": "CHANGE_ME",
+    "bucket": "excel-assets"
+  },
+  "embedding": {
+    "url": "http://localhost:8006",
+    "model": "bge-m3",
+    "dim": 768
+  },
+  "llm": {
+    "url": "http://localhost:8000",
+    "model": "qwen3:32b",
+    "temperature": 0.3,
+    "max_tokens": 2000,
+    "timeout": 120
+  },
+  "rerank": {
+    "url": "http://localhost:8081",
+    "model": "bge-reranker-v2-m3-q8_0",
+    "top_k": 1
+  }
+}
