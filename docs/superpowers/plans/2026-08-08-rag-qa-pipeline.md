@@ -1318,7 +1318,7 @@ git commit -m "test: rerank_client 单元测试"
 **文件：**
 - 创建：`.opencode/skills/excel-smart-qa-search/tests/test_rag_qa.py`
 
-- [ ] **步骤 1：创建 test_rag_qa.py**
+- [x] **步骤 1：创建 test_rag_qa.py**
 
 ```python
 # -*- coding: utf-8 -*-
@@ -1518,7 +1518,7 @@ def test_summarize_answer_fallback():
     assert task["meta"]["answer_ok"] is False
 ```
 
-- [ ] **步骤 2：运行测试**
+- [x] **步骤 2：运行测试**
 
 ```bash
 cd .opencode/skills/excel-smart-qa-search && python -m pytest tests/test_rag_qa.py -v
@@ -1526,7 +1526,7 @@ cd .opencode/skills/excel-smart-qa-search && python -m pytest tests/test_rag_qa.
 
 预期：所有测试通过（共约 10 个测试）
 
-- [ ] **步骤 3：提交**
+- [x] **步骤 3：提交**
 
 ```bash
 git add .opencode/skills/excel-smart-qa-search/tests/test_rag_qa.py

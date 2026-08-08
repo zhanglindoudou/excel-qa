@@ -155,15 +155,31 @@
 
 ## Task 10: test_rag_qa.py 流水线单元测试 (task 4.1)
 
-- **当前阶段**: `implementing`
+- **当前阶段**: `checkoff`（降级矩阵测试已随 Task 4-6 在 test_rag_pipeline.py 创建，无新代码，验证勾选）
 - **review_mode**: standard
 - **plan task**: "Task 10: test_rag_qa.py 流水线单元测试 (task 4.1)"
 - **openspec task**: "4.1"（tasks.md）
 - **BASE**: 3a6acd6
 - **model**: 默认（无 model 选择参数）
-- **实现提交**: 待派发
+- **实现提交**: 无（plan 要求的降级矩阵测试已由 test_rag_pipeline.py 覆盖——文件名 test_rag_qa.py 已被 Task 7 CLI 测试占用；plan 步骤 3 的 "test: rag_pipeline 降级矩阵全覆盖单元测试" commit 无需另建）
+- **RED/GREEN 证据**: test_rag_pipeline.py（50 测试）+ test_rag_qa.py（11 测试）全绿 83 passed；plan 的 13 个 validate_select_sql 参数用例与 7 个降级场景（改写回退/无命中/rerank 降级/SQL 黑名单/生成空/执行错误/整理回退）逐一核对均有对应测试
+- **已通过审查阶段**: 无独立 review（纯测试任务且测试已存在；Task 4-6 review 已覆盖 test_rag_pipeline.py 测试质量）
+- **审查-修复轮次**: 0
+- **结论**: complete
+
+---
+
+## Task 11: 既有测试回归 (task 4.3)
+
+- **当前阶段**: `implementing`
+- **review_mode**: standard
+- **plan task**: "Task 11: 既有测试回归 (task 4.3)"
+- **openspec task**: "4.3"（tasks.md）
+- **BASE**: ae2868a
+- **model**: 默认（无 model 选择参数）
+- **实现提交**: 待派发（不改动任何文件，仅运行既有测试套件）
 - **RED/GREEN 证据**: 待回报
 - **已通过审查阶段**: 无
 - **未解决反馈**: 无
 - **审查-修复轮次**: 0
-- **风险信号**: 待 implementer 自报（流水线降级矩阵测试，mock LLM/rerank/DB）
+- **风险信号**: 待 implementer 自报（全量回归 test_vector_search* 全绿）

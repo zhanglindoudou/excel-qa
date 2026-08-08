@@ -20,6 +20,6 @@
 
 ## 4. 测试
 
-- [ ] 4.1 test_rag_qa.py：改写失败回退、rerank 降级、无命中提示、SQL 黑名单拒绝、执行错误回退（mock LLM/rerank/DB）
+- [x] 4.1 test_rag_qa.py：改写失败回退、rerank 降级、无命中提示、SQL 黑名单拒绝、执行错误回退（mock LLM/rerank/DB）
 - [x] 4.2 test_rerank_client.py：正常排序、服务错误抛异常
 - [ ] 4.3 既有测试回归（test_vector_search* 全绿）
