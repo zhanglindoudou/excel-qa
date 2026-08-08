@@ -604,6 +604,76 @@ def test_validate_select_sql_into_outfile_fails():
 
 
 # ============================================================
+# validate_select_sql — blacklist identifier regression (Fix 2)
+# negative-assertion form must NOT match identifiers containing keywords
+# ============================================================
+
+@pytest.mark.parametrize("valid_sql", [
+    "SELECT * FROM update_record",
+    "SELECT * FROM last_update",
+    "SELECT * FROM updated_at",
+    "SELECT * FROM delete_flag",
+    "SELECT * FROM create_date",
+    "SELECT * FROM drop_shipments",   # DROP as part of identifier
+    "SELECT * FROM insert_log",
+    "SELECT * FROM alter_ego",
+    "SELECT * FROM truncate_history",
+    "SELECT * FROM grant_info",
+    "SELECT * FROM copy_queue",
+    "SELECT * FROM vacuum_state",
+])
+def test_validate_select_sql_blacklist_not_match_identifiers(valid_sql):
+    """黑名单关键字作为标识符子串时不应误匹配（负向断言）"""
+    assert rag_pipeline.validate_select_sql(valid_sql) is True
+
+
+# ============================================================
+# validate_select_sql — WITH CTE support (Fix 1)
+# ============================================================
+
+def test_validate_select_sql_with_cte_select_passes():
+    """WITH ... SELECT（只读 CTE）应通过"""
+    assert rag_pipeline.validate_select_sql(
+        "WITH regional_avg AS (SELECT region, AVG(gdp) FROM t GROUP BY region) SELECT * FROM regional_avg"
+    ) is True
+
+
+def test_validate_select_sql_with_cte_lowercase_passes():
+    """小写 with ... select 应通过"""
+    assert rag_pipeline.validate_select_sql(
+        "with cte as (select 1) select * from cte"
+    ) is True
+
+
+def test_validate_select_sql_with_cte_trailing_semicolon_passes():
+    """WITH ... SELECT 末尾分号应通过"""
+    assert rag_pipeline.validate_select_sql(
+        "WITH x AS (SELECT 1) SELECT * FROM x;"
+    ) is True
+
+
+def test_validate_select_sql_with_cte_delete_body_fails():
+    """WITH 体内含 DELETE → 黑名单拒绝"""
+    assert rag_pipeline.validate_select_sql(
+        "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x"
+    ) is False
+
+
+def test_validate_select_sql_with_cte_pg_sleep_fails():
+    """WITH 体内含 pg_sleep → 注入拒绝"""
+    assert rag_pipeline.validate_select_sql(
+        "WITH x AS (SELECT pg_sleep(1)) SELECT * FROM x"
+    ) is False
+
+
+def test_validate_select_sql_with_cte_no_main_select_fails():
+    """WITH 无主 SELECT → 拒绝"""
+    assert rag_pipeline.validate_select_sql(
+        "WITH x AS (SELECT 1)"
+    ) is False
+
+
+# ============================================================
 # generate_sql — success
 # ============================================================
 

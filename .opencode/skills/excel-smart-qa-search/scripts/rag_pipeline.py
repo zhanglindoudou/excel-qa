@@ -177,14 +177,14 @@ def locate_spec(candidates, task_id):
     return ""
 
 
-# SQL 黑名单关键字（单词边界匹配）
+# SQL 黑名单关键字（负向断言，非单词边界匹配）
 _SQL_BLACKLIST = re.compile(
-    r"\b(DROP|INSERT|UPDATE|DELETE|ALTER|TRUNCATE|CREATE|GRANT|COPY|VACUUM)\b",
+    r"(?<!\w)(?:DROP|INSERT|UPDATE|DELETE|ALTER|TRUNCATE|CREATE|GRANT|COPY|VACUUM)(?!\w)",
     re.IGNORECASE,
 )
-# SQL 注入敏感模式
+# SQL 注入敏感模式（负向断言）
 _SQL_INJECTION = re.compile(
-    r"(INTO\s+OUTFILE|pg_sleep|information_schema)",
+    r"(?<!\w)(?:INTO\s+OUTFILE|pg_sleep|information_schema)(?!\w)",
     re.IGNORECASE,
 )
 
@@ -214,8 +214,17 @@ def validate_select_sql(sql):
         if nl == -1:
             return False
         stripped = stripped[nl + 1:].strip()
-    # 必须以 SELECT 开头
-    if not stripped.upper().startswith("SELECT"):
+    # 必须以 SELECT 开头，或 WITH ... SELECT（CTE）
+    upper = stripped.upper()
+    if upper.startswith("WITH"):
+        # 要求 CTE 定义后存在主 SELECT
+        last_paren = stripped.rfind(")")
+        if last_paren == -1:
+            return False
+        after_paren = stripped[last_paren + 1:].strip()
+        if not re.search(r"\bSELECT\b", after_paren, re.IGNORECASE):
+            return False
+    elif not upper.startswith("SELECT"):
         return False
     # 禁多语句：除末尾外含分号
     sc_positions = [i for i, ch in enumerate(stripped) if ch == ";"]
