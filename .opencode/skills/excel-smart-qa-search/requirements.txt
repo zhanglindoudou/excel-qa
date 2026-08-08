@@ -1,0 +1,8 @@
+openpyxl
+pandas
+jsonschema
+xlrd
+psycopg
+minio
+fastapi
+uvicorn

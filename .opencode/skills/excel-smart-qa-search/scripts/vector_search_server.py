@@ -80,9 +80,12 @@ def create_app(args=None):
             candidates = retrieve_top5(rewritten, dataset, task_id, pg_params, embed_cfg)
             best = rerank_top1(candidates, rewritten, task_id, rerank_cfg)
             update_task(task_id, artifacts__topic=best.get("topic"))
-            spec_content = locate_spec(candidates, task_id)
-            sql = generate_sql(rewritten, spec_content, task_id, llm_cfg)
-            columns, rows = execute_query(sql, task_id, pg_params)
+            spec_content = locate_spec(candidates, task_id, db_utils.minio_params(args))
+            all_tables = sorted({t for c in candidates for t in (c.get("tables") or [])})
+            schema = db_utils.normalize_dataset_id(dataset) if dataset else None
+            sql = generate_sql(rewritten, spec_content, task_id, llm_cfg,
+                               schema=schema, tables=all_tables)
+            columns, rows = execute_query(sql, task_id, pg_params, tables=all_tables, schema=schema)
             answer = summarize_answer(rewritten, best, columns, rows, sql, task_id, llm_cfg)
         except Exception as exc:
             task = _get(task_id)

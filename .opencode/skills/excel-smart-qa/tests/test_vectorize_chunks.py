@@ -104,7 +104,7 @@ def _build_assets_dir(tmp_path, dataset="test_ds", chunks_data=None,
 # ---- 测试 ----
 def test_vectorize_success(monkeypatch, tmp_path):
     """单数据集成功写入：chunks 向量化 → 建表 → 写入 → 提交"""
-    _build_assets_dir(
+    base = _build_assets_dir(
         tmp_path, "test_ds",
         schema_tables=["管道里程明细", "区域汇总"],
         objects={"chunks/总览/chunk.json": "s3://bucket/chunks/总览/chunk.json"},
@@ -116,10 +116,8 @@ def test_vectorize_success(monkeypatch, tmp_path):
     monkeypatch.setattr(vectorize_chunks, "call_embedding",
                         lambda text, url, model: _fake_embedding(text))
 
-    # 需要将 cwd 切到 tmp_path 以便资产路径 data/knowledge-assets/... 可访问
-    monkeypatch.chdir(tmp_path)
-
     args = mock.Mock()
+    args.assets_dir = str(base)
     args.dataset = "test_ds"
     args.embed_url = "http://localhost:8006"
     args.model = "gemma3:4b"
@@ -167,15 +165,15 @@ def test_vectorize_success(monkeypatch, tmp_path):
 
 def test_vectorize_table_auto_create(monkeypatch, tmp_path):
     """表不存在时自动建表（IF NOT EXISTS 幂等）"""
-    _build_assets_dir(tmp_path, "new_ds",
-                      chunks_data={"主题A": {"topic": "主题A", "标题": "A", "内容": "测试内容A"}})
+    base = _build_assets_dir(tmp_path, "new_ds",
+                             chunks_data={"主题A": {"topic": "主题A", "标题": "A", "内容": "测试内容A"}})
     conn = FakeConn()
     monkeypatch.setattr(vectorize_chunks.db_utils, "connect", lambda params: conn)
     monkeypatch.setattr(vectorize_chunks, "call_embedding",
                         lambda text, url, model: _fake_embedding(text))
-    monkeypatch.chdir(tmp_path)
 
     args = mock.Mock()
+    args.assets_dir = str(base)
     args.dataset = "new_ds"
     args.embed_url = "http://localhost:8006"
     args.model = "gemma3:4b"
@@ -198,15 +196,15 @@ def test_vectorize_table_auto_create(monkeypatch, tmp_path):
 
 def test_vectorize_idempotent(monkeypatch, tmp_path):
     """重复执行幂等：多次执行写入行数一致，每次先删后插。"""
-    _build_assets_dir(tmp_path, "idem_ds",
-                      chunks_data={"T1": {"topic": "T1", "标题": "T1", "内容": "C1"}})
+    base = _build_assets_dir(tmp_path, "idem_ds",
+                             chunks_data={"T1": {"topic": "T1", "标题": "T1", "内容": "C1"}})
     conn = FakeConn()
     monkeypatch.setattr(vectorize_chunks.db_utils, "connect", lambda params: conn)
     monkeypatch.setattr(vectorize_chunks, "call_embedding",
                         lambda text, url, model: _fake_embedding(text))
-    monkeypatch.chdir(tmp_path)
 
     args = mock.Mock()
+    args.assets_dir = str(base)
     args.dataset = "idem_ds"
     args.embed_url = "http://localhost:8006"
     args.model = "gemma3:4b"
@@ -229,9 +227,8 @@ def test_vectorize_idempotent(monkeypatch, tmp_path):
 
 def test_vectorize_embedding_unavailable(monkeypatch, tmp_path):
     """embedding 服务不可用时抛出 RuntimeError（非零退出）"""
-    _build_assets_dir(tmp_path, "err_ds",
-                      chunks_data={"T1": {"topic": "T1", "标题": "T1", "内容": "C1"}})
-    monkeypatch.chdir(tmp_path)
+    base = _build_assets_dir(tmp_path, "err_ds",
+                             chunks_data={"T1": {"topic": "T1", "标题": "T1", "内容": "C1"}})
 
     def _fail_embedding(text, url, model):
         raise RuntimeError("embedding 服务不可用 (http://localhost:8006/v1/embeddings): Connection refused")
@@ -239,6 +236,7 @@ def test_vectorize_embedding_unavailable(monkeypatch, tmp_path):
     monkeypatch.setattr(vectorize_chunks, "call_embedding", _fail_embedding)
 
     args = mock.Mock()
+    args.assets_dir = str(base)
     args.dataset = "err_ds"
     args.embed_url = "http://localhost:8006"
     args.model = "gemma3:4b"
@@ -255,16 +253,16 @@ def test_vectorize_embedding_unavailable(monkeypatch, tmp_path):
 
 def test_vectorize_missing_assets_no_error(monkeypatch, tmp_path):
     """资产文件缺失时快照列为空，不报错，正常写入。"""
-    _build_assets_dir(tmp_path, "minimal_ds",
-                      chunks_data={"T1": {"topic": "T1", "标题": "T1", "内容": "C1"}})
+    base = _build_assets_dir(tmp_path, "minimal_ds",
+                             chunks_data={"T1": {"topic": "T1", "标题": "T1", "内容": "C1"}})
     # 不创建 database_schema.json / minio-objects.json / assets-index.json
     conn = FakeConn()
     monkeypatch.setattr(vectorize_chunks.db_utils, "connect", lambda params: conn)
     monkeypatch.setattr(vectorize_chunks, "call_embedding",
                         lambda text, url, model: _fake_embedding(text))
-    monkeypatch.chdir(tmp_path)
 
     args = mock.Mock()
+    args.assets_dir = str(base)
     args.dataset = "minimal_ds"
     args.embed_url = "http://localhost:8006"
     args.model = "gemma3:4b"
@@ -289,16 +287,16 @@ def test_vectorize_missing_assets_no_error(monkeypatch, tmp_path):
 
 def test_vectorize_dataset_id_normalized_consistently(monkeypatch, tmp_path):
     """混合大小写数据集名：INSERT 与 DELETE 使用同一规范化 dataset_id（幂等）"""
-    _build_assets_dir(tmp_path, "My_Dataset",
-                      chunks_data={"T1": {"topic": "T1", "标题": "T1", "内容": "C1"}},
-                      schema_tables=["管道里程明细"], objects={}, source_excel="x.xlsx")
+    base = _build_assets_dir(tmp_path, "My_Dataset",
+                             chunks_data={"T1": {"topic": "T1", "标题": "T1", "内容": "C1"}},
+                             schema_tables=["管道里程明细"], objects={}, source_excel="x.xlsx")
     conn = FakeConn()
     monkeypatch.setattr(vectorize_chunks.db_utils, "connect", lambda params: conn)
     monkeypatch.setattr(vectorize_chunks, "call_embedding",
                         lambda text, url, model: _fake_embedding(text))
-    monkeypatch.chdir(tmp_path)
 
     args = mock.Mock()
+    args.assets_dir = str(base)
     args.dataset = "My_Dataset"
     args.embed_url = "http://localhost:8006"
     args.model = "gemma3:4b"
@@ -389,19 +387,15 @@ def test_vectorize_with_nonexistent_assets_dir(monkeypatch, tmp_path):
 
 
 def test_vectorize_default_assets_dir_without_override(monkeypatch, tmp_path):
-    """不传 --assets-dir 时，默认使用 data/knowledge-assets/<dataset>（行为不变）。"""
-    _build_assets_dir(
-        tmp_path, "myds",
-        chunks_data={"主题A": {"topic": "主题A", "标题": "A", "内容": "C1"}},
-    )
+    """不传 --assets-dir 时，默认使用仓库根 data/knowledge-assets/<dataset>。"""
     conn = FakeConn()
     monkeypatch.setattr(vectorize_chunks.db_utils, "connect", lambda params: conn)
     monkeypatch.setattr(vectorize_chunks, "call_embedding",
                         lambda text, url, model: _fake_embedding(text))
-    monkeypatch.chdir(tmp_path)
 
     args = mock.Mock()
-    args.dataset = "myds"
+    args.dataset = "no_such_ds"
+    args.assets_dir = None
     # 不设置 args.assets_dir，模拟未传 --assets-dir
     args.embed_url = "http://localhost:8006"
     args.model = "gemma3:4b"
@@ -412,5 +406,6 @@ def test_vectorize_default_assets_dir_without_override(monkeypatch, tmp_path):
     args.user = "postgres"
     args.password = ""
 
-    count = vectorize_chunks.vectorize("myds", args)
-    assert count == 1
+    with pytest.raises(RuntimeError) as excinfo:
+        vectorize_chunks.vectorize("no_such_ds", args)
+    assert "data/knowledge-assets/no_such_ds" in str(excinfo.value)

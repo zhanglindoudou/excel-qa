@@ -1,12 +1,32 @@
 # -*- coding: utf-8 -*-
 """PostgreSQL/MinIO 落地公共工具：dataset_id 规范化、SQL schema 限定、连接参数解析。"""
 
+import json
 import os
 import re
 
 import psycopg
 
 MAX_IDENTIFIER_BYTES = 63
+
+_CONFIG_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.json"
+)
+_config_cache = None
+
+
+def load_config():
+    """读取 skill 根目录 config.json（连接凭据集中配置，换机只改此文件）。"""
+    global _config_cache
+    if _config_cache is None:
+        _config_cache = {}
+        if os.path.exists(_CONFIG_PATH):
+            try:
+                with open(_CONFIG_PATH, encoding="utf-8") as f:
+                    _config_cache = json.load(f)
+            except (OSError, ValueError):
+                _config_cache = {}
+    return _config_cache
 
 
 def normalize_dataset_id(name):
@@ -98,24 +118,38 @@ def _get(args, name, default):
 
 
 def postgres_params(args, env=None):
-    """CLI 参数优先，环境变量回退。args 为 argparse.Namespace 或 dict。"""
+    """CLI 参数优先，环境变量次之，config.json 再次，内置默认兜底。args 为 argparse.Namespace 或 dict。"""
     env = env or os.environ
+    cfg = load_config().get("postgres", {})
     return {
-        "database": _get(args, "database", None) or "excel_qa",
-        "maintenance_db": _get(args, "maintenance_db", None) or "postgres",
-        "host": _get(args, "host", None) or env.get("PGHOST", "localhost"),
-        "port": _get(args, "port", None) or env.get("PGPORT", "5432"),
-        "user": _get(args, "user", None) or env.get("PGUSER", "postgres"),
-        "password": _get(args, "password", None) or env.get("PGPASSWORD", ""),
+        "database": _get(args, "database", None) or cfg.get("database") or "excel_qa",
+        "maintenance_db": _get(args, "maintenance_db", None) or cfg.get("maintenance_db") or "postgres",
+        "host": _get(args, "host", None) or env.get("PGHOST") or cfg.get("host") or "localhost",
+        "port": _get(args, "port", None) or env.get("PGPORT") or cfg.get("port") or "5432",
+        "user": _get(args, "user", None) or env.get("PGUSER") or cfg.get("user") or "postgres",
+        "password": _get(args, "password", None) or env.get("PGPASSWORD") or cfg.get("password") or "",
     }
 
 
 def minio_params(args, env=None):
     env = env or os.environ
+    cfg = load_config().get("minio", {})
     return {
-        "endpoint": _get(args, "endpoint", None) or env.get("MINIO_ENDPOINT", "localhost:9000"),
-        "access_key": _get(args, "access_key", None) or env.get("MINIO_ACCESS_KEY", ""),
-        "secret_key": _get(args, "secret_key", None) or env.get("MINIO_SECRET_KEY", ""),
+        "endpoint": _get(args, "endpoint", None) or env.get("MINIO_ENDPOINT") or cfg.get("endpoint") or "localhost:9000",
+        "access_key": _get(args, "access_key", None) or env.get("MINIO_ACCESS_KEY") or cfg.get("access_key") or "",
+        "secret_key": _get(args, "secret_key", None) or env.get("MINIO_SECRET_KEY") or cfg.get("secret_key") or "",
+        "bucket": _get(args, "bucket", None) or env.get("MINIO_BUCKET") or cfg.get("bucket") or "excel-assets",
+    }
+
+
+def embedding_params(args, env=None):
+    """embedding 服务参数：CLI 优先，config.json 次之，内置默认兜底。"""
+    env = env or os.environ
+    cfg = load_config().get("embedding", {})
+    return {
+        "url": _get(args, "embed_url", None) or env.get("EMBED_URL") or cfg.get("url") or "http://localhost:8006",
+        "model": _get(args, "model", None) or env.get("EMBED_MODEL") or cfg.get("model") or "bge-m3",
+        "dim": _get(args, "dim", None) or cfg.get("dim") or 768,
     }
 
 

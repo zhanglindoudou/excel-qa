@@ -134,16 +134,17 @@ def vectorize(dataset, args):
     Returns:
         int: 写入行数。
     """
-    assets_dir = os.path.join("data", "knowledge-assets", dataset)
-    override = getattr(args, "assets_dir", None)
-    if isinstance(override, str) and override:
-        assets_dir = override
+    assets_dir = getattr(args, "assets_dir", None)
+    if not assets_dir:
+        # 与 render_assets/materialize 基准一致：仓库根下 data/knowledge-assets/<数据集名>
+        _skill_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        repo_root = os.path.dirname(os.path.dirname(os.path.dirname(_skill_root)))
+        assets_dir = os.path.join(repo_root, "data", "knowledge-assets", dataset)
     if not os.path.isdir(assets_dir):
         raise RuntimeError(f"资产目录不存在: {assets_dir}")
 
-    embed_url = getattr(args, "embed_url", None) or "http://localhost:8006"
-    model = getattr(args, "model", None) or "gemma3:4b"
-    dim = int(getattr(args, "dim", None) or 768)
+    ep = db_utils.embedding_params(args)
+    embed_url, model, dim = ep["url"], ep["model"], ep["dim"]
 
     chunks = collect_chunks(assets_dir)
     if not chunks:

@@ -136,11 +136,13 @@ def _validate_column_constraints(analysis2, errors):
         for c in t.get("columns", []):
             fname = c.get("字段名")
             for field in ("长度", "精度", "标度"):
-                v = c.get(field)
-                if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v <= 0):
+                if field not in c:
+                    continue
+                v = c[field]
+                if v is None or (not isinstance(v, int) or isinstance(v, bool) or v <= 0):
                     errors.append(_warning(
                         "CONSTRAINT_INVALID",
-                        f"字段约束非法: {fname}.{field}={v!r}（应为正整数）",
+                        f"字段约束非法: {fname}.{field}={v!r}（应为正整数，不适用时省略该键）",
                         f"schema.columns[{fname}]",
                     ))
             idx = c.get("索引")

@@ -133,17 +133,19 @@ def rerank_top1(candidates, query, task_id, rerank_cfg):
         return best
 
 
-def locate_spec(candidates, task_id):
-    """阶段 4：按命中 chunk 的 source_excel 定位数据库说明书（Design Doc §5.5）。
+def locate_spec(candidates, task_id, minio_cfg=None):
+    """阶段 4：按命中 chunk 的 dataset_id 定位数据库说明书（Design Doc §5.5）。
 
-    查找规则：
-    1. 从 candidates 中提取 source_excel 文件名（不含扩展名）
-    2. 在 skill 根目录的 data/{dataset_id}/ 下查找 database-spec.md
-    3. 若未找到，尝试 data/{source_excel_name}/ 路径
+    查找规则（MinIO 优先，本地回退）：
+    1. 从 candidates 提取 dataset_id（chunk 的 files 字段记录 database-spec.md 相对路径，
+       实际对象为 MinIO 的 {bucket}/{dataset_id}/database-spec.md）
+    2. MinIO 读取失败或未配置时，回退 skill 根目录本地 data/{dataset_id}/database-spec.md
+    3. 仍不存在则尝试 data/{source_excel 去扩展名}/database-spec.md
 
     Args:
         candidates: 检索候选结果列表
         task_id: 任务 ID
+        minio_cfg: db_utils.minio_params() 返回的配置 dict（含 endpoint/access_key/secret_key/bucket）
 
     Returns:
         str: database-spec.md 的完整内容，未找到时返回空字符串
@@ -156,11 +158,36 @@ def locate_spec(candidates, task_id):
     for c in candidates:
         dataset_id = c.get("dataset_id", "")
         source_file = c.get("source_excel", "")
-        # 候选路径 1：data/{dataset_id}/database-spec.md
+
+        # 候选路径 1：MinIO {bucket}/{dataset_id}/database-spec.md
+        if minio_cfg and dataset_id:
+            try:
+                from minio import Minio
+
+                mc = Minio(
+                    minio_cfg["endpoint"],
+                    access_key=minio_cfg["access_key"],
+                    secret_key=minio_cfg["secret_key"],
+                    secure=False,
+                )
+                resp = mc.get_object(minio_cfg["bucket"], f"{dataset_id}/database-spec.md")
+                try:
+                    content = resp.read().decode("utf-8")
+                finally:
+                    resp.close()
+                    resp.release_conn()
+                if content.strip():
+                    update_task(task_id, artifacts__source_excel=source_file)
+                    return content
+            except Exception:
+                # MinIO 不可用/对象不存在：回退本地
+                pass
+
+        # 候选路径 2：本地 data/{dataset_id}/database-spec.md
         paths_to_try = []
         if dataset_id:
             paths_to_try.append(_os.path.join(_skill_root, "data", dataset_id, "database-spec.md"))
-        # 候选路径 2：data/{source_excel 去扩展名}/database-spec.md
+        # 候选路径 3：本地 data/{source_excel 去扩展名}/database-spec.md
         if source_file:
             stem = source_file.rsplit(".", 1)[0] if "." in source_file else source_file
             paths_to_try.append(_os.path.join(_skill_root, "data", stem, "database-spec.md"))
@@ -256,7 +283,7 @@ SQL_SYSTEM_PROMPT = (
 )
 
 
-def generate_sql(question, spec_content, task_id, llm_cfg):
+def generate_sql(question, spec_content, task_id, llm_cfg, schema=None, tables=None):
     """阶段 5：LLM + 说明书生成 SQL（Design Doc §5.3 + §6 降级）。
 
     Args:
@@ -264,6 +291,8 @@ def generate_sql(question, spec_content, task_id, llm_cfg):
         spec_content: database-spec.md 内容（可为空字符串）
         task_id: 任务 ID
         llm_cfg: llm_params() 返回的配置 dict
+        schema: 目标 PostgreSQL schema 名（可选；提供时提示 LLM 用 "schema"."表名" 引用）
+        tables: 可用表名清单（可选；提供时约束 LLM 只能引用这些表）
 
     Returns:
         str: 通过校验的 SQL 语句
@@ -273,6 +302,16 @@ def generate_sql(question, spec_content, task_id, llm_cfg):
     """
     update_task(task_id, stage="generating_sql")
     user_prompt = f"用户问题：{question}\n\n"
+    if schema:
+        user_prompt += (
+            f"数据表位于 PostgreSQL schema「{schema}」下。"
+            f"引用表时务必使用 \"{schema}\".\"表名\" 的完整限定格式。\n\n"
+        )
+    if tables:
+        user_prompt += (
+            f"可用表名（只能引用以下表，禁止使用清单之外的任何表名）："
+            f"{'、'.join(tables)}\n\n"
+        )
     if spec_content:
         user_prompt += f"数据库说明书：\n{spec_content}"
     else:
@@ -315,13 +354,39 @@ def generate_sql(question, spec_content, task_id, llm_cfg):
     return sql
 
 
-def execute_query(sql, task_id, pg_params):
+def qualify_table_names(sql, tables, schema):
+    """把 SQL 中出现的裸表名限定为 "schema"."表名"（已限定的跳过）。
+
+    Args:
+        sql: 原始 SQL
+        tables: 候选表名列表（来自检索 chunk 的 tables 字段）
+        schema: 目标 PostgreSQL schema 名
+
+    Returns:
+        str: 表名已限定的 SQL
+    """
+    qualified = sql
+    for t in tables or []:
+        if not t:
+            continue
+        esc = re.escape(t)
+        # 匹配裸表名：前后不是标识符字符、引号或点号（避免误替换列名/字符串/已限定名）
+        pattern = re.compile(
+            r"(?<![A-Za-z0-9_\"'\u4e00-\u9fff.])" + esc + r"(?![A-Za-z0-9_\"'\u4e00-\u9fff])"
+        )
+        qualified = pattern.sub(f'"{schema}"."{t}"', qualified)
+    return qualified
+
+
+def execute_query(sql, task_id, pg_params, tables=None, schema=None):
     """阶段 6：在 excel_qa 库执行 SELECT（Design Doc §5.3 + §6 降级）。
 
     Args:
         sql: 通过校验的 SELECT 语句
         task_id: 任务 ID
         pg_params: postgres_params() 返回的配置 dict
+        tables: 候选表名列表（可选；提供时对 SQL 裸表名做 schema 限定兜底）
+        schema: 目标 PostgreSQL schema 名（可选，配合 tables 使用）
 
     Returns:
         tuple[list[str], list[list]]: (列名列表, 行数据列表)
@@ -330,6 +395,8 @@ def execute_query(sql, task_id, pg_params):
         RuntimeError: 查询执行失败时
     """
     update_task(task_id, stage="executing_sql")
+    if tables and schema:
+        sql = qualify_table_names(sql, tables, schema)
     try:
         with psycopg.connect(
             dbname=pg_params["database"],

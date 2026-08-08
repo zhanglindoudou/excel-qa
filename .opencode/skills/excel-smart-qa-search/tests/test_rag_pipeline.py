@@ -466,6 +466,109 @@ def test_locate_spec_oserror_skipped():
 
 
 # ============================================================
+# locate_spec — MinIO 优先读取
+# ============================================================
+
+class _FakeMinioResponse:
+    """模拟 minio get_object 响应：可 read/close/release_conn。"""
+
+    def __init__(self, content):
+        self._content = content
+
+    def read(self, *a, **kw):
+        return self._content
+
+    def close(self):
+        pass
+
+    def release_conn(self):
+        pass
+
+
+MINIO_CFG = {
+    "endpoint": "127.0.0.1:9000",
+    "access_key": "admin",
+    "secret_key": "secret",
+    "bucket": "excel-assets",
+}
+
+
+def test_locate_spec_found_via_minio():
+    """minio_cfg 提供且 MinIO 对象存在 → 返回 MinIO 中的 spec 内容，不读本地"""
+    tid = _create_task("北京GDP")
+    spec_content = "# Database Spec from MinIO\n\n## Tables\n- gdp_summary\n"
+
+    fake_client = mock.Mock()
+    fake_client.get_object.return_value = _FakeMinioResponse(spec_content.encode("utf-8"))
+
+    with mock.patch("minio.Minio", return_value=fake_client) as mock_minio, \
+         mock.patch("os.path.exists", return_value=False) as mock_exists, \
+         mock.patch("scripts.rag_pipeline.update_task",
+                    wraps=rag_pipeline.update_task) as mock_update:
+        result = rag_pipeline.locate_spec(SAMPLE_CANDIDATES, tid, MINIO_CFG)
+
+    assert result == spec_content
+    fake_client.get_object.assert_called_once_with("excel-assets", "ds1/database-spec.md")
+    mock_minio.assert_called_once_with(
+        "127.0.0.1:9000",
+        access_key="admin",
+        secret_key="secret",
+        secure=False,
+    )
+    mock_exists.assert_not_called()
+    mock_update.assert_any_call(tid, artifacts__source_excel="report_2025.xlsx")
+
+
+def test_locate_spec_minio_fails_falls_back_local():
+    """MinIO 读取抛异常 → 回退本地 data/ 路径"""
+    tid = _create_task("北京GDP")
+    spec_content = "# Database Spec from Local\n"
+
+    root = _skill_root()
+    ds1_path = os.path.join(root, "data", "ds1", "database-spec.md")
+
+    fake_client = mock.Mock()
+    fake_client.get_object.side_effect = RuntimeError("minio down")
+
+    def mock_exists(p):
+        return p == ds1_path
+
+    with mock.patch("minio.Minio", return_value=fake_client), \
+         mock.patch("os.path.exists", side_effect=mock_exists), \
+         mock.patch("builtins.open", mock.mock_open(read_data=spec_content)), \
+         mock.patch("scripts.rag_pipeline.update_task",
+                    wraps=rag_pipeline.update_task) as mock_update:
+        result = rag_pipeline.locate_spec(SAMPLE_CANDIDATES, tid, MINIO_CFG)
+
+    assert result == spec_content
+    mock_update.assert_any_call(tid, artifacts__source_excel="report_2025.xlsx")
+
+
+def test_locate_spec_minio_empty_content_falls_back_local():
+    """MinIO 对象内容为空 → 回退本地 data/ 路径"""
+    tid = _create_task("北京GDP")
+    spec_content = "# Database Spec from Local\n"
+
+    root = _skill_root()
+    ds1_path = os.path.join(root, "data", "ds1", "database-spec.md")
+
+    fake_client = mock.Mock()
+    fake_client.get_object.return_value = _FakeMinioResponse(b"")
+
+    def mock_exists(p):
+        return p == ds1_path
+
+    with mock.patch("minio.Minio", return_value=fake_client), \
+         mock.patch("os.path.exists", side_effect=mock_exists), \
+         mock.patch("builtins.open", mock.mock_open(read_data=spec_content)), \
+         mock.patch("scripts.rag_pipeline.update_task",
+                    wraps=rag_pipeline.update_task) as mock_update:
+        result = rag_pipeline.locate_spec(SAMPLE_CANDIDATES, tid, MINIO_CFG)
+
+    assert result == spec_content
+
+
+# ============================================================
 # validate_select_sql — valid SELECT cases
 # ============================================================
 
@@ -920,6 +1023,78 @@ def test_execute_query_psycopg_error_raises():
 
 
 # ============================================================
+# qualify_table_names — 裸表名 → schema 限定
+# ============================================================
+
+def test_qualify_table_names_qualifies_bare_tables():
+    """SQL 中的裸表名 → 替换为 "schema"."表名" 完整限定"""
+    sql = "SELECT 地区, SUM(确认收入) FROM 订单事实表 GROUP BY 地区"
+    result = rag_pipeline.qualify_table_names(
+        sql, ["订单事实表", "客户维度表"], "智能问数测试数据_随机"
+    )
+    assert result == (
+        'SELECT 地区, SUM(确认收入) FROM "智能问数测试数据_随机"."订单事实表" '
+        'GROUP BY 地区'
+    )
+
+
+def test_qualify_table_names_skips_already_qualified():
+    """已带 schema 限定的表名 → 不重复替换"""
+    sql = 'SELECT * FROM "智能问数测试数据_随机"."订单事实表"'
+    result = rag_pipeline.qualify_table_names(
+        sql, ["订单事实表"], "智能问数测试数据_随机"
+    )
+    assert result == sql
+
+
+def test_qualify_table_names_skips_unrelated_tables():
+    """表清单之外的标识符（列名/字符串）→ 不受影响"""
+    sql = "SELECT 订单事实表说明 FROM 订单事实表 WHERE 备注 = '订单事实表'"
+    result = rag_pipeline.qualify_table_names(
+        sql, ["订单事实表"], "ds"
+    )
+    assert result == (
+        'SELECT 订单事实表说明 FROM "ds"."订单事实表" WHERE 备注 = \'订单事实表\''
+    )
+
+
+def test_qualify_table_names_empty_tables_noop():
+    """tables 为空 → SQL 原样返回"""
+    sql = "SELECT 1 FROM 订单事实表"
+    assert rag_pipeline.qualify_table_names(sql, [], "ds") == sql
+    assert rag_pipeline.qualify_table_names(sql, None, "ds") == sql
+
+
+# ============================================================
+# execute_query — tables/schema 限定后执行
+# ============================================================
+
+def test_execute_query_qualifies_tables_before_execute():
+    """传入 tables/schema → 执行前 SQL 已做 schema 限定"""
+    tid = _create_task("限定查询")
+    pg_params = {"database": "excel_qa", "host": "localhost", "port": 5432,
+                 "user": "user", "password": "pass"}
+
+    mock_cursor = mock.MagicMock()
+    mock_cursor.__enter__.return_value = mock_cursor
+    mock_cursor.__exit__.return_value = False
+    mock_cursor.fetchmany.return_value = [["华东"]]
+    mock_cursor.description = [("地区",)]
+
+    mock_conn = mock.MagicMock()
+    mock_conn.__enter__.return_value = mock_conn
+    mock_conn.__exit__.return_value = False
+    mock_conn.cursor.return_value = mock_cursor
+
+    with mock.patch("scripts.rag_pipeline.psycopg.connect",
+                    return_value=mock_conn):
+        rag_pipeline.execute_query(
+            "SELECT 地区 FROM 订单事实表", tid, pg_params,
+            tables=["订单事实表"], schema="智能问数测试数据_随机"
+        )
+
+    qualified_sql = 'SELECT 地区 FROM "智能问数测试数据_随机"."订单事实表"'
+    mock_cursor.execute.assert_any_call(qualified_sql)# ============================================================
 # summarize_answer — success
 # ============================================================
 

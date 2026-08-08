@@ -6,6 +6,7 @@
 """
 
 import argparse
+import os
 import sys
 
 from scripts import common
@@ -34,8 +35,15 @@ def validate_part(part_name, data, structure, analysis1):
             if len(f.get("用户说法", [])) < 3:
                 errors.append(_error("FEW_ALIASES", f"用户说法不足 3 个: {f.get('字段名')}"))
     elif part_name == "schema":
-        # _validate_column_constraints 接收含 数据库schema与入库材料 的 analysis2 结构
         _validate_column_constraints({"数据库schema与入库材料": data}, errors)
+        for t in data.get("tables", []):
+            for c in t.get("columns", []):
+                for field in ("长度", "精度", "标度"):
+                    if field in c and c[field] is None:
+                        errors.append(_error(
+                            "CONSTRAINT_NULL",
+                            f"约束键不能为 null: {c.get('字段名')}.{field}（不适用时省略该键）",
+                        ))
         cols = {c["name"] for s in structure["sheets"] for c in s["columns"]}
         for t in data.get("tables", []):
             for c in t.get("columns", []):
@@ -51,21 +59,41 @@ def validate_part(part_name, data, structure, analysis1):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="分析2 子步骤校验")
-    ap.add_argument("--part", required=True, choices=["structure", "fields", "schema", "chunks"])
-    ap.add_argument("--data", required=True, help="子步骤 part JSON 路径")
+    ap.add_argument("--part", choices=["structure", "fields", "schema", "chunks"],
+                    help="子步骤 part 名（与 --all 互斥）")
+    ap.add_argument("--all", action="store_true",
+                    help="一次校验全部 4 个子步骤 part（按约定文件名从数据集目录自动加载）")
+    ap.add_argument("--data", help="子步骤 part JSON 路径（--part 模式必填）")
     ap.add_argument("--structure", required=True, help="结构描述.json 路径")
     ap.add_argument("--analysis1", required=True, help="analysis1.json 路径")
     args = ap.parse_args(argv)
 
-    data = common.load_json(args.data)
+    if args.all == bool(args.part):
+        ap.error("--part 与 --all 必须且只能提供一个")
+
     structure = common.load_json(args.structure)
     analysis1 = common.load_json(args.analysis1)
-    errors = validate_part(args.part, data, structure, analysis1)
-    has_error = any(e["severity"] == "error" for e in errors)
-    print(f"子步骤 [{args.part}] 校验: {len(errors)} 条（error={sum(1 for e in errors if e['severity'] == 'error')}）")
-    for e in errors:
-        if e["severity"] == "error":
-            print(f"  [error] {e['code']}: {e['message']}")
+
+    parts = ["structure", "fields", "schema", "chunks"] if args.all else [args.part]
+    has_error = False
+    for name in parts:
+        data_path = args.data
+        if args.all:
+            # 约定：part 文件与 结构描述.json 同目录，统一命名 analysis2-<part>-part.json
+            dataset_dir = os.path.dirname(os.path.abspath(args.structure))
+            data_path = os.path.join(dataset_dir, f"analysis2-{name}-part.json")
+            if not os.path.exists(data_path):
+                print(f"子步骤 [{name}] 校验: 文件不存在: {data_path}")
+                has_error = True
+                continue
+        data = common.load_json(data_path)
+        errors = validate_part(name, data, structure, analysis1)
+        n_error = sum(1 for e in errors if e["severity"] == "error")
+        print(f"子步骤 [{name}] 校验: {len(errors)} 条（error={n_error}）")
+        for e in errors:
+            if e["severity"] == "error":
+                print(f"  [error] {e['code']}: {e['message']}")
+        has_error = has_error or n_error > 0
     return 1 if has_error else 0
 
 

@@ -74,48 +74,48 @@ def _find_header_row(ws, source_cols, max_scan=10):
 
 
 def _read_table_rows(excel_path, sheet_name, source_cols):
-    """从 Excel 同名 Sheet 读表数据（列按源列名映射）。
+    """从 Excel 读表数据（列按源列名映射），支持表名≠sheet 名。
 
-    优先使用与表名同名的 Sheet；不存在时回退 wb.active。
-    表头通过 _find_header_row 动态定位（扫描前 10 行）；
-    数据从表头下一行起，列值按源列名从表头映射取列。
-    表头定位失败时回退旧行为（iter_rows(min_row=DATA_START_ROW) 按位序）。
-    返回的行列表中，每行的值顺序 = source_cols 顺序。
+    定位策略：优先同名 Sheet，其次逐个 Sheet 按表头匹配源列（_find_header_row
+    要求 ≥ 半数源列匹配），全部失败则报错（不再静默按位序回退，避免列数错位
+    导致 INSERT 目标列多于表达式）。返回行列表中每行的值顺序 = source_cols 顺序。
     """
     wb = openpyxl.load_workbook(excel_path, data_only=True)
 
-    # 优先同名 Sheet，不存在则标记为 None
-    try:
-        if sheet_name in wb.sheetnames:
-            ws = wb[sheet_name]
-        else:
-            ws = None
-    except Exception:
-        ws = None
-
-    if ws is not None:
+    def _read_by_header(ws):
         header_row_idx = _find_header_row(ws, source_cols)
-        if header_row_idx is not None:
-            header_row = [cell.value for cell in ws[header_row_idx]]
-            col_map = {}
-            for col_idx, val in enumerate(header_row):
-                if val in source_cols:
-                    col_map[str(val)] = col_idx
-            data_start = header_row_idx + 1
-            all_rows = []
-            for row in ws.iter_rows(min_row=data_start, values_only=True):
-                if any(v is not None for v in row):
-                    adapted_row = [
-                        row[col_map[str(src)]] if str(src) in col_map else None
-                        for src in source_cols
-                    ]
-                    all_rows.append(adapted_row)
-            return all_rows
+        if header_row_idx is None:
+            return None
+        header_row = [cell.value for cell in ws[header_row_idx]]
+        col_map = {}
+        for col_idx, val in enumerate(header_row):
+            if val in source_cols:
+                col_map[str(val)] = col_idx
+        data_start = header_row_idx + 1
+        all_rows = []
+        for row in ws.iter_rows(min_row=data_start, values_only=True):
+            if any(v is not None for v in row):
+                adapted_row = [
+                    row[col_map[str(src)]] if str(src) in col_map else None
+                    for src in source_cols
+                ]
+                all_rows.append(adapted_row)
+        return all_rows
 
-    # 回退：使用 wb.active 按位序读取（保持旧行为兼容性）
-    ws = wb.active
-    return [r for r in ws.iter_rows(min_row=DATA_START_ROW, values_only=True)
-            if any(v is not None for v in r)]
+    if sheet_name in wb.sheetnames:
+        rows = _read_by_header(wb[sheet_name])
+        if rows is not None:
+            return rows
+
+    for name in wb.sheetnames:
+        rows = _read_by_header(wb[name])
+        if rows is not None:
+            return rows
+
+    raise ValueError(
+        f"无法在 Excel 任何 Sheet 的表头中找到表「{sheet_name}」的源列 {source_cols}，"
+        "请检查源列名与 Excel 表头是否一致"
+    )
 
 
 def load(schema_path, excel_path, db_path):

@@ -52,15 +52,20 @@ def run_pipeline(query, dataset, args):
     best = rerank_top1(candidates, rewritten, task_id, rerank_cfg)
 
     # 阶段 4：定位说明书
-    spec_content = locate_spec(candidates, task_id)
+    spec_content = locate_spec(candidates, task_id, db_utils.minio_params(args))
     if not spec_content:
         print("[warn] 未找到 database-spec.md，继续生成 SQL", file=sys.stderr)
 
+    # 表清单并集 + schema（表实际位于 dataset 的 schema 下）
+    all_tables = sorted({t for c in candidates for t in (c.get("tables") or [])})
+    schema = db_utils.normalize_dataset_id(dataset) if dataset else None
+
     # 阶段 5：生成 SQL
-    sql = generate_sql(rewritten, spec_content, task_id, llm_cfg)
+    sql = generate_sql(rewritten, spec_content, task_id, llm_cfg,
+                       schema=schema, tables=all_tables)
 
     # 阶段 6：执行查询
-    columns, rows = execute_query(sql, task_id, pg_params)
+    columns, rows = execute_query(sql, task_id, pg_params, tables=all_tables, schema=schema)
     if not rows:
         print("[warn] 查询结果为空", file=sys.stderr)
 

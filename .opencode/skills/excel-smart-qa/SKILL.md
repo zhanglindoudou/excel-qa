@@ -18,6 +18,19 @@ description: 将 Excel（.xlsx/.xls）转换为标准化数据知识资产（数
   - `chunks/<topic>/chunk.json`：检索 Chunk（仅 JSON，含来源 Excel 与关联说明书元数据）
   - `校验报告.md`、`处理报告.md`
 
+## 运行环境（必读）
+
+- 所有命令**以本 Skill 根目录为工作目录**执行（`scripts/`、`work/`、`config.json` 均相对它），不要 `cd` 到仓库根目录，否则 `ModuleNotFoundError: No module named 'scripts'`。
+- **连接信息集中配置**：编辑本目录 `config.json`（模板 `config.example.json`，含密码不入版本库；换机部署复制模板改值即可），各落地/向量脚本自动读取，命令行可覆盖：
+
+| 配置段 | 字段 | 说明 |
+|---|---|---|
+| `postgres` | host/port/user/password/database/maintenance_db | 默认 127.0.0.1:5432，库 excel_qa |
+| `minio` | endpoint/access_key/secret_key/bucket | 默认 127.0.0.1:9000，桶 excel-assets |
+| `embedding` | url/model/dim | 默认 http://localhost:8006，bge-m3，768 |
+
+- 参数优先级：**CLI 参数 > 环境变量（PGHOST/PGPORT/PGUSER/PGPASSWORD、MINIO_ENDPOINT/MINIO_ACCESS_KEY/MINIO_SECRET_KEY/MINIO_BUCKET、EMBED_URL/EMBED_MODEL）> config.json > 内置默认**。
+
 ## 前置检查
 
 ```bash
@@ -62,12 +75,12 @@ python -m scripts.validate_logical --structure work/<数据集名>/结构描述.
 
 **Step A：说明书·结构骨架**
 ```bash
-python -m scripts.validate_analysis2_parts --part structure --data work/<数据集名>/analysis2-spec-structure-part.json --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json
+python -m scripts.validate_analysis2_parts --part structure --data work/<数据集名>/analysis2-structure-part.json --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json
 ```
 
 **Step B：说明书·字段细节**（依赖 Step A）
 ```bash
-python -m scripts.validate_analysis2_parts --part fields --data work/<数据集名>/analysis2-spec-fields-part.json --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json
+python -m scripts.validate_analysis2_parts --part fields --data work/<数据集名>/analysis2-fields-part.json --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json
 ```
 
 **Step C：schema/入库材料**（依赖字段信息）
@@ -82,9 +95,15 @@ python -m scripts.validate_analysis2_parts --part chunks --data work/<数据集�
 
 每步流程：加载对应子 prompt（`prompts/分析2.结构骨架.prompt.md` / `分析2.字段细节.prompt.md` / `分析2.schema.prompt.md` / `分析2.chunk.prompt.md`）→ 会话模型写入 part 文件 → 程序校验 → 有 error 加载 `修正.prompt.md` 重写整个 part → 重新校验（**≤3 轮**）。前序步骤未通过不得进入下一步。
 
+> part 文件统一命名 `analysis2-<part>-part.json`（与 `结构描述.json` 同目录）。四步全部完成后可一次校验：
+
+```bash
+python -m scripts.validate_analysis2_parts --all --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json
+```
+
 **合并**（全部通过后）：
 ```bash
-python -m scripts.merge_analysis2 --structure work/<数据集名>/analysis2-spec-structure-part.json --fields work/<数据集名>/analysis2-spec-fields-part.json --schema work/<数据集名>/analysis2-schema-part.json --chunks work/<数据集名>/analysis2-chunks-part.json --name <数据集名> --out work/<数据集名>/analysis2.json
+python -m scripts.merge_analysis2 --structure work/<数据集名>/analysis2-structure-part.json --fields work/<数据集名>/analysis2-fields-part.json --schema work/<数据集名>/analysis2-schema-part.json --chunks work/<数据集名>/analysis2-chunks-part.json --name <数据集名> --out work/<数据集名>/analysis2.json
 ```
 
 **程序渲染**（生成 6+N 资产，断点续跑）：
@@ -118,7 +137,7 @@ python -m scripts.load_to_db --schema data/knowledge-assets/<数据集名>/datab
 将知识资产落地到本地环境（PostgreSQL 独立库 excel_qa + MinIO）：
 
 ```bash
-# 一键落地：入库 → MinIO 上传 → 关联关系保存
+# 一键落地（推荐）：入库 → MinIO 上传 → 关联关系保存（连接信息读 config.json）
 python -m scripts.materialize --dataset <数据集名> --excel <xlsx>
 
 # 部分重跑
@@ -132,28 +151,31 @@ python -m scripts.save_relationships --dataset <数据集名>
 ```
 
 前置条件：PostgreSQL（目标库 excel_qa 自动创建，每数据集独立 schema）与 MinIO（bucket excel-assets 自动创建）。
-连接凭据：CLI 参数优先，环境变量回退（PGHOST/PGPORT/PGUSER/PGPASSWORD、MINIO_ENDPOINT/MINIO_ACCESS_KEY/MINIO_SECRET_KEY）。
+连接凭据：CLI 参数优先，环境变量回退，config.json 兜底（见「运行环境」）。
 幂等语义：表 DROP→CREATE→重插，元数据先删后插，MinIO 对象覆盖；重复执行结果一致。
 清理：`DROP SCHEMA <dataset_id> CASCADE`（仅显式执行，会级联删除该数据集全部表）。
 
-### 向量检索（可选，程序确定性执行，无 LLM）
-
-将 Chunk 资产向量化入 pgvector（excel_qa 库 `asset_chunk_vectors` 表，每行自带关联快照：业务表名 + MinIO 对象路径 + 来源 Excel），并提供 CLI 与 HTTP 双入口检索：
+**落地后验证**（MinIO 容器内 mc 的 alias 凭据易失效——容器重启/重建后 `/tmp/.mc/config.json` 丢失或为空导致 `Access Denied`，先重建 alias 再验证）：
 
 ```bash
-# 1. 向量化入库（embedding 服务默认 http://localhost:8006，模型 gemma3:4b，768 维）
-python -m scripts.vectorize_chunks --dataset <数据集名> --maintenance-db wenshu
-
-# 2. CLI 检索（命中直接带回关联表名与 MinIO 路径，无需二次查询）
-python -m scripts.vector_search --query "全国管道总里程是多少" --dataset <数据集名>
-
-# 3. HTTP 检索服务（FastAPI，默认 :8010，GET /search?q=...&k=5&threshold=0.6）
-python -m scripts.vector_search_server --port 8010
+docker exec wenshu-minio mc alias set local http://minio:9000 minioadmin minioadmin123
+docker exec wenshu-minio mc ls --recursive local/excel-assets/<数据集名>/ | wc -l
+docker exec wenshu-postgres psql -U wenshu -d excel_qa -c "SELECT count(*) FROM asset_files"
 ```
 
-- 前置条件：embedding 服务可用（`curl http://localhost:8006/v1/embeddings`）、excel_qa 库已启用 pgvector（脚本自动 `CREATE EXTENSION IF NOT EXISTS vector`）、materialize 关联关系可选（快照为空时自动回退 JOIN `asset_*` 元数据表，均缺失时 `trace_available: false` 不中断检索）。
+### 向量化入库（可选，程序确定性执行，无 LLM）
+
+将 Chunk 资产向量化入 pgvector（excel_qa 库 `asset_chunk_vectors` 表，每行自带关联快照：业务表名 + MinIO 对象路径 + 来源 Excel）：
+
+```bash
+# 向量化入库（embedding 服务默认 http://localhost:8006，模型 bge-m3，768 维，读 config.json）
+python -m scripts.vectorize_chunks --dataset <数据集名>
+```
+
+- 前置条件：embedding 服务可用（**POST** 探测：`curl -X POST http://localhost:8006/v1/embeddings -H 'Content-Type: application/json' -d '{"model":"bge-m3","input":"测试"}'`，注意 GET 返回 404 属正常）、excel_qa 库已启用 pgvector（脚本自动 `CREATE EXTENSION IF NOT EXISTS vector`）。
 - 幂等语义：按 dataset_id 先删后插，重复执行结果一致；换 embedding 模型需重跑向量化（维度变化时脚本报错提示）。
-- 常用参数：`--top-k`（默认 5）、`--threshold`（相似度阈值，默认 0.6）、`--dim`（向量维度，默认 768）、`--embed-url`、`--model`。
+- 常用参数：`--dim`（向量维度，默认 768）、`--embed-url`、`--model`。
+- **检索（CLI/HTTP）已迁移至独立 Skill `excel-smart-qa-search`**（同仓库 `.opencode/skills/excel-smart-qa-search/`），本 Skill 不再包含检索代码。
 
 ## 使用说明
 
@@ -161,5 +183,5 @@ python -m scripts.vector_search_server --port 8010
 2. **断点续跑**：任一阶段产物已存在即跳过；重新执行不会重复生成。
 3. **修正轮次**：阶段三/五各上限 3 轮，超限输出失败状态与错误清单，需人工介入。
 4. **调参入口**：`prompts/` 下三个提示词各自独立成文件，可单独调整；`templates/` 下为返回 JSON Schema 与渲染模板。
-5. **范围边界**：本 Skill 生成知识资产（说明书/Chunk/schema/索引/报告）、入库落地（PostgreSQL/MinIO）并支持向量检索（pgvector CLI/HTTP）；Text-to-SQL 为后续工作。
-6. **质量回归**：`python -m pytest tests/test_quality_regression.py` 可对样例资产验证 Chunk 命中率与 SQL 可达性；新数据集需更新该测试的 QUERIES 与 SQL_CASES 集合（按数据集专属问题）。
+5. **范围边界**：本 Skill 生成知识资产（说明书/Chunk/schema/索引/报告）并入库落地（PostgreSQL/MinIO + pgvector 向量化）；向量检索（CLI/HTTP）与问答在独立 Skill `excel-smart-qa-search`；Text-to-SQL 为后续工作。
+6. **质量回归**：`python -m pytest tests/` 覆盖解析/校验/渲染/入库全流程；检索相关测试与样例资产命中率验证已随检索代码迁移至 `excel-smart-qa-search`。

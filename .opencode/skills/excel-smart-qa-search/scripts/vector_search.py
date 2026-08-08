@@ -44,14 +44,15 @@ def main(argv=None):
 
     try:
         pg_params = db_utils.postgres_params(args)
+        ep = db_utils.embedding_params(args)
         results = search(
             query=args.query,
             dataset=args.dataset,
             top_k=args.top_k,
             threshold=args.threshold,
             params=pg_params,
-            embed_url=args.embed_url,
-            model=args.model,
+            embed_url=ep["url"],
+            model=ep["model"],
         )
     except RuntimeError as exc:
         print(f"错误: {exc}", file=sys.stderr)

@@ -1,0 +1,21 @@
+{
+  "postgres": {
+    "host": "127.0.0.1",
+    "port": "5432",
+    "user": "postgres",
+    "password": "CHANGE_ME",
+    "database": "excel_qa",
+    "maintenance_db": "postgres"
+  },
+  "minio": {
+    "endpoint": "127.0.0.1:9000",
+    "access_key": "CHANGE_ME",
+    "secret_key": "CHANGE_ME",
+    "bucket": "excel-assets"
+  },
+  "embedding": {
+    "url": "http://localhost:8006",
+    "model": "bge-m3",
+    "dim": 768
+  }
+}

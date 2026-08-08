@@ -60,7 +60,8 @@ def test_postgres_params_env_fallback():
 def test_minio_params_env_fallback():
     env = {"MINIO_ENDPOINT": "localhost:9000", "MINIO_ACCESS_KEY": "ak", "MINIO_SECRET_KEY": "sk"}
     m = db_utils.minio_params({}, env)
-    assert m == {"endpoint": "localhost:9000", "access_key": "ak", "secret_key": "sk"}
+    assert m == {"endpoint": "localhost:9000", "access_key": "ak", "secret_key": "sk",
+                 "bucket": "excel-assets"}
 
 
 def test_qualify_create_sql_quotes_columns():

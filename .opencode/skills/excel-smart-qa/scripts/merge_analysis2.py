@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """将 4 个子步骤产物合并为 analysis2.json（结构一致，analysis2-workflow Task 2）。
 
-输入：analysis2-spec-structure-part.json / analysis2-spec-fields-part.json /
+输入：analysis2-structure-part.json / analysis2-fields-part.json /
       analysis2-schema-part.json / analysis2-chunks-part.json
 输出：analysis2.json（四部分结构，与单次生成一致），处理说明自动生成。
 """

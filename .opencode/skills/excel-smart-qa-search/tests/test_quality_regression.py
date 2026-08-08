@@ -13,32 +13,32 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # 仓库根 = skill 目录向上 3 级（scripts -> skill -> skills -> .opencode -> 仓库根）
 _SKILL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(_SKILL_ROOT)))
-ASSETS = os.path.join(_REPO_ROOT, "data", "knowledge-assets", "LNG接收站-进口量-预测-年")
+ASSETS = os.path.join(_REPO_ROOT, "data", "knowledge-assets", "智能问数测试数据_随机")
 
 HIT_RATE_THRESHOLD = 0.8
 
 # (query, 应命中的关键词集合)——按样例数据集专属
 QUERIES = [
-    ("中国LNG进口量预测", ["LNG", "进口量", "预测"]),
-    ("接收站有哪些", ["接收站"]),
-    ("各省进口对比", ["各省", "分省"]),
-    ("液化天然气接收站分布", ["液化天然气", "接收站", "分布"]),
-    ("唐山接收站", ["唐山"]),
-    ("天然气供应", ["天然气", "供应"]),
-    ("进口能力", ["进口能力", "进口量"]),
-    ("区域分布", ["区域", "分布"]),
-    ("广东省有哪些接收站", ["广东省", "接收站"]),
-    ("深圳大鹏LNG", ["深圳大鹏"]),
-    ("进口量单位是什么", ["单位", "亿方", "口径"]),
-    ("江苏有几个接收站", ["江苏省", "接收站"]),
+    ("哪个地区的确认收入最高", ["地区", "确认收入"]),
+    ("各产品类别的销售额和毛利", ["产品类别", "销售额", "毛利"]),
+    ("退货订单有多少笔", ["退货"]),
+    ("华东地区销售人员排名", ["华东", "销售人员"]),
+    ("战略客户贡献了多少确认收入", ["战略客户", "确认收入"]),
+    ("2025年每月确认收入趋势", ["每月", "确认收入", "趋势"]),
+    ("折扣率超过10%的订单", ["折扣率"]),
+    ("停产产品是否还有订单", ["停产", "订单"]),
+    ("月度销售目标达成情况", ["月度目标", "销售目标"]),
+    ("销售渠道有哪些", ["销售渠道"]),
+    ("支付方式分布", ["支付方式"]),
+    ("客户授信额度", ["授信额度"]),
 ]
 
-# (必需字段, 场景名)——典型业务问题 SQL 可达性
+# (必需字段, 场景名)——典型业务问题 SQL 可达性（订单事实表字段）
 SQL_CASES = [
-    (["import_volume"], "总量"),
-    (["import_volume", "province"], "分省"),
-    (["station_name"], "清单"),
-    (["station_name", "import_volume"], "最大站"),
+    (["确认收入"], "总量"),
+    (["确认收入", "地区"], "分地区"),
+    (["订单编号"], "清单"),
+    (["确认收入", "产品类别"], "分产品类别"),
 ]
 
 
@@ -72,17 +72,16 @@ def test_chunk_metadata_links():
     chunks = _load_chunks()
     assert chunks, f"样例资产缺失: {ASSETS}"
     for c in chunks:
-        assert c.get("来源Excel") == "LNG接收站-进口量-预测-年.xlsx"
+        assert c.get("来源Excel") == "智能问数测试数据_随机.xlsx"
         assert c.get("关联说明书") == "database-spec.md"
 
 
 def test_sql_reachability():
-    """典型业务问题的必需字段应存在于 schema 建表定义。"""
+    """典型业务问题的必需字段应存在于 schema 建表定义（可跨表 join）。"""
     schema_path = os.path.join(ASSETS, "database_schema.json")
     assert os.path.exists(schema_path), f"schema 缺失: {schema_path}"
     schema = json.load(open(schema_path, encoding="utf-8"))
-    table = schema["tables"][0]
-    col_names = {c["字段名"] for c in table["columns"]}
+    col_names = {c["字段名"] for t in schema["tables"] for c in t["columns"]}
     for need, label in SQL_CASES:
         missing = [n for n in need if n not in col_names]
         assert not missing, f"{label}: 缺字段 {missing}"

@@ -57,7 +57,13 @@ def main(argv=None):
     ap.add_argument("--access-key")
     ap.add_argument("--secret-key")
     args = ap.parse_args(argv)
-    assets_dir = args.assets_dir or os.path.join("data", "knowledge-assets", args.dataset)
+    if args.assets_dir:
+        assets_dir = args.assets_dir
+    else:
+        # 与 render_assets 输出基准一致：仓库根下 data/knowledge-assets/<数据集名>
+        _skill_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        repo_root = os.path.dirname(os.path.dirname(os.path.dirname(_skill_root)))
+        assets_dir = os.path.join(repo_root, "data", "knowledge-assets", args.dataset)
     only = args.only if args.only else None
     return materialize(args.dataset, args.excel, assets_dir, args.bucket,
                        db_utils.postgres_params(args), db_utils.minio_params(args), only)

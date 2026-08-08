@@ -72,35 +72,52 @@ class FakeConn:
         return False
 
 
-def _fake_openpyxl_rows(monkeypatch):
-    rows = [
-        ["北京", "10"],
-        ["上海", "20"],
-        ["北京", "5"],
-        ["华东", "30"],
-    ]
+def _write_real_xlsx(tmp_path, sheets):
+    """写真实 xlsx：{sheet名: [表头行, 数据行...]}，返回文件路径。
+
+    表头行为源列名（供 _find_header_row 定位），与真实入库数据一致。
+    """
     import openpyxl
-    wb = mock.Mock()
-    ws = mock.Mock()
-    ws.iter_rows.return_value = rows
-    wb.active = ws
-    monkeypatch.setattr(openpyxl, "load_workbook", mock.Mock(return_value=wb))
-    return ws
+
+    wb = openpyxl.Workbook()
+    first = True
+    for name, rows in sheets.items():
+        ws = wb.active if first else wb.create_sheet()
+        first = False
+        ws.title = name
+        for r in rows:
+            ws.append(r)
+    path = tmp_path / "data.xlsx"
+    wb.save(path)
+    return str(path)
 
 
 def test_load_postgres_multi_table(monkeypatch, tmp_path):
     schema_path = tmp_path / "database_schema.json"
     schema_path.write_text(json.dumps(TWO_TABLE_SCHEMA, ensure_ascii=False), encoding="utf-8")
-    excel_path = tmp_path / "data.xlsx"
-    excel_path.write_bytes(b"fake")
+    excel_path = _write_real_xlsx(tmp_path, {
+        "管道里程明细": [
+            ["省份", "里程"],
+            ["北京", 10],
+            ["上海", 20],
+            ["北京", 5],
+            ["华东", 30],
+        ],
+        "区域汇总": [
+            ["区域", "合计"],
+            ["北京", 10],
+            ["上海", 20],
+            ["北京", 5],
+            ["华东", 30],
+        ],
+    })
 
-    _fake_openpyxl_rows(monkeypatch)
     conn = FakeConn()
 
     monkeypatch.setattr(db_utils, "ensure_database", lambda params: None)
     monkeypatch.setattr(db_utils, "connect", lambda params: conn)
 
-    stats = load_to_db.load_postgres(str(schema_path), str(excel_path), "pipeline_mileage",
+    stats = load_to_db.load_postgres(str(schema_path), excel_path, "pipeline_mileage",
                                      {"database": "excel_qa", "host": "h"})
 
     assert set(stats["tables"]) == {"管道里程明细", "区域汇总"}
@@ -148,24 +165,18 @@ def test_load_postgres_quoted_identifiers(monkeypatch, tmp_path):
     """INSERT 语句的列名必须用双引号括起（digit-leading/特殊字符标识符）。"""
     schema_path = tmp_path / "database_schema.json"
     schema_path.write_text(json.dumps(DIGIT_LEADING_SCHEMA, ensure_ascii=False), encoding="utf-8")
-    excel_path = tmp_path / "data.xlsx"
-    excel_path.write_bytes(b"fake")
-
-    rows = [
-        ["北京", "50", "120.5"],
-    ]
-    import openpyxl
-    wb = mock.Mock()
-    ws = mock.Mock()
-    ws.iter_rows.return_value = rows
-    wb.active = ws
-    monkeypatch.setattr(openpyxl, "load_workbook", mock.Mock(return_value=wb))
+    excel_path = _write_real_xlsx(tmp_path, {
+        "管道里程明细": [
+            ["省份", "新增里程", "长度"],
+            ["北京", 50, 120.5],
+        ],
+    })
 
     conn = FakeConn()
     monkeypatch.setattr(db_utils, "ensure_database", lambda params: None)
     monkeypatch.setattr(db_utils, "connect", lambda params: conn)
 
-    load_to_db.load_postgres(str(schema_path), str(excel_path), "pipeline_mileage",
+    load_to_db.load_postgres(str(schema_path), excel_path, "pipeline_mileage",
                              {"database": "excel_qa", "host": "h"})
 
     # 找到 INSERT executemany 调用

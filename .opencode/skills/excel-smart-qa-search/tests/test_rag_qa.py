@@ -178,13 +178,15 @@ def test_run_pipeline_happy_path():
         "rewritten query", "test_dataset", "mock-task-001", mock.ANY, mock.ANY)
     # 阶段 3：rerank_top1(candidates, rewritten, task_id, rerank_cfg)
     mock_rerank.assert_called_once_with(mock.ANY, "rewritten query", "mock-task-001", mock.ANY)
-    # 阶段 4：locate_spec(candidates, task_id)
-    mock_locate.assert_called_once_with(mock.ANY, "mock-task-001")
-    # 阶段 5：generate_sql(rewritten, spec_content, task_id, llm_cfg)
+    # 阶段 4：locate_spec(candidates, task_id, minio_cfg)
+    mock_locate.assert_called_once_with(mock.ANY, "mock-task-001", mock.ANY)
+    # 阶段 5：generate_sql(rewritten, spec_content, task_id, llm_cfg, schema=..., tables=...)
     mock_generate.assert_called_once_with(
-        "rewritten query", "# Database Spec\n", "mock-task-001", mock.ANY)
-    # 阶段 6：execute_query(sql, task_id, pg_params)
-    mock_execute.assert_called_once_with("SELECT 1", "mock-task-001", mock.ANY)
+        "rewritten query", "# Database Spec\n", "mock-task-001", mock.ANY,
+        schema="test_dataset", tables=[])
+    # 阶段 6：execute_query(sql, task_id, pg_params, tables=..., schema=...)
+    mock_execute.assert_called_once_with(
+        "SELECT 1", "mock-task-001", mock.ANY, tables=[], schema="test_dataset")
     # 阶段 7：summarize_answer(rewritten, best, columns, rows, sql, task_id, llm_cfg)
     mock_summarize.assert_called_once_with(
         "rewritten query", mock.ANY, mock.ANY, mock.ANY, "SELECT 1", "mock-task-001", mock.ANY)
