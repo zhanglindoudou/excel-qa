@@ -2,6 +2,8 @@
 comet_change: excel-smart-qa-materialize
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-08-08-excel-smart-qa-materialize
+status: final
 ---
 
 # excel-smart-qa 数据资产落地（materialize）技术设计

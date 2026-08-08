@@ -2,6 +2,7 @@
 change: excel-smart-qa-materialize
 design-doc: docs/superpowers/specs/2026-08-06-excel-smart-qa-materialize-design.md
 base-ref: 175354eb24fbed0c3614f8272e5b05b49bd734e7
+archived-with: 2026-08-08-excel-smart-qa-materialize
 ---
 
 # excel-smart-qa 数据资产落地（materialize）实施计划
