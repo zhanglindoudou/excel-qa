@@ -12,7 +12,7 @@
 - [x] 2.5 generate_sql：LLM + 说明书生成 SQL；SELECT-only 校验（禁 DML/DDL）
 - [x] 2.6 execute_query：在 excel_qa 库执行（超时+错误捕获），失败返回可理解错误
 - [x] 2.7 summarize_answer：LLM 整理自然语言回答，附带支撑信息（topic/来源Excel/SQL/结果）
-- [ ] 2.8 rag_qa 主函数串联 + CLI 入口（--query/--dataset）
+- [x] 2.8 rag_qa 主函数串联 + CLI 入口（--query/--dataset）
 
 ## 3. HTTP 端点
 

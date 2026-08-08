@@ -103,15 +103,33 @@
 
 ## Task 7: rag_qa.py CLI 主入口与流水线串联 (task 2.8)
 
-- **当前阶段**: `implementing`
+- **当前阶段**: `checkoff`（已通过 task-review + 1 轮修复；1 blocking plan-mandated 由用户裁决 B 桥接修复，2 important 一并修复）
 - **review_mode**: standard
 - **plan task**: "Task 7: rag_qa.py CLI 主入口与流水线串联 (task 2.8)"
 - **openspec task**: "2.8"（tasks.md）
 - **BASE**: 78f71fb
+- **model**: 默认（无 model 选择参数）
+- **实现提交**: 04dadc2（feat: rag_qa CLI 主入口与流水线串联）
+- **修复提交**: 077a92e（fix: 桥接 --pg-host/--pg-port 到 host/port + 测试补参数顺序断言）
+- **RED/GREEN 证据**: RED 1 passed + 9 failed（ImportError 函数缺失）→ GREEN 10/10 通过；全量 150/154（4 个预失败为 test_quality_regression 环境缺数据）；修复后 RED 1 failed（bridge 测试 AttributeError）→ GREEN 11/11，全量 151/155
+- **已通过审查阶段**: task reviewer（plan 符合度 100%；1 blocking：--pg-host/--pg-port 静默忽略 [plan 自带]；2 important：F2 缺参数顺序断言、F3 自撤销；3 minor）→ final reviewer（5 项修复均 PASS，无新发现）
+- **用户裁决 (B 桥接修复)**: main() 调用 run_pipeline 前加 `args.host = args.pg_host; args.port = args.pg_port`，保留 plan 的 flag 名且功能生效（None 路径安全，不回退覆盖 env/config）；F2 参数顺序断言、M1/M2 一并修复；M3 docstring 按 plan-mandated 保留原文
+- **审查-修复轮次**: 1（修复 077a92e 经 final reviewer Approved）
+- **结论**: complete
+
+---
+
+## Task 8: HTTP 端点 /ask 与 /ask/result (task 3.1)
+
+- **当前阶段**: `implementing`
+- **review_mode**: standard
+- **plan task**: "Task 8: HTTP 端点 /ask 与 /ask/result (task 3.1)"
+- **openspec task**: "3.1"（tasks.md）
+- **BASE**: 077a92e
 - **model**: 默认（无 model 选择参数）
 - **实现提交**: 待派发
 - **RED/GREEN 证据**: 待回报
 - **已通过审查阶段**: 无
 - **未解决反馈**: 无
 - **审查-修复轮次**: 0
-- **风险信号**: 待 implementer 自报（6 阶段串联编排 + argparse CLI + 配置加载面）
+- **风险信号**: 待 implementer 自报（HTTP 端点改造 vector_search_server.py + 流水线异步任务与轮询接口）

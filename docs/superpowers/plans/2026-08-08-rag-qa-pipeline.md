@@ -957,7 +957,7 @@ git commit -m "feat: rag_pipeline 阶段 5-7：SQL 生成/校验/执行 + 答案
 - 生产：`run_pipeline(query, dataset, args) → dict`（同步执行完整 6 阶段流水线）
 - 生产：`main(argv=None) → int`（argparse CLI 入口）
 
-- [ ] **步骤 1：创建 rag_qa.py CLI 主入口**
+- [x] **步骤 1：创建 rag_qa.py CLI 主入口**
 
 ```python
 # -*- coding: utf-8 -*-
@@ -1069,7 +1069,7 @@ if __name__ == "__main__":
     sys.exit(main())
 ```
 
-- [ ] **步骤 2：验证语法**
+- [x] **步骤 2：验证语法**
 
 ```bash
 python -c "import ast; ast.parse(open('.opencode/skills/excel-smart-qa-search/scripts/rag_qa.py').read()); print('OK')"
@@ -1077,7 +1077,7 @@ python -c "import ast; ast.parse(open('.opencode/skills/excel-smart-qa-search/sc
 
 预期：`OK`
 
-- [ ] **步骤 3：提交**
+- [x] **步骤 3：提交**
 
 ```bash
 git add .opencode/skills/excel-smart-qa-search/scripts/rag_qa.py
