@@ -365,3 +365,6 @@ def test_chunks_purity_instruction_contains_required_phrases():
     assert "数据库名" in _CHUNKS_PURITY_INSTRUCTION
     assert "SQL" in _CHUNKS_PURITY_INSTRUCTION
     assert "schema" in _CHUNKS_PURITY_INSTRUCTION
+    assert "删除该 chunk" in _CHUNKS_PURITY_INSTRUCTION
+    assert "字段说明/数据字典" in _CHUNKS_PURITY_INSTRUCTION
+    assert "字段释义" in _CHUNKS_PURITY_INSTRUCTION
