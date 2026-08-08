@@ -1,0 +1,140 @@
+# docker/backend/app/ingest_service.py
+import json
+import os
+import subprocess
+import sys
+
+from app.config import settings
+from app.llm_client import chat
+from app.task_store import TaskStore
+
+STAGES = ["parsing", "analyzing1", "validating1", "analyzing2",
+          "validating2", "materializing", "vectorizing"]
+_MAX_FIX_ROUNDS = 3
+
+
+def run_script(args: list[str], cwd: str, timeout: int = 600) -> str:
+    """在 skill 根目录运行 python -m scripts.<module>，返回 stdout。"""
+    proc = subprocess.run(
+        ["python3", "-m", *args],
+        cwd=cwd, capture_output=True, text=True, timeout=timeout,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"脚本失败 {args}: {proc.stderr[-800:]}")
+    return proc.stdout
+
+
+def build_analysis_prompt(template: str, structure: dict) -> str:
+    """把 {结构描述 JSON} 占位替换为真实结构描述。"""
+    return template.replace("{结构描述 JSON}", json.dumps(structure, ensure_ascii=False))
+
+
+async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: str, store: TaskStore):
+    skill = settings.skill_old
+    work = os.path.join(settings.work_dir, dataset)
+    assets = os.path.join(settings.assets_dir, dataset)
+    os.makedirs(work, exist_ok=True)
+    structure = os.path.join(work, "结构描述.json")
+    a1 = os.path.join(work, "analysis1.json")
+
+    try:
+        # ① 解析
+        store.update(task_id, stage="parsing")
+        run_script(["scripts.parse_excel", "--input", excel_path,
+                    "--outdir", settings.work_dir, "--name", dataset], cwd=skill)
+
+        # ② 分析1（LLM）
+        store.update(task_id, stage="analyzing1")
+        template = open(os.path.join(skill, "prompts", "分析1.prompt.md"), encoding="utf-8").read()
+        struct = json.load(open(structure, encoding="utf-8"))
+        a1_text = chat("你是企业级数据分析专家", build_analysis_prompt(template, struct))
+        open(a1, "w", encoding="utf-8").write(a1_text)
+
+        # ③ 校验 + 修正循环
+        store.update(task_id, stage="validating1", meta={"fix_rounds": 0})
+        await _fix_loop(skill, work, structure, a1, "分析1", store, task_id)
+
+        # ④ 分析2 四步 + merge + render
+        store.update(task_id, stage="analyzing2")
+        await _run_analysis2(skill, work, structure, a1, store, task_id)
+
+        # ⑤ 一致性校验
+        store.update(task_id, stage="validating2")
+        run_script(["scripts.validate_assets", "--structure", structure,
+                    "--analysis1", a1, "--analysis2", os.path.join(work, "analysis2.json"),
+                    "--chunks-dir", os.path.join(assets, "chunks"),
+                    "--out", os.path.join(assets, "校验报告.md")], cwd=skill)
+
+        # ⑥ 落地
+        store.update(task_id, stage="materializing")
+        run_script(["scripts.materialize", "--dataset", dataset, "--excel", excel_path], cwd=skill)
+
+        # ⑦ 向量化
+        store.update(task_id, stage="vectorizing")
+        run_script(["scripts.vectorize_chunks", "--dataset", dataset], cwd=skill)
+
+        store.update(task_id, stage="done", status="success")
+    except Exception as exc:
+        store.update(task_id, stage="failed", status="error", error=str(exc))
+
+
+async def _fix_loop(skill, work, structure, target, label, store, task_id):
+    """对 target json 运行校验；有 error 则注入修正 prompt 重写，≤3 轮。"""
+    for round_no in range(1, _MAX_FIX_ROUNDS + 1):
+        if label == "分析1":
+            out = run_script(["scripts.validate_logical", "--structure", structure,
+                              "--analysis", target, "--round", str(round_no)], cwd=skill)
+        else:
+            raise ValueError(f"unknown fix label {label}")
+        if "error=" not in out:  # 无错误
+            return
+        template = open(os.path.join(skill, "prompts", "修正.prompt.md"), encoding="utf-8").read()
+        current = open(target, encoding="utf-8").read()
+        # 实际模板占位符为 {错误清单 JSON}，无 {分析结果}，故追加分析结果到 prompt 末尾
+        prompt = template.replace("{错误清单 JSON}", out)
+        prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
+        fixed = chat("你是数据建模专家", prompt)
+        open(target, "w", encoding="utf-8").write(fixed)
+        store.update(task_id, meta={"fix_rounds": round_no})
+    raise RuntimeError(f"{label} 修正超限（{_MAX_FIX_ROUNDS} 轮）")
+
+
+async def _run_analysis2(skill, work, structure, a1, store, task_id):
+    parts = ["structure", "fields", "schema", "chunks"]
+    prompts = {
+        "structure": "分析2.结构骨架.prompt.md",
+        "fields": "分析2.字段细节.prompt.md",
+        "schema": "分析2.schema.prompt.md",
+        "chunks": "分析2.chunk.prompt.md",
+    }
+    for p in parts:
+        part_file = os.path.join(work, f"analysis2-{p}-part.json")
+        template = open(os.path.join(skill, "prompts", prompts[p]), encoding="utf-8").read()
+        text = chat("你是数据知识资产生成专家", template)
+        open(part_file, "w", encoding="utf-8").write(text)
+        # 校验 + 修正（复用 _fix_loop 的循环模式，label 按 part 区分）
+        for round_no in range(1, _MAX_FIX_ROUNDS + 1):
+            out = run_script(["scripts.validate_analysis2_parts", "--part", p,
+                              "--data", part_file, "--structure", structure,
+                              "--analysis1", a1], cwd=skill)
+            if "error=" not in out:
+                break
+            fix = open(os.path.join(skill, "prompts", "修正.prompt.md"), encoding="utf-8").read()
+            current = open(part_file, encoding="utf-8").read()
+            # 实际模板占位符为 {错误清单 JSON}，无 {分析结果}，故追加分析结果到 prompt 末尾
+            fix_prompt = fix.replace("{错误清单 JSON}", out)
+            fix_prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
+            fixed = chat("你是数据知识资产生成专家", fix_prompt)
+            open(part_file, "w", encoding="utf-8").write(fixed)
+        else:
+            raise RuntimeError(f"analysis2 part {p} 修正超限")
+    # merge + render
+    run_script(["scripts.merge_analysis2", "--structure",
+                os.path.join(work, "analysis2-structure-part.json"),
+                "--fields", os.path.join(work, "analysis2-fields-part.json"),
+                "--schema", os.path.join(work, "analysis2-schema-part.json"),
+                "--chunks", os.path.join(work, "analysis2-chunks-part.json"),
+                "--name", os.path.basename(work), "--out", os.path.join(work, "analysis2.json")], cwd=skill)
+    run_script(["scripts.render_assets", "--structure", structure, "--analysis1", a1,
+                "--analysis2", os.path.join(work, "analysis2.json"),
+                "--name", os.path.basename(work)], cwd=skill)
