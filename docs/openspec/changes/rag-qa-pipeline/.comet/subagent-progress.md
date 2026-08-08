@@ -46,3 +46,37 @@
 - **审查-修复轮次**: 0
 - **风险信号**: 并发/共享可变状态（模块级 _tasks dict + _lock）；reviewer 确认单锁覆盖所有变更路径，线程安全 smoke 测试通过；get_task 返回内部引用属 plan 原文，用户裁决保留
 - **结论**: complete
+
+---
+
+## Task 4: rag_pipeline.py — 阶段 1-2（改写 + 检索）(tasks 2.1, 2.2)
+
+- **当前阶段**: `checkoff`（已通过 task-review；3 个 plan-mandated Important 由用户裁决 A 保留）
+- **review_mode**: standard（风险任务：外部 LLM/向量检索调用面 + task 状态更新面 → 已派发每任务 reviewer）
+- **plan task**: "Task 4: rag_pipeline.py — 阶段 1-2（改写 + 检索）(tasks 2.1, 2.2)"
+- **openspec task**: "2.1"、"2.2"（tasks.md）
+- **BASE**: 70f8492
+- **实现提交**: d3ae697（feat: rag_pipeline 阶段 1-2：rewrite_query + retrieve_top5）
+- **RED/GREEN 证据**: RED 1 失败（ImportError 模块缺失）→ GREEN 7/7 通过；全量 75/79（4 个预失败为 test_quality_regression 环境缺数据）
+- **已通过审查阶段**: task reviewer（Spec ✅；3 Important plan-mandated 用户裁决 A 保留 plan 原文；4 Minor 已 defer 台账）
+- **未解决反馈**: 无（用户已裁决）
+- **审查-修复轮次**: 0
+- **风险信号**: retrieve_top5 函数内 import vector_search_core + sys.path 操作（plan 原文，用户裁决保留）；psycopg 顶层 import 本任务未使用（后续阶段前向依赖，用户裁决保留）
+- **结论**: complete
+
+---
+
+## Task 5: rag_pipeline.py — 阶段 3-4（重排序 + 说明书定位）(tasks 2.3, 2.4)
+
+- **当前阶段**: `implementing`
+- **review_mode**: standard
+- **plan task**: "Task 5: rag_pipeline.py — 阶段 3-4（重排序 + 说明书定位）(tasks 2.3, 2.4)"
+- **openspec task**: "2.3"、"2.4"（tasks.md）
+- **BASE**: d3ae697
+- **model**: 默认（无 model 选择参数）
+- **实现提交**: 待派发
+- **RED/GREEN 证据**: 待回报
+- **已通过审查阶段**: 无
+- **未解决反馈**: 无
+- **审查-修复轮次**: 0
+- **风险信号**: 待 implementer 自报（rerank 降级逻辑 + 资产目录读取面）

@@ -5,8 +5,8 @@
 
 ## 2. 流水线核心 rag_qa.py
 
-- [ ] 2.1 rewrite_query：LLM 改写（system prompt 保留业务语义），失败回退原始 query 并标记
-- [ ] 2.2 retrieve_top5：复用 vector_search_core.search（top_k=5）
+- [x] 2.1 rewrite_query：LLM 改写（system prompt 保留业务语义），失败回退原始 query 并标记
+- [x] 2.2 retrieve_top5：复用 vector_search_core.search（top_k=5）
 - [ ] 2.3 rerank_top1：rerank 可用时取 top-1，否则降级向量 top-1（标记 rerank_used）
 - [ ] 2.4 locate_spec：按命中 chunk 的关联说明书从资产目录读 database-spec.md
 - [ ] 2.5 generate_sql：LLM + 说明书生成 SQL；SELECT-only 校验（禁 DML/DDL）

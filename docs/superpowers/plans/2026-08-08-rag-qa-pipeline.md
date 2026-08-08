@@ -436,7 +436,7 @@ git commit -m "feat: 新增 rag_task_store 内存任务状态机"
 - 生产：`rewrite_query(query, task_id, llm_cfg) → str`（降级时返回原始 query）
 - 生产：`retrieve_top5(query, dataset, task_id, pg_params, embed_cfg) → list[dict]`
 
-- [ ] **步骤 1：创建 rag_pipeline.py 文件骨架与 rewrite_query 函数**
+- [x] **步骤 1：创建 rag_pipeline.py 文件骨架与 rewrite_query 函数**
 
 ```python
 # -*- coding: utf-8 -*-
@@ -496,7 +496,7 @@ def rewrite_query(query, task_id, llm_cfg):
         return query
 ```
 
-- [ ] **步骤 2：在 rag_pipeline.py 追加 retrieve_top5 函数**
+- [x] **步骤 2：在 rag_pipeline.py 追加 retrieve_top5 函数**
 
 ```python
 def retrieve_top5(query, dataset, task_id, pg_params, embed_cfg):
@@ -540,7 +540,7 @@ def retrieve_top5(query, dataset, task_id, pg_params, embed_cfg):
     return candidates
 ```
 
-- [ ] **步骤 3：验证语法**
+- [x] **步骤 3：验证语法**
 
 ```bash
 python -c "import ast; ast.parse(open('.opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py').read()); print('OK')"
@@ -548,7 +548,7 @@ python -c "import ast; ast.parse(open('.opencode/skills/excel-smart-qa-search/sc
 
 预期：`OK`
 
-- [ ] **步骤 4：提交**
+- [x] **步骤 4：提交**
 
 ```bash
 git add .opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py
