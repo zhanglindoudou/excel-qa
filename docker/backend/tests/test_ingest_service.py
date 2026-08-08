@@ -7,6 +7,7 @@ from app.ingest_service import (
     run_script,
     _error_count,
     _extract_error_lines,
+    _validate_json_schema,
 )
 
 
@@ -148,3 +149,165 @@ def test_field_context_no_english_fields(tmp_path):
     assert "sales_amount" not in result
     assert "date_key" not in result
     assert "customer_id" not in result
+
+
+# ——— _validate_json_schema ———
+
+
+_ANALYSIS1_SCHEMA = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "required": ["业务理解", "字段语义", "候选逻辑模型", "数据处理方案"],
+    "additionalProperties": True,
+    "properties": {
+        "业务理解": {"type": "string"},
+        "字段语义": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["列名", "业务含义", "字段类型建议"],
+                "properties": {
+                    "列名": {"type": "string"},
+                    "业务含义": {"type": "string"},
+                    "字段类型建议": {"enum": ["number", "integer", "decimal", "text", "date", "datetime", "boolean", "mixed"]},
+                }
+            }
+        },
+        "候选逻辑模型": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["表名", "表说明", "粒度", "字段"],
+                "properties": {
+                    "表名": {"type": "string"},
+                    "表说明": {"type": "string"},
+                    "粒度": {"type": "string"},
+                    "字段": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "required": ["字段名", "来源列", "字段类型", "字段说明"],
+                            "properties": {
+                                "字段名": {"type": "string"},
+                                "来源列": {"type": "string"},
+                                "字段类型": {"type": "string"},
+                                "字段说明": {"type": "string"},
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "数据处理方案": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["规则名称", "参数", "目标字段"],
+                "properties": {
+                    "规则名称": {"enum": ["trim", "date_format", "currency_unify"]},
+                }
+            }
+        },
+    }
+}
+
+
+def _write_json(path, data):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+
+
+def test_schema_valid_chinese_keys_passes(tmp_path):
+    """合法 JSON（中文键全有、字段完整）→ 返回空列表（通过）。"""
+    data_path = tmp_path / "a1.json"
+    schema_path = tmp_path / "schema.json"
+    _write_json(data_path, {
+        "业务理解": "管道里程统计数据集",
+        "字段语义": [{"列名": "省份", "业务含义": "省级行政区名称", "字段类型建议": "text"}],
+        "候选逻辑模型": [{
+            "表名": "管道里程明细表",
+            "表说明": "各省管道里程明细",
+            "粒度": "省份",
+            "字段": [{"字段名": "省份", "来源列": "省份", "字段类型": "VARCHAR(50)", "字段说明": "省份名称"}]
+        }],
+        "数据处理方案": [{"规则名称": "trim", "参数": {}, "目标字段": "省份"}],
+    })
+    _write_json(schema_path, _ANALYSIS1_SCHEMA)
+    errors = _validate_json_schema(str(data_path), str(schema_path))
+    assert errors == [], f"expected no errors, got: {errors}"
+
+
+def test_schema_english_keys_reports_missing_fields(tmp_path):
+    """英文键（candidate_logical_model 代替 候选逻辑模型）→ 报缺少必填字段 + 疑似英文键。"""
+    data_path = tmp_path / "a1.json"
+    schema_path = tmp_path / "schema.json"
+    _write_json(data_path, {
+        "business_understanding": "管道里程统计数据集",
+        "field_semantics": [{"column_name": "省份", "business_meaning": "省份", "field_type_suggestion": "text"}],
+        "candidate_logical_model": [{
+            "table_name": "管道里程明细表",
+            "table_description": "各省管道里程明细",
+            "granularity": "省份",
+            "fields": [{"field_name": "省份", "source_column": "省份", "field_type": "VARCHAR(50)", "field_description": "省份名称"}]
+        }],
+        "data_processing_plan": [{"rule_name": "trim", "params": {}, "target_field": "省份"}],
+    })
+    _write_json(schema_path, _ANALYSIS1_SCHEMA)
+    errors = _validate_json_schema(str(data_path), str(schema_path))
+    assert len(errors) > 0, "expected errors for English keys"
+    # 应报告缺少中文必填字段
+    assert any("业务理解" in e for e in errors), f"expected '业务理解' in errors: {errors}"
+    assert any("字段语义" in e for e in errors), f"expected '字段语义' in errors: {errors}"
+    assert any("候选逻辑模型" in e for e in errors), f"expected '候选逻辑模型' in errors: {errors}"
+    assert any("数据处理方案" in e for e in errors), f"expected '数据处理方案' in errors: {errors}"
+    # 应检测到英文键
+    assert any("business_understanding" in e for e in errors), f"expected 'business_understanding' hint: {errors}"
+    assert any("candidate_logical_model" in e for e in errors), f"expected 'candidate_logical_model' hint: {errors}"
+
+
+def test_schema_missing_required_field(tmp_path):
+    """缺少必填字段 '候选逻辑模型' → 报告缺失。"""
+    data_path = tmp_path / "a1.json"
+    schema_path = tmp_path / "schema.json"
+    _write_json(data_path, {
+        "业务理解": "测试",
+        "字段语义": [{"列名": "省份", "业务含义": "省份", "字段类型建议": "text"}],
+        "数据处理方案": [{"规则名称": "trim", "参数": {}, "目标字段": "省份"}],
+    })
+    _write_json(schema_path, _ANALYSIS1_SCHEMA)
+    errors = _validate_json_schema(str(data_path), str(schema_path))
+    assert len(errors) > 0, "expected errors for missing field"
+    assert any("候选逻辑模型" in e for e in errors), f"expected '候选逻辑模型' in errors: {errors}"
+
+
+def test_schema_english_key_without_chinese_required(tmp_path):
+    """存在英文键 business_understanding 但无对应中文必填键 业务理解 → 检测并报告。"""
+    data_path = tmp_path / "a1.json"
+    schema_path = tmp_path / "schema.json"
+    _write_json(data_path, {
+        "business_understanding": "管道里程统计数据集",
+        "field_semantics": [{"column_name": "省份"}],
+        "candidate_logical_model": [],
+        "data_processing_plan": [],
+    })
+    _write_json(schema_path, _ANALYSIS1_SCHEMA)
+    errors = _validate_json_schema(str(data_path), str(schema_path))
+    assert len(errors) > 0, "expected errors for English-only keys"
+    assert any("business_understanding" in e or "业务理解" in e for e in errors), f"errors: {errors}"
+
+
+def test_schema_type_error(tmp_path):
+    """字段类型为 string 但 schema 要求 array → 报告类型错误。"""
+    data_path = tmp_path / "a1.json"
+    schema_path = tmp_path / "schema.json"
+    _write_json(data_path, {
+        "业务理解": "测试",
+        "字段语义": "should_be_array",  # 类型错误
+        "候选逻辑模型": [],
+        "数据处理方案": [],
+    })
+    _write_json(schema_path, _ANALYSIS1_SCHEMA)
+    errors = _validate_json_schema(str(data_path), str(schema_path))
+    assert len(errors) > 0, "expected type error"
+    assert any("类型错误" in e or "type" in e.lower() for e in errors), f"errors: {errors}"

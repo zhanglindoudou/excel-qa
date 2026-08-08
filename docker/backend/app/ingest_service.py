@@ -3,7 +3,8 @@ import json
 import os
 import re
 import subprocess
-import sys
+
+from jsonschema import Draft202012Validator
 
 from app.config import settings
 from app.llm_client import chat
@@ -35,6 +36,93 @@ def _extract_error_lines(out: str) -> str:
     lines = out.splitlines()
     error_lines = [line for line in lines if re.search(r"error", line, re.IGNORECASE)]
     return "\n".join(error_lines) if error_lines else out
+
+
+# 英文键 → 中文键映射（用于检测 LLM 误用英文键的情况）
+_EN_CN_KEY_MAP: dict[str, str] = {
+    # analysis1 keys
+    "business_understanding": "业务理解",
+    "field_semantics": "字段语义",
+    "candidate_logical_model": "候选逻辑模型",
+    "data_processing_plan": "数据处理方案",
+    "header_confirmation": "表头确认",
+    "field_name": "字段名",
+    "source_sheet": "来源Sheet",
+    "source_column": "来源列",
+    "field_type": "字段类型",
+    "field_description": "字段说明",
+    "primary_key": "主键",
+    "table_name": "表名",
+    "table_description": "表说明",
+    "granularity": "粒度",
+    "fields": "字段",
+    # analysis2 keys
+    "database_manual": "数据库说明书",
+    "search_chunks": "检索Chunk",
+    "database_schema_and_ingestion": "数据库schema与入库材料",
+    "processing_notes": "处理说明",
+}
+
+
+def _validate_json_schema(data_path: str, schema_path: str) -> list[str]:
+    """用 jsonschema 校验 JSON 文件，返回人类可读的错误列表。
+
+    将 jsonschema 的英文错误路径转为中文可读提示。
+    若数据中存在英文键但缺少对应的中文必填键，额外标注"疑似英文键"。
+    返回空列表表示通过。
+    """
+    with open(data_path, encoding="utf-8") as f:
+        data = json.load(f)
+    with open(schema_path, encoding="utf-8") as f:
+        schema = json.load(f)
+
+    validator = Draft202012Validator(schema)
+    errors: list[str] = []
+
+    for err in validator.iter_errors(data):
+        path = " -> ".join(str(p) for p in err.path) if err.path else "(根)"
+
+        if err.validator == "required":
+            # 提取缺失的必填字段名
+            missing_fields = []
+            # jsonschema required 消息格式: 'xxx' is a required property
+            for part in err.message.split("'"):
+                stripped = part.strip()
+                if stripped and not stripped.startswith("is a required"):
+                    missing_fields.append(stripped)
+            if not missing_fields:
+                missing_fields = [str(err.message)]
+
+            errors.append(f"缺少必填字段: {', '.join(missing_fields)} (路径: {path})")
+
+            # 检查是否有对应的英文键
+            en_keys_found = []
+            for en_key, cn_key in _EN_CN_KEY_MAP.items():
+                if cn_key in missing_fields and en_key in data:
+                    en_keys_found.append(f"{en_key}（应为 {cn_key}）")
+            if en_keys_found:
+                errors.append(f"⚠ 发现英文键（疑似 LLM 误用）: {', '.join(en_keys_found)}")
+
+        elif err.validator == "type":
+            errors.append(f"{path}: 类型错误 — 期望 {err.validator_value} (当前值: {err.instance!r})")
+
+        elif err.validator == "enum":
+            errors.append(f"{path}: 取值非法 — 期望 {err.validator_value} (当前值: {err.instance!r})")
+
+        else:
+            # 通用的错误描述
+            errors.append(f"{path}: {err.message} (当前值: {err.instance!r})")
+
+    # 额外检测：顶层存在英文键但无对应中文键（additionalProperties=true 时不触发 required 错误）
+    if isinstance(data, dict) and isinstance(schema.get("properties"), dict):
+        schema_required = schema.get("required", [])
+        for en_key, cn_key in _EN_CN_KEY_MAP.items():
+            if en_key in data and cn_key in schema_required and cn_key not in data:
+                msg = f"⚠ 发现英文键 '{en_key}'，但缺少对应中文必填键 '{cn_key}'"
+                if msg not in errors:
+                    errors.append(msg)
+
+    return errors
 
 
 def run_script(args: list[str], cwd: str, timeout: int = 600, check: bool = True) -> str:
@@ -126,9 +214,10 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
         a1_text = chat("你是企业级数据分析专家", build_analysis_prompt(template, struct))
         open(a1, "w", encoding="utf-8").write(_strip_markdown_fences(a1_text))
 
-        # ③ 校验 + 修正循环
+        # ③ 校验 + 修正循环（含 jsonschema 格式校验，防 LLM 英文键假通过）
         store.update(task_id, stage="validating1", meta={"fix_rounds": 0})
-        await _fix_loop(skill, work, structure, a1, "分析1", store, task_id)
+        a1_schema = os.path.join(skill, "templates", "schema_analysis1.json")
+        await _fix_loop(skill, work, structure, a1, "分析1", store, task_id, schema_path=a1_schema)
 
         # ④ 分析2 四步 + merge + render
         store.update(task_id, stage="analyzing2")
@@ -157,20 +246,36 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
         store.update(task_id, stage="failed", status="error", error=str(exc))
 
 
-async def _fix_loop(skill, work, structure, target, label, store, task_id):
-    """对 target json 运行校验；有 error 则注入修正 prompt 重写，≤3 轮。"""
+async def _fix_loop(skill, work, structure, target, label, store, task_id, schema_path=None):
+    """对 target json 运行校验（schema + 逻辑）；有 error 则注入修正 prompt 重写，≤3 轮。
+
+    schema_path: 若提供，先用 jsonschema 校验格式；schema 错误与逻辑校验错误合并注入修正 prompt。
+    """
     for round_no in range(1, _MAX_FIX_ROUNDS + 1):
+        error_lines: list[str] = []
+
+        # ① Schema 格式校验（jsonschema）
+        if schema_path:
+            schema_errors = _validate_json_schema(target, schema_path)
+            error_lines.extend(schema_errors)
+
+        # ② 逻辑校验脚本
         if label == "分析1":
             out = run_script(["scripts.validate_logical", "--structure", structure,
                               "--analysis", target, "--round", str(round_no)], cwd=skill, check=False)
         else:
             raise ValueError(f"unknown fix label {label}")
-        if _error_count(out) == 0:  # 无错误
+
+        if _error_count(out) > 0:
+            error_lines.append(_extract_error_lines(out))
+
+        if not error_lines:  # 无任何错误
             return
+
         template = open(os.path.join(skill, "prompts", "修正.prompt.md"), encoding="utf-8").read()
         current = open(target, encoding="utf-8").read()
         # 实际模板占位符为 {错误清单 JSON}，无 {分析结果}，故追加分析结果到 prompt 末尾
-        prompt = template.replace("{错误清单 JSON}", _extract_error_lines(out))
+        prompt = template.replace("{错误清单 JSON}", "\n".join(error_lines))
         prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
         fixed = chat("你是数据建模专家", prompt)
         open(target, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
@@ -225,12 +330,29 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
         else:
             raise RuntimeError(f"analysis2 part {p} 修正超限")
     # merge + render
+    a2_path = os.path.join(work, "analysis2.json")
     run_script(["scripts.merge_analysis2", "--structure",
                 os.path.join(work, "analysis2-structure-part.json"),
                 "--fields", os.path.join(work, "analysis2-fields-part.json"),
                 "--schema", os.path.join(work, "analysis2-schema-part.json"),
                 "--chunks", os.path.join(work, "analysis2-chunks-part.json"),
-                "--name", os.path.basename(work), "--out", os.path.join(work, "analysis2.json")], cwd=skill)
+                "--name", os.path.basename(work), "--out", a2_path], cwd=skill)
+
+    # ⑦ merge 后 jsonschema 格式校验 + 修正循环（防英文键/缺字段假通过）
+    a2_schema = os.path.join(skill, "templates", "schema_analysis2.json")
+    for round_no in range(1, _MAX_FIX_ROUNDS + 1):
+        schema_errors = _validate_json_schema(a2_path, a2_schema)
+        if not schema_errors:
+            break
+        fix = open(os.path.join(skill, "prompts", "修正.prompt.md"), encoding="utf-8").read()
+        current = open(a2_path, encoding="utf-8").read()
+        fix_prompt = fix.replace("{错误清单 JSON}", "\n".join(schema_errors))
+        fix_prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
+        fixed = chat("你是数据知识资产生成专家", fix_prompt)
+        open(a2_path, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
+    else:
+        raise RuntimeError(f"analysis2 schema 修正超限（{_MAX_FIX_ROUNDS} 轮）")
+
     run_script(["scripts.render_assets", "--structure", structure, "--analysis1", a1,
-                "--analysis2", os.path.join(work, "analysis2.json"),
+                "--analysis2", a2_path,
                 "--name", os.path.basename(work)], cwd=skill)
