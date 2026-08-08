@@ -14,6 +14,8 @@ STAGES = ["parsing", "analyzing1", "validating1", "analyzing2",
           "validating2", "materializing", "vectorizing"]
 _MAX_FIX_ROUNDS = 3
 
+_JSON_INSTRUCTION = "\n\n请直接输出 JSON 对象（不要 markdown 代码块），键名严格使用模板 schema 的中文键。"
+
 
 def _strip_markdown_fences(text: str) -> str:
     """移除 LLM 输出中可能包裹 JSON 的 markdown 代码围栏。"""
@@ -211,7 +213,8 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
         store.update(task_id, stage="analyzing1")
         template = open(os.path.join(skill, "prompts", "分析1.prompt.md"), encoding="utf-8").read()
         struct = json.load(open(structure, encoding="utf-8"))
-        a1_text = chat("你是企业级数据分析专家", build_analysis_prompt(template, struct))
+        a1_prompt = build_analysis_prompt(template, struct) + _JSON_INSTRUCTION
+        a1_text = chat("你是企业级数据分析专家", a1_prompt, json_mode=True)
         open(a1, "w", encoding="utf-8").write(_strip_markdown_fences(a1_text))
 
         # ③ 校验 + 修正循环（含 jsonschema 格式校验，防 LLM 英文键假通过）
@@ -277,7 +280,8 @@ async def _fix_loop(skill, work, structure, target, label, store, task_id, schem
         # 实际模板占位符为 {错误清单 JSON}，无 {分析结果}，故追加分析结果到 prompt 末尾
         prompt = template.replace("{错误清单 JSON}", "\n".join(error_lines))
         prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
-        fixed = chat("你是数据建模专家", prompt)
+        prompt += _JSON_INSTRUCTION
+        fixed = chat("你是数据建模专家", prompt, json_mode=True)
         open(target, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
         store.update(task_id, meta={"fix_rounds": round_no})
     raise RuntimeError(f"{label} 修正超限（{_MAX_FIX_ROUNDS} 轮）")
@@ -309,8 +313,8 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
     for p in parts:
         part_file = os.path.join(work, f"analysis2-{p}-part.json")
         template = open(os.path.join(skill, "prompts", prompts[p]), encoding="utf-8").read()
-        user_prompt = template + field_context
-        text = chat("你是数据知识资产生成专家", user_prompt)
+        user_prompt = template + field_context + _JSON_INSTRUCTION
+        text = chat("你是数据知识资产生成专家", user_prompt, json_mode=True)
         open(part_file, "w", encoding="utf-8").write(_strip_markdown_fences(text))
         # 校验 + 修正（复用 _fix_loop 的循环模式，label 按 part 区分）
         for round_no in range(1, _MAX_FIX_ROUNDS + 1):
@@ -325,7 +329,8 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
             fix_prompt = fix.replace("{错误清单 JSON}", _extract_error_lines(out))
             fix_prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
             fix_prompt += field_context  # 修正时也注入字段清单防止再次编造
-            fixed = chat("你是数据知识资产生成专家", fix_prompt)
+            fix_prompt += _JSON_INSTRUCTION
+            fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
             open(part_file, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
         else:
             raise RuntimeError(f"analysis2 part {p} 修正超限")
@@ -348,7 +353,8 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
         current = open(a2_path, encoding="utf-8").read()
         fix_prompt = fix.replace("{错误清单 JSON}", "\n".join(schema_errors))
         fix_prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
-        fixed = chat("你是数据知识资产生成专家", fix_prompt)
+        fix_prompt += _JSON_INSTRUCTION
+        fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
         open(a2_path, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
     else:
         raise RuntimeError(f"analysis2 schema 修正超限（{_MAX_FIX_ROUNDS} 轮）")
