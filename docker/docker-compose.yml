@@ -1,0 +1,48 @@
+# docker/docker-compose.yml
+networks:
+  default:
+    external: true
+    name: projects_app-network   # 与 llama-router/wenshu-redis 同网，容器名互通
+
+services:
+  qa-backend:
+    build: ./backend
+    container_name: qa-backend
+    restart: unless-stopped
+    volumes:
+      - /opt/excel-smart-qa/.opencode/skills:/skills:ro
+      - qa_work:/work
+      - /opt/excel-smart-qa/data:/assets
+    environment:
+      - WORK_DIR=/work
+      - ASSETS_DIR=/assets
+      - REDIS_URL=redis://wenshu-redis:6379/1
+      - SKILL_OLD=/skills/excel-smart-qa
+      - SKILL_SEARCH=/skills/excel-smart-qa-search
+      - LLM_URL=${LLM_URL:-http://llama-router:8081}
+      - LLM_MODEL=${LLM_MODEL:-Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-Q4_K_M}
+      - RERANK_URL=${RERANK_URL:-http://llama-router:8081}
+      - EMBED_URL=${EMBED_URL:-http://flm-embed:8006}
+    ports:
+      - "8082:8000"
+
+  qa-frontend:
+    build: ./frontend
+    container_name: qa-frontend
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    depends_on:
+      - qa-backend
+
+  qa-opencode:
+    build: ./opencode
+    container_name: qa-opencode
+    restart: unless-stopped
+    volumes:
+      - /opt/excel-smart-qa/.opencode:/root/.opencode:ro
+      - /opt/excel-smart-qa/.opencode/skills:/app/skills:ro
+      - qa_work:/work
+
+volumes:
+  qa_work:
