@@ -2,6 +2,7 @@
 change: rag-qa-pipeline
 design-doc: docs/superpowers/specs/2026-08-08-rag-qa-pipeline-design.md
 base-ref: d0a76fab7793e8a49d8fc9c3e00e6df024d9c432
+archived-with: 2026-08-08-rag-qa-pipeline
 ---
 
 # RAG 问答流水线实施计划

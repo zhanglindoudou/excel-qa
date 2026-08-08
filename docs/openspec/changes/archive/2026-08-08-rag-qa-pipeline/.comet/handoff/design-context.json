@@ -1,0 +1,14 @@
+{
+  "change": "rag-qa-pipeline",
+  "phase": "design",
+  "mode": "compact",
+  "canonical_spec": "openspec",
+  "generated_by": "comet-handoff.sh",
+  "context_hash": "916a947b5c47da65f16c16dc98765fa0d1b2f2118998148014ab7f6da629d402",
+  "files": [
+    { "path": "docs/openspec/changes/rag-qa-pipeline/proposal.md", "sha256": "7d8ab3ce1ce0d57d75481583b1f28b0de9ba7859b6c50dfdbb7aa6fb528c514c" },
+    { "path": "docs/openspec/changes/rag-qa-pipeline/design.md", "sha256": "288d22f6290036983e94369115593490a3f2302d97d4a3c60da43cc1facb9f1f" },
+    { "path": "docs/openspec/changes/rag-qa-pipeline/tasks.md", "sha256": "319aab569a80b1bdb038ae52da26cbdbc3657408e8c9c8a5e353713dbb4e750b" },
+    { "path": "docs/openspec/changes/rag-qa-pipeline/specs/rag-qa-answer/spec.md", "sha256": "965fddf6c346463c2d3172eaa666f7b29393e7d073af593f31b24535c893c073" }
+  ]
+}
