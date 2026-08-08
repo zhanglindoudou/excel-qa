@@ -10,23 +10,39 @@
 - **实现提交**: 8b56d8b（feat: 新增 LLM/rerank 配置与 call_chat/llm_params/rerank_params）
 - **RED/GREEN 证据**: RED 17 失败（AttributeError 函数缺失）→ GREEN 17/17 通过；全量 35/39（4 个预失败为 test_quality_regression 环境缺数据）
 - **已通过审查阶段**: task reviewer（Spec ✅；3 Minor 已 defer 台账）
-- **未解决反馈**: 无（⚠️ 项已由控制器核实为非缺陷：new file 因 skill 目录未入 git；reasoning_content 回退为 plan 规定）
+- **未解决反馈**: 无（⚠️ 项已由控制器核实为非缺陷）
 - **审查-修复轮次**: 0
-- **结论**: complete — 进入 Task 2
+- **结论**: complete
 
 ---
 
 ## Task 2: rerank_client.py 重排序客户端 (task 1.2)
 
+- **当前阶段**: `checkoff`（已通过 task-review；1 个 plan-mandated Important 由用户裁决 A 保留）
+- **review_mode**: standard（风险任务：rerank 外部响应解析面 → 已派发每任务 reviewer）
+- **plan task**: "Task 2: rerank_client.py 重排序客户端 (task 1.2)"
+- **openspec task**: "1.2"（tasks.md）
+- **BASE**: 55f5b40f4162d63dc117c69c20b14205b95a9f85
+- **实现提交**: 18047ab（feat: 新增 rerank_client 重排序客户端）
+- **RED/GREEN 证据**: RED 1 失败（ImportError 模块缺失）→ GREEN 11/11 通过；全量 46/50（4 个预失败为 test_quality_regression 环境缺数据）
+- **已通过审查阶段**: task reviewer（Spec ✅；1 Important plan-mandated 用户裁决 A 保留 plan 原文；3 Minor 已 defer 台账）
+- **未解决反馈**: 无（用户已裁决）
+- **审查-修复轮次**: 0
+- **结论**: complete
+
+---
+
+## Task 3: rag_task_store.py 内存任务状态机 (支撑任务)
+
 - **当前阶段**: `implementing`
 - **review_mode**: standard
-- **plan task**: "Task 2: rerank_client.py 重排序客户端 (task 1.2)"
-- **openspec task**: "1.2"
-- **BASE**: 8b56d8b
+- **plan task**: "Task 3: rag_task_store.py 内存任务状态机 (支撑任务)"（tasks.md 未单独列出，Design Doc §4/§5.4 定义）
+- **openspec task**: 无直接映射（支撑任务）
+- **BASE**: 18047ab
 - **model**: 默认（无 model 选择参数）
 - **实现提交**: 待派发
 - **RED/GREEN 证据**: 待回报
 - **已通过审查阶段**: 无
 - **未解决反馈**: 无
 - **审查-修复轮次**: 0
-- **风险信号**: 待 implementer 自报（涉及外部 HTTP 调用 /rerank 端点，外部输入处理面）
+- **风险信号**: 待 implementer 自报（并发任务存储，共享可变状态面）

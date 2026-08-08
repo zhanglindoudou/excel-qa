@@ -1,7 +1,7 @@
 ## 1. 基础设施与配置
 
 - [x] 1.1 config.example.json 增加 llm（url=http://localhost:8000/model=temperature）与 rerank（url=http://localhost:8081/model=bge-reranker-v2-m3-q8_0/top_k）段；db_utils.py 增加 llm_params/rerank_params 读取
-- [ ] 1.2 rerank_client.py：OpenAI 兼容 /rerank 调用（query + documents → scores 排序），失败抛可捕获异常
+- [x] 1.2 rerank_client.py：OpenAI 兼容 /rerank 调用（query + documents → scores 排序），失败抛可捕获异常
 
 ## 2. 流水线核心 rag_qa.py
 

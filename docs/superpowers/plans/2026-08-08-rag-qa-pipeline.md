@@ -200,7 +200,7 @@ git commit -m "feat: 新增 LLM/rerank 配置与 call_chat/llm_params/rerank_par
 - 生产：`rerank(query, documents, url=None, model=None) → list[dict]`，每项 `{"index": int, "score": float}`
 - 生产：`RerankError(Exception)` 异常类
 
-- [ ] **步骤 1：创建 rerank_client.py 文件骨架**
+- [x] **步骤 1：创建 rerank_client.py 文件骨架**
 
 ```python
 # -*- coding: utf-8 -*-
@@ -266,7 +266,7 @@ def rerank(query, documents, url=None, model=None):
     return scored
 ```
 
-- [ ] **步骤 2：验证语法**
+- [x] **步骤 2：验证语法**
 
 ```bash
 python -c "import ast; ast.parse(open('.opencode/skills/excel-smart-qa-search/scripts/rerank_client.py').read()); print('OK')"
@@ -274,7 +274,7 @@ python -c "import ast; ast.parse(open('.opencode/skills/excel-smart-qa-search/sc
 
 预期：`OK`
 
-- [ ] **步骤 3：提交**
+- [x] **步骤 3：提交**
 
 ```bash
 git add .opencode/skills/excel-smart-qa-search/scripts/rerank_client.py
