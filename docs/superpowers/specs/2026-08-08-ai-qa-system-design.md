@@ -43,7 +43,7 @@
 ### 设计基线（已确认）
 
 - 主链路由后端直接执行，**skill 零改造**（prompts/templates/scripts 原样复用）
-- LLM 分析步骤（分析1、分析2 四步）由后端调**可配置 LLM API**（`LLM_URL`/`LLM_MODEL`，默认 8000 qwen3.6-27B），低温度 + jsonschema/逻辑校验 + 修正循环（≤3 轮）兜底
+- LLM 分析步骤（分析1、分析2 四步）由后端调**可配置 LLM API**（`LLM_URL`/`LLM_MODEL`，默认 llama-router:8081 的 `Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-Q4_K_M`，MoE 实测 0.7s 响应；不用 8000 的 qwen3.6-27B），低温度 + jsonschema/逻辑校验 + 修正循环（≤3 轮）兜底
 - 每阶段状态写 Redis → 前端实时进度
 - opencode 容器作为**第二执行引擎**：入库后异步审核（读共享卷资产 → 写 audit.json → 后端读取）、异常兜底（校验超限时 agent 诊断修复）
 

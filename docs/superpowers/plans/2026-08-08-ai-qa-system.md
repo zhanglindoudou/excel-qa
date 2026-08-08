@@ -17,7 +17,9 @@
 - 端口约定：前端 8080→容器 80；后端 8082→容器 8000；opencode 不暴露端口
 - 状态存 Redis `wenshu-redis`（ingest:{id} / ask:{id}，TTL 7 天）
 - 复用容器：wenshu-minio(9000)、wenshu-postgres(5432)、projects-llama-router-1(8081)、projects-flm-embed-1(8006)、wenshu-redis(6379)
-- LLM 默认 `http://llama-router:8080/v1/chat/completions`（后端容器内网访问 llama-router；若不通则用宿主 8000 映射，以实际探测为准）
+- LLM 使用 **projects-llama-router-1（8081）的 `Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-Q4_K_M`**（MoE 35B-A3B，实测 0.7s 响应），**不用** 8000 的 qwen3.6-27B（太慢）。已验证 `POST http://127.0.0.1:8081/v1/chat/completions` 可用，后端容器内经 compose 网络以 `http://llama-router:8081` 访问
+- **网络接入**：llama-router 在 `projects_app-network`（已探测）；后端 compose 必须 `networks: default: external: true; name: projects_app-network` 才能用容器名 `llama-router` 访问（同网还有 wenshu-redis 等）；若 external 网络不可写服务名，后端 LLM_URL 用宿主映射 `http://host.docker.internal:8081` 兜底
+- skill 问答侧 `db_utils.llm_params` 支持 `LLM_URL`/`LLM_MODEL` 环境变量覆盖（已确认），后端容器设置这两个 env 即可让 skill 内部 LLM 调用指向 llama-router
 - 所有代码文件 UTF-8、中文注释与文案
 
 ---
@@ -54,6 +56,11 @@ docker network ls
 
 ```yaml
 # docker/docker-compose.yml
+networks:
+  default:
+    external: true
+    name: projects_app-network   # 与 llama-router/wenshu-redis 同网，容器名互通
+
 services:
   qa-backend:
     build: ./backend
@@ -69,12 +76,12 @@ services:
       - REDIS_URL=redis://wenshu-redis:6379/1
       - SKILL_OLD=/skills/excel-smart-qa
       - SKILL_SEARCH=/skills/excel-smart-qa-search
-      - LLM_URL=${LLM_URL:-http://llama-router:8080}
-      - LLM_MODEL=${LLM_MODEL:-qwen3.6-27B-Q4_K_M-mtp}
+      - LLM_URL=${LLM_URL:-http://llama-router:8081}
+      - LLM_MODEL=${LLM_MODEL:-Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-Q4_K_M}
+      - RERANK_URL=${RERANK_URL:-http://llama-router:8081}
+      - EMBED_URL=${EMBED_URL:-http://flm-embed:8006}
     ports:
       - "8082:8000"
-    depends_on:
-      - qa-redis-probe
 
   qa-frontend:
     build: ./frontend
@@ -97,7 +104,7 @@ services:
 volumes:
   qa_work:
 ```
-（若 Step 1 显示自定义网络，改为 `networks: default: external: true`；探针服务可省，直接 depends_on 逻辑）
+（若 external 网络无法以容器名互通，LLM/RERANK/EMBED_URL 改用宿主映射 `http://host.docker.internal:8081` / `http://host.docker.internal:8006`，REDIS 同理）
 
 - [ ] **Step 3: 写后端最小骨架（config.py + main.py + health）**
 
@@ -111,8 +118,8 @@ class Settings:
     redis_url: str = os.getenv("REDIS_URL", "redis://localhost:6379/1")
     skill_old: str = os.getenv("SKILL_OLD", "/skills/excel-smart-qa")
     skill_search: str = os.getenv("SKILL_SEARCH", "/skills/excel-smart-qa-search")
-    llm_url: str = os.getenv("LLM_URL", "http://llama-router:8080")
-    llm_model: str = os.getenv("LLM_MODEL", "qwen3.6-27B-Q4_K_M-mtp")
+    llm_url: str = os.getenv("LLM_URL", "http://llama-router:8081")
+    llm_model: str = os.getenv("LLM_MODEL", "Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-Q4_K_M")
     llm_temperature: float = float(os.getenv("LLM_TEMPERATURE", "0.2"))
 
 settings = Settings()
