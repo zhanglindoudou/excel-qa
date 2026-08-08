@@ -92,6 +92,11 @@ queued → rewriting → retrieving → reranking → generating_sql
 - 选了数据集：限定检索（更快更准）
 - 结果面板展示命中 dataset_id，前端数据集选择器含"自动"选项（默认）
 
+### 无数据规则（已确认）
+
+- 查询结果为空（rows 为空）或 SQL 执行失败时，**禁止调用 LLM 总结编造答案**，直接返回「未找到相关数据」（执行失败时附错误摘要），仅当确实查到数据时才走 summarize_answer
+- 前端在 `meta.no_data=true` 时展示无数据提示而非答案
+
 ## 5. 前端设计（Vue3 + Element Plus）
 
 ### 技术栈

@@ -625,6 +625,52 @@ grep -n "LLM_URL\|def call_chat\|def llm_params" docker/../.opencode/skills/exce
 ```
 期望：`llm_params` 支持 `LLM_URL/LLM_MODEL` 环境变量回退（此前实现为 CLI > env > config.json）。
 
+- [ ] **Step 1b: 写无数据规则测试**
+
+```python
+# docker/backend/tests/test_ask_service_no_data.py
+"""无数据规则：查询 0 行或执行失败时，禁止调用 summarize_answer 编造答案。"""
+from unittest import mock
+from app.ask_service import run_ask
+
+
+def _patch_pipeline(mocker_factory, execute_result):
+    """mock rag_pipeline 各阶段：execute_query 返回给定结果或抛错。"""
+    ...
+
+
+def test_empty_rows_skips_summarize():
+    """rows 为空 → answer 为「未找到相关数据」，summarize_answer 不被调用。"""
+    with mock.patch("scripts.rag_pipeline.rewrite_query", return_value="rw"), \
+         mock.patch("scripts.rag_pipeline.retrieve_top5", return_value=[{"dataset_id": "d", "tables": ["t"]}]), \
+         mock.patch("scripts.rag_pipeline.rerank_top1", return_value={"dataset_id": "d", "source_excel": "x.xlsx"}), \
+         mock.patch("scripts.rag_pipeline.locate_spec", return_value="# spec"), \
+         mock.patch("scripts.rag_pipeline.generate_sql", return_value="SELECT 1"), \
+         mock.patch("scripts.rag_pipeline.execute_query", return_value=(["c"], [])), \
+         mock.patch("scripts.rag_pipeline.summarize_answer") as mock_sum:
+        store = mock.Mock()
+        run_ask("tid", "问题", None, store)
+        mock_sum.assert_not_called()
+        update_kwargs = store.update.call_args.kwargs
+        assert "未找到相关数据" in update_kwargs["artifacts"]["answer"]
+
+
+def test_execute_error_skips_summarize():
+    """execute_query 抛错 → answer 含「未找到相关数据」，summarize_answer 不被调用。"""
+    with mock.patch("scripts.rag_pipeline.rewrite_query", return_value="rw"), \
+         mock.patch("scripts.rag_pipeline.retrieve_top5", return_value=[{"dataset_id": "d", "tables": ["t"]}]), \
+         mock.patch("scripts.rag_pipeline.rerank_top1", return_value={"dataset_id": "d"}), \
+         mock.patch("scripts.rag_pipeline.locate_spec", return_value="# spec"), \
+         mock.patch("scripts.rag_pipeline.generate_sql", return_value="SELECT 1"), \
+         mock.patch("scripts.rag_pipeline.execute_query", side_effect=RuntimeError("column x does not exist")), \
+         mock.patch("scripts.rag_pipeline.summarize_answer") as mock_sum:
+        store = mock.Mock()
+        run_ask("tid2", "问题", None, store)
+        mock_sum.assert_not_called()
+        update_kwargs = store.update.call_args.kwargs
+        assert "未找到相关数据" in update_kwargs["artifacts"]["answer"]
+```
+
 - [ ] **Step 2: 写测试（mock rag_pipeline 阶段函数）**
 
 ```python
@@ -680,7 +726,12 @@ def _mirror_loop(task_id: str, store: TaskStore, stop: threading.Event):
 
 
 def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
-    """后台线程：执行 rag_pipeline 6 阶段并镜像状态到 Redis。"""
+    """后台线程：执行 rag_pipeline 6 阶段并镜像状态到 Redis。
+
+    无数据规则：查询结果为空（rows 为空）或 SQL 执行失败时，**不调用 LLM
+    总结**（防止编造），直接返回「未找到相关数据」；只有确实查到数据才走
+    summarize_answer。
+    """
     from scripts import db_utils, rag_pipeline, rag_task_store
 
     cfg = db_utils.load_config()
@@ -703,8 +754,27 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
         all_tables = sorted({tb for c in candidates for tb in (c.get("tables") or [])})
         sql = rag_pipeline.generate_sql(rewritten, spec, task_id, llm_cfg,
                                         schema=schema, tables=all_tables)
-        columns, rows = rag_pipeline.execute_query(sql, task_id, pg_params,
-                                                   tables=all_tables, schema=schema)
+        try:
+            columns, rows = rag_pipeline.execute_query(sql, task_id, pg_params,
+                                                       tables=all_tables, schema=schema)
+        except Exception as exc:
+            # SQL 执行失败（表/列不存在等）：返回错误信息，不编造答案
+            store.update(task_id, stage="done", status="success",
+                         meta={"no_data": True, "no_data_reason": str(exc)},
+                         artifacts={"answer": "未找到相关数据：查询未能执行（" + str(exc)[:200] + "）",
+                                    "sql": sql, "columns": [], "rows": [],
+                                    "source_excel": best.get("source_excel"),
+                                    "topic": best.get("topic"), "dataset_id": schema})
+            return
+        if not rows:
+            # 查询成功但无数据：直接返回未找到，不调 LLM 总结（防编造）
+            store.update(task_id, stage="done", status="success",
+                         meta={"no_data": True},
+                         artifacts={"answer": "未找到相关数据：在已入库的数据集中没有检索到与问题匹配的数据。",
+                                    "sql": sql, "columns": columns, "rows": [],
+                                    "source_excel": best.get("source_excel"),
+                                    "topic": best.get("topic"), "dataset_id": schema})
+            return
         answer = rag_pipeline.summarize_answer(rewritten, best, columns, rows, sql, task_id, llm_cfg)
         store.update(task_id, stage="done", status="success",
                      artifacts={"answer": answer, "sql": sql, "columns": columns,
