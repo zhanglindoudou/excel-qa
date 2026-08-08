@@ -1,6 +1,7 @@
 # docker/backend/app/ingest_service.py
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -11,6 +12,19 @@ from app.task_store import TaskStore
 STAGES = ["parsing", "analyzing1", "validating1", "analyzing2",
           "validating2", "materializing", "vectorizing"]
 _MAX_FIX_ROUNDS = 3
+
+
+def _error_count(out: str) -> int:
+    """从校验脚本 stdout 解析 error=N 的错误数。"""
+    m = re.search(r"error=(\d+)", out)
+    return int(m.group(1)) if m else 0
+
+
+def _extract_error_lines(out: str) -> str:
+    """从校验 stdout 中只提取 error 相关的行，减少注入 prompt 的噪音。"""
+    lines = out.splitlines()
+    error_lines = [line for line in lines if re.search(r"error", line, re.IGNORECASE)]
+    return "\n".join(error_lines) if error_lines else out
 
 
 def run_script(args: list[str], cwd: str, timeout: int = 600) -> str:
@@ -86,12 +100,12 @@ async def _fix_loop(skill, work, structure, target, label, store, task_id):
                               "--analysis", target, "--round", str(round_no)], cwd=skill)
         else:
             raise ValueError(f"unknown fix label {label}")
-        if "error=" not in out:  # 无错误
+        if _error_count(out) == 0:  # 无错误
             return
         template = open(os.path.join(skill, "prompts", "修正.prompt.md"), encoding="utf-8").read()
         current = open(target, encoding="utf-8").read()
         # 实际模板占位符为 {错误清单 JSON}，无 {分析结果}，故追加分析结果到 prompt 末尾
-        prompt = template.replace("{错误清单 JSON}", out)
+        prompt = template.replace("{错误清单 JSON}", _extract_error_lines(out))
         prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
         fixed = chat("你是数据建模专家", prompt)
         open(target, "w", encoding="utf-8").write(fixed)
@@ -117,12 +131,12 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
             out = run_script(["scripts.validate_analysis2_parts", "--part", p,
                               "--data", part_file, "--structure", structure,
                               "--analysis1", a1], cwd=skill)
-            if "error=" not in out:
+            if _error_count(out) == 0:
                 break
             fix = open(os.path.join(skill, "prompts", "修正.prompt.md"), encoding="utf-8").read()
             current = open(part_file, encoding="utf-8").read()
             # 实际模板占位符为 {错误清单 JSON}，无 {分析结果}，故追加分析结果到 prompt 末尾
-            fix_prompt = fix.replace("{错误清单 JSON}", out)
+            fix_prompt = fix.replace("{错误清单 JSON}", _extract_error_lines(out))
             fix_prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
             fixed = chat("你是数据知识资产生成专家", fix_prompt)
             open(part_file, "w", encoding="utf-8").write(fixed)
