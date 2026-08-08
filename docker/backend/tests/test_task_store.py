@@ -5,7 +5,23 @@ from app.task_store import TaskStore
 
 @pytest.fixture
 def store():
-    return TaskStore(redis_url="redis://localhost:6379/1")  # 依赖 wenshu-redis
+    s = TaskStore(redis_url="redis://localhost:6379/1")  # 依赖 wenshu-redis
+    tracked_keys = []
+
+    _orig_create = s.create
+
+    def _create(kind, **init):
+        tid = _orig_create(kind, **init)
+        tracked_keys.append(f"{kind}:{tid}")
+        tracked_keys.append(f"task_index:{tid}")
+        return tid
+
+    s.create = _create
+    yield s
+
+    # teardown: 清理本次测试创建的 key（不 flushdb，不影响其他数据）
+    for key in tracked_keys:
+        s._r.delete(key)
 
 
 def test_create_and_get(store):
