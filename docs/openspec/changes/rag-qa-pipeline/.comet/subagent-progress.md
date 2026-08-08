@@ -34,15 +34,15 @@
 
 ## Task 3: rag_task_store.py 内存任务状态机 (支撑任务)
 
-- **当前阶段**: `implementing`
-- **review_mode**: standard
+- **当前阶段**: `checkoff`（已通过 task-review；1 个 plan-mandated Important 由用户裁决 A 保留）
+- **review_mode**: standard（风险任务：并发/共享可变状态 → 已派发每任务 reviewer）
 - **plan task**: "Task 3: rag_task_store.py 内存任务状态机 (支撑任务)"（tasks.md 未单独列出，Design Doc §4/§5.4 定义）
 - **openspec task**: 无直接映射（支撑任务）
 - **BASE**: 18047ab
-- **model**: 默认（无 model 选择参数）
-- **实现提交**: 待派发
-- **RED/GREEN 证据**: 待回报
-- **已通过审查阶段**: 无
-- **未解决反馈**: 无
+- **实现提交**: a938c84（feat: 新增 rag_task_store 内存任务状态机）
+- **RED/GREEN 证据**: RED 1 失败（ImportError 模块缺失）→ GREEN 22/22 通过；全量 68/72（4 个预失败为 test_quality_regression 环境缺数据）
+- **已通过审查阶段**: task reviewer（Spec ✅；1 Important plan-mandated 用户裁决 A 保留 plan 原文；4 Minor 已 defer 台账）
+- **未解决反馈**: 无（用户已裁决）
 - **审查-修复轮次**: 0
-- **风险信号**: 待 implementer 自报（并发任务存储，共享可变状态面）
+- **风险信号**: 并发/共享可变状态（模块级 _tasks dict + _lock）；reviewer 确认单锁覆盖所有变更路径，线程安全 smoke 测试通过；get_task 返回内部引用属 plan 原文，用户裁决保留
+- **结论**: complete

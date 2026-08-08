@@ -296,7 +296,7 @@ git commit -m "feat: 新增 rerank_client 重排序客户端"
 - 生产：`update_task(task_id, **fields) → None`
 - 生产：`cleanup_expired(max_age_seconds=1800) → int`
 
-- [ ] **步骤 1：创建 rag_task_store.py**
+- [x] **步骤 1：创建 rag_task_store.py**
 
 ```python
 # -*- coding: utf-8 -*-
@@ -410,7 +410,7 @@ def _clear_all():
         _tasks.clear()
 ```
 
-- [ ] **步骤 2：验证语法**
+- [x] **步骤 2：验证语法**
 
 ```bash
 python -c "import ast; ast.parse(open('.opencode/skills/excel-smart-qa-search/scripts/rag_task_store.py').read()); print('OK')"
@@ -418,7 +418,7 @@ python -c "import ast; ast.parse(open('.opencode/skills/excel-smart-qa-search/sc
 
 预期：`OK`
 
-- [ ] **步骤 3：提交**
+- [x] **步骤 3：提交**
 
 ```bash
 git add .opencode/skills/excel-smart-qa-search/scripts/rag_task_store.py
