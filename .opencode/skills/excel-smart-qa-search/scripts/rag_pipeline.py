@@ -175,3 +175,246 @@ def locate_spec(candidates, task_id):
                 except OSError:
                     continue
     return ""
+
+
+# SQL 黑名单关键字（单词边界匹配）
+_SQL_BLACKLIST = re.compile(
+    r"\b(DROP|INSERT|UPDATE|DELETE|ALTER|TRUNCATE|CREATE|GRANT|COPY|VACUUM)\b",
+    re.IGNORECASE,
+)
+# SQL 注入敏感模式
+_SQL_INJECTION = re.compile(
+    r"(INTO\s+OUTFILE|pg_sleep|information_schema)",
+    re.IGNORECASE,
+)
+
+
+def validate_select_sql(sql):
+    """SQL 安全校验：仅允许只读 SELECT 查询（Design Doc §5.3）。
+
+    校验规则：
+    1. 去除首尾空白与注释后必须以 SELECT 开头
+    2. 不含黑名单关键字（DROP/INSERT/UPDATE/DELETE/ALTER/TRUNCATE/CREATE/GRANT/COPY/VACUUM）
+    3. 不含多语句（除末尾外含分号）
+    4. 不含 -- 或 /* */ 注释
+    5. 不含敏感函数/表（pg_sleep、information_schema、INTO OUTFILE）
+
+    Args:
+        sql: LLM 生成的 SQL 文本
+
+    Returns:
+        bool: 通过校验返回 True，否则 False
+    """
+    if not sql or not sql.strip():
+        return False
+    stripped = sql.strip()
+    # 去除单行注释前缀
+    while stripped.startswith("--"):
+        nl = stripped.find("\n")
+        if nl == -1:
+            return False
+        stripped = stripped[nl + 1:].strip()
+    # 必须以 SELECT 开头
+    if not stripped.upper().startswith("SELECT"):
+        return False
+    # 禁多语句：除末尾外含分号
+    sc_positions = [i for i, ch in enumerate(stripped) if ch == ";"]
+    if len(sc_positions) > 1:
+        return False
+    if len(sc_positions) == 1 and sc_positions[0] < len(stripped) - 1:
+        return False
+    # 禁注释
+    if "--" in stripped or "/*" in stripped:
+        return False
+    # 禁黑名单关键字
+    if _SQL_BLACKLIST.search(stripped):
+        return False
+    # 禁注入模式
+    if _SQL_INJECTION.search(stripped):
+        return False
+    return True
+
+
+SQL_SYSTEM_PROMPT = (
+    "你是一个 PostgreSQL 数据分析助手。根据提供的数据库说明书和用户问题，"
+    "生成一条只读 SELECT 查询语句。\n"
+    "规则：\n"
+    "1. 只输出一条 SELECT 语句，不要任何解释或 Markdown 格式\n"
+    "2. 表名和列名必须与说明书完全一致（区分大小写时用双引号包裹）\n"
+    "3. 使用 COALESCE/SUM/AVG/COUNT 等聚合函数时写好 GROUP BY\n"
+    "4. 必要时用 LIMIT 控制返回行数\n"
+    "5. 不得包含 DROP/INSERT/UPDATE/DELETE/ALTER/TRUNCATE/CREATE 等写操作"
+)
+
+
+def generate_sql(question, spec_content, task_id, llm_cfg):
+    """阶段 5：LLM + 说明书生成 SQL（Design Doc §5.3 + §6 降级）。
+
+    Args:
+        question: 改写后的用户问题
+        spec_content: database-spec.md 内容（可为空字符串）
+        task_id: 任务 ID
+        llm_cfg: llm_params() 返回的配置 dict
+
+    Returns:
+        str: 通过校验的 SQL 语句
+
+    Raises:
+        RuntimeError: SQL 生成或校验失败时
+    """
+    update_task(task_id, stage="generating_sql")
+    user_prompt = f"用户问题：{question}\n\n"
+    if spec_content:
+        user_prompt += f"数据库说明书：\n{spec_content}"
+    else:
+        user_prompt += "（未找到数据库说明书，请基于常见业务表结构推断）"
+
+    try:
+        sql = db_utils.call_chat(
+            messages=[
+                {"role": "system", "content": SQL_SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+            url=llm_cfg["url"],
+            model=llm_cfg["model"],
+            temperature=llm_cfg.get("temperature", 0.3),
+            max_tokens=llm_cfg.get("max_tokens", 2000),
+            timeout=llm_cfg.get("timeout", 120),
+        )
+        sql = sql.strip()
+        # 去除可能的 Markdown 代码块包裹
+        if sql.startswith("```"):
+            lines = sql.split("\n")
+            if lines[0].startswith("```"):
+                lines = lines[1:]
+            if lines and lines[-1].startswith("```"):
+                lines = lines[:-1]
+            sql = "\n".join(lines).strip()
+    except Exception as exc:
+        update_task(task_id, stage="failed", meta__error=f"SQL 生成失败: {exc}")
+        raise RuntimeError(f"SQL 生成失败: {exc}") from exc
+
+    if not sql or not sql.strip():
+        update_task(task_id, stage="failed", meta__error="SQL 生成失败：LLM 返回空内容")
+        raise RuntimeError("SQL 生成失败：LLM 返回空内容")
+
+    if not validate_select_sql(sql):
+        update_task(task_id, stage="failed", meta__error=f"SQL 校验不通过: {sql[:200]}")
+        raise RuntimeError(f"SQL 安全校验不通过。生成的 SQL 被拒绝: {sql[:200]}")
+
+    update_task(task_id, artifacts__sql=sql)
+    return sql
+
+
+def execute_query(sql, task_id, pg_params):
+    """阶段 6：在 excel_qa 库执行 SELECT（Design Doc §5.3 + §6 降级）。
+
+    Args:
+        sql: 通过校验的 SELECT 语句
+        task_id: 任务 ID
+        pg_params: postgres_params() 返回的配置 dict
+
+    Returns:
+        tuple[list[str], list[list]]: (列名列表, 行数据列表)
+
+    Raises:
+        RuntimeError: 查询执行失败时
+    """
+    update_task(task_id, stage="executing_sql")
+    try:
+        with psycopg.connect(
+            dbname=pg_params["database"],
+            host=pg_params["host"],
+            port=pg_params["port"],
+            user=pg_params["user"],
+            password=pg_params["password"],
+            autocommit=True,
+        ) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SET statement_timeout = '30s'")
+                cur.execute(sql)
+                rows = cur.fetchmany(200)
+                columns = [desc[0] for desc in cur.description] if cur.description else []
+    except psycopg.Error as exc:
+        update_task(task_id, stage="failed",
+                     meta__error=f"查询执行失败: {exc}")
+        raise RuntimeError(f"查询执行失败: {exc}") from exc
+
+    if not rows:
+        update_task(task_id, artifacts__columns=columns, artifacts__rows=[])
+        return columns, []
+
+    update_task(task_id, artifacts__columns=columns, artifacts__rows=rows)
+    return columns, rows
+
+
+SUMMARY_SYSTEM_PROMPT = (
+    "你是一个数据分析回答助手。根据用户问题、检索到的数据源信息和 SQL 查询结果，"
+    "用自然语言简洁回答用户问题。\n"
+    "规则：\n"
+    "1. 直接回答用户问题，不要复述 SQL\n"
+    "2. 如涉及数值，保留原始精度不要四舍五入\n"
+    "3. 附注数据来源（ topic / 来源 Excel ）和使用的 SQL\n"
+    "4. 不要编造数据，只根据查询结果回答\n"
+    "5. 如果查询结果为空，如实告知未找到相关数据"
+)
+
+
+def summarize_answer(question, best, columns, rows, sql, task_id, llm_cfg):
+    """阶段 7：LLM 整理自然语言答案（Design Doc §6 降级：失败返回结构化数据）。
+
+    Args:
+        question: 改写后的用户问题
+        best: rerank_top1 返回的最佳匹配结果
+        columns: 查询结果的列名列表
+        rows: 查询结果的行数据列表
+        sql: 执行的 SQL 语句
+        task_id: 任务 ID
+        llm_cfg: llm_params() 返回的配置 dict
+
+    Returns:
+        str: 自然语言答案（降级时返回结构化 JSON）
+    """
+    update_task(task_id, stage="summarizing")
+    result_text = f"列: {json.dumps(columns, ensure_ascii=False)}\n行数: {len(rows)}\n"
+    if rows:
+        result_text += f"数据: {json.dumps(rows[:10], ensure_ascii=False, default=str)}"
+
+    user_prompt = (
+        f"用户问题：{question}\n"
+        f"数据来源 topic：{best.get('topic', '未知')}\n"
+        f"数据来源 Excel：{best.get('source_excel', '未知')}\n"
+        f"查询 SQL：{sql}\n"
+        f"查询结果：\n{result_text}"
+    )
+
+    try:
+        answer = db_utils.call_chat(
+            messages=[
+                {"role": "system", "content": SUMMARY_SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+            url=llm_cfg["url"],
+            model=llm_cfg["model"],
+            temperature=llm_cfg.get("temperature", 0.3),
+            max_tokens=llm_cfg.get("max_tokens", 2000),
+            timeout=llm_cfg.get("timeout", 120),
+        )
+        answer = answer.strip()
+        if not answer:
+            raise RuntimeError("LLM 整理返回空内容")
+        update_task(task_id, stage="done", artifacts__answer=answer, meta__answer_ok=True)
+        return answer
+    except Exception as exc:
+        # 降级：返回结构化 JSON
+        fallback = json.dumps({
+            "question": question,
+            "topic": best.get("topic"),
+            "source_excel": best.get("source_excel"),
+            "columns": columns,
+            "rows": rows,
+            "sql": sql,
+        }, ensure_ascii=False, default=str)
+        update_task(task_id, stage="done", artifacts__answer=fallback, meta__answer_ok=False,
+                     meta__error=f"答案整理失败: {exc}")
+        return fallback

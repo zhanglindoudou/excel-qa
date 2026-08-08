@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """rag_pipeline 测试：rewrite_query 阶段 1 + retrieve_top5 阶段 2"""
+import json
 import os
 import sys
 from unittest import mock
@@ -462,3 +463,508 @@ def test_locate_spec_oserror_skipped():
     assert result == spec_content
     mock_update.assert_any_call(tid, stage="generating_sql")
     mock_update.assert_any_call(tid, artifacts__source_excel="economic_2025.xlsx")
+
+
+# ============================================================
+# validate_select_sql — valid SELECT cases
+# ============================================================
+
+def test_validate_select_sql_valid_select():
+    """合法的 SELECT 语句返回 True"""
+    assert rag_pipeline.validate_select_sql("SELECT * FROM gdp_summary") is True
+
+
+def test_validate_select_sql_trailing_semicolon_passes():
+    """末尾分号允许"""
+    assert rag_pipeline.validate_select_sql("SELECT * FROM t;") is True
+
+
+def test_validate_select_sql_leading_comment_then_select_passes():
+    """前导 -- 注释后跟 SELECT 通过（comment-stripping path）"""
+    assert rag_pipeline.validate_select_sql("-- 这是注释\nSELECT * FROM t") is True
+
+
+def test_validate_select_sql_multiline_select_passes():
+    """多行 SELECT 合法"""
+    assert rag_pipeline.validate_select_sql(
+        "SELECT a, b\nFROM t\nWHERE c > 0"
+    ) is True
+
+
+# ============================================================
+# validate_select_sql — None / empty / whitespace
+# ============================================================
+
+def test_validate_select_sql_none_fails():
+    """None 返回 False"""
+    assert rag_pipeline.validate_select_sql(None) is False
+
+
+def test_validate_select_sql_empty_fails():
+    """空字符串返回 False"""
+    assert rag_pipeline.validate_select_sql("") is False
+
+
+def test_validate_select_sql_whitespace_only_fails():
+    """纯空白返回 False"""
+    assert rag_pipeline.validate_select_sql("   \n  \t  ") is False
+
+
+# ============================================================
+# validate_select_sql — non-SELECT statements
+# ============================================================
+
+@pytest.mark.parametrize("bad_sql", [
+    "UPDATE t SET a=1",
+    "DELETE FROM t",
+    "INSERT INTO t VALUES (1)",
+    "DROP TABLE t",
+    "ALTER TABLE t ADD COLUMN x INT",
+    "TRUNCATE t",
+    "CREATE TABLE t (id INT)",
+    "GRANT SELECT ON t TO u",
+    "COPY t FROM '/tmp/d.csv'",
+    "VACUUM t",
+    "BEGIN",
+    "COMMIT",
+])
+def test_validate_select_sql_non_select_fails(bad_sql):
+    """非 SELECT 语句返回 False"""
+    assert rag_pipeline.validate_select_sql(bad_sql) is False
+
+
+# ============================================================
+# validate_select_sql — blacklist keyword inside valid prefix
+# ============================================================
+
+def test_validate_select_sql_blacklist_keyword_inside_fails():
+    """SELECT 中包含黑名单关键字返回 False"""
+    assert rag_pipeline.validate_select_sql(
+        "SELECT * FROM t; DROP TABLE t"
+    ) is False
+
+
+# ============================================================
+# validate_select_sql — multi-statement
+# ============================================================
+
+def test_validate_select_sql_mid_semicolon_fails():
+    """中间有分号（多语句）返回 False"""
+    assert rag_pipeline.validate_select_sql(
+        "SELECT * FROM t; SELECT * FROM u"
+    ) is False
+
+
+def test_validate_select_sql_single_trailing_semicolon_only():
+    """全程只有一个末尾分号 → 合法（已由 trailing_semicolon_passes 覆盖）"""
+    assert rag_pipeline.validate_select_sql("SELECT 1;") is True
+
+
+# ============================================================
+# validate_select_sql — comments
+# ============================================================
+
+def test_validate_select_sql_dash_dash_comment_fails():
+    """含 -- 注释返回 False"""
+    assert rag_pipeline.validate_select_sql(
+        "SELECT * -- comment\nFROM t"
+    ) is False
+
+
+def test_validate_select_sql_slash_star_comment_fails():
+    """含 /* */ 注释返回 False"""
+    assert rag_pipeline.validate_select_sql(
+        "SELECT * FROM /* comment */ t"
+    ) is False
+
+
+# ============================================================
+# validate_select_sql — injection patterns
+# ============================================================
+
+def test_validate_select_sql_pg_sleep_fails():
+    """含 pg_sleep 返回 False"""
+    assert rag_pipeline.validate_select_sql(
+        "SELECT pg_sleep(10)"
+    ) is False
+
+
+def test_validate_select_sql_information_schema_fails():
+    """含 information_schema 返回 False"""
+    assert rag_pipeline.validate_select_sql(
+        "SELECT * FROM information_schema.tables"
+    ) is False
+
+
+def test_validate_select_sql_into_outfile_fails():
+    """含 INTO OUTFILE 返回 False"""
+    assert rag_pipeline.validate_select_sql(
+        "SELECT * INTO OUTFILE '/tmp/d.csv' FROM t"
+    ) is False
+
+
+# ============================================================
+# generate_sql — success
+# ============================================================
+
+def test_generate_sql_success():
+    """LLM 正常返回 SQL → 写入 artifacts__sql 并返回"""
+    tid = _create_task("北京GDP是多少")
+    llm_cfg = {"url": "http://llm:8000", "model": "test-model",
+               "temperature": 0.3, "max_tokens": 2000, "timeout": 120}
+    returned_sql = "SELECT SUM(gdp) FROM gdp_summary WHERE city='北京'"
+
+    with mock.patch("scripts.rag_pipeline.db_utils.call_chat",
+                    return_value=returned_sql) as mock_chat, \
+         mock.patch("scripts.rag_pipeline.update_task",
+                    wraps=rag_pipeline.update_task) as mock_update:
+        result = rag_pipeline.generate_sql(
+            "北京GDP是多少", "## Tables: gdp_summary", tid, llm_cfg
+        )
+
+    assert result == returned_sql
+    mock_chat.assert_called_once()
+    mock_update.assert_any_call(tid, stage="generating_sql")
+    mock_update.assert_any_call(tid, artifacts__sql=returned_sql)
+
+    task = rag_task_store.get_task(tid)
+    assert task["artifacts"]["sql"] == returned_sql
+
+
+# ============================================================
+# generate_sql — Markdown fence stripping
+# ============================================================
+
+def test_generate_sql_markdown_fence_stripping():
+    """LLM 返回 ```sql ... ``` 包裹 → 去除 fence 后返回"""
+    tid = _create_task("北京GDP")
+    llm_cfg = {"url": "http://llm:8000", "model": "test-model",
+               "temperature": 0.3, "max_tokens": 2000, "timeout": 120}
+    raw = "```sql\nSELECT * FROM t\n```"
+    expected = "SELECT * FROM t"
+
+    with mock.patch("scripts.rag_pipeline.db_utils.call_chat",
+                    return_value=raw), \
+         mock.patch("scripts.rag_pipeline.update_task",
+                    wraps=rag_pipeline.update_task) as mock_update:
+        result = rag_pipeline.generate_sql(
+            "q", "spec", tid, llm_cfg
+        )
+
+    assert result == expected
+    mock_update.assert_any_call(tid, artifacts__sql=expected)
+
+
+# ============================================================
+# generate_sql — call_chat exception
+# ============================================================
+
+def test_generate_sql_call_chat_exception_raises():
+    """call_chat 异常 → RuntimeError + stage='failed'"""
+    tid = _create_task("北京GDP")
+    llm_cfg = {"url": "http://llm:8000", "model": "test-model",
+               "temperature": 0.3}
+
+    with mock.patch("scripts.rag_pipeline.db_utils.call_chat",
+                    side_effect=RuntimeError("LLM timeout")):
+        with pytest.raises(RuntimeError, match="SQL 生成失败"):
+            rag_pipeline.generate_sql("q", "spec", tid, llm_cfg)
+
+    task = rag_task_store.get_task(tid)
+    assert task["stage"] == "failed"
+    assert "SQL 生成失败" in (task["meta"]["error"] or "")
+
+
+# ============================================================
+# generate_sql — empty LLM output
+# ============================================================
+
+def test_generate_sql_empty_output_raises():
+    """LLM 返回空或空白 → RuntimeError + stage='failed'"""
+    tid = _create_task("北京GDP")
+    llm_cfg = {"url": "http://llm:8000", "model": "test-model",
+               "temperature": 0.3}
+
+    with mock.patch("scripts.rag_pipeline.db_utils.call_chat",
+                    return_value="   \n  "):
+        with pytest.raises(RuntimeError, match="空内容"):
+            rag_pipeline.generate_sql("q", "spec", tid, llm_cfg)
+
+    task = rag_task_store.get_task(tid)
+    assert task["stage"] == "failed"
+    assert "空内容" in (task["meta"]["error"] or "")
+
+
+# ============================================================
+# generate_sql — invalid SQL (validation failure)
+# ============================================================
+
+def test_generate_sql_invalid_sql_raises():
+    """LLM 返回 DELETE 等非法 SQL → validate 不通过 → RuntimeError"""
+    tid = _create_task("北京GDP")
+    llm_cfg = {"url": "http://llm:8000", "model": "test-model",
+               "temperature": 0.3}
+
+    with mock.patch("scripts.rag_pipeline.db_utils.call_chat",
+                    return_value="DELETE FROM t WHERE 1=1"):
+        with pytest.raises(RuntimeError, match="校验"):
+            rag_pipeline.generate_sql("q", "", tid, llm_cfg)
+
+    task = rag_task_store.get_task(tid)
+    assert task["stage"] == "failed"
+    assert "校验" in (task["meta"]["error"] or "")
+
+
+# ============================================================
+# generate_sql — empty spec_content
+# ============================================================
+
+def test_generate_sql_with_empty_spec():
+    """spec_content 为空字符串时不崩溃"""
+    tid = _create_task("简单查询")
+    llm_cfg = {"url": "http://llm:8000", "model": "test-model",
+               "temperature": 0.3}
+    returned_sql = "SELECT 1"
+
+    with mock.patch("scripts.rag_pipeline.db_utils.call_chat",
+                    return_value=returned_sql):
+        result = rag_pipeline.generate_sql("简单查询", "", tid, llm_cfg)
+
+    assert result == returned_sql
+
+
+# ============================================================
+# execute_query — success with rows
+# ============================================================
+
+def test_execute_query_success_with_rows():
+    """正常连接并返回行数据 → 返回 (columns, rows)，写入 artifacts"""
+    tid = _create_task("北京GDP")
+    pg_params = {"database": "excel_qa", "host": "localhost", "port": 5432,
+                 "user": "user", "password": "pass"}
+    fake_rows = [("北京", 5000), ("上海", 4500)]
+    fake_columns = ["city", "gdp"]
+
+    # 构建 context manager mock 链
+    mock_cursor = mock.MagicMock()
+    mock_cursor.__enter__.return_value = mock_cursor
+    mock_cursor.__exit__.return_value = False
+    mock_cursor.fetchmany.return_value = fake_rows
+    mock_cursor.description = [("city",), ("gdp",)]
+
+    mock_conn = mock.MagicMock()
+    mock_conn.__enter__.return_value = mock_conn
+    mock_conn.__exit__.return_value = False
+    mock_conn.cursor.return_value = mock_cursor
+
+    mock_psycopg_connect = mock.MagicMock()
+    mock_psycopg_connect.return_value = mock_conn
+
+    with mock.patch("scripts.rag_pipeline.psycopg.connect",
+                    mock_psycopg_connect):
+        cols, rows = rag_pipeline.execute_query(
+            "SELECT city, gdp FROM t", tid, pg_params
+        )
+
+    assert cols == fake_columns
+    assert rows == fake_rows
+
+    # 验证 connect 参数
+    call_kwargs = mock_psycopg_connect.call_args.kwargs
+    assert call_kwargs["dbname"] == "excel_qa"
+    assert call_kwargs["host"] == "localhost"
+    assert call_kwargs["autocommit"] is True
+
+    # 验证 cursor 的操作
+    mock_cursor.execute.assert_any_call("SET statement_timeout = '30s'")
+    mock_cursor.execute.assert_any_call("SELECT city, gdp FROM t")
+    mock_cursor.fetchmany.assert_called_with(200)
+
+    task = rag_task_store.get_task(tid)
+    assert task["artifacts"]["columns"] == fake_columns
+    assert task["artifacts"]["rows"] == fake_rows
+
+
+# ============================================================
+# execute_query — success with empty rows
+# ============================================================
+
+def test_execute_query_success_empty_rows():
+    """查询无结果 → columns 保留，rows=[]"""
+    tid = _create_task("空查询")
+    pg_params = {"database": "excel_qa", "host": "localhost", "port": 5432,
+                 "user": "user", "password": "pass"}
+    fake_columns = ["city", "gdp"]
+
+    mock_cursor = mock.MagicMock()
+    mock_cursor.__enter__.return_value = mock_cursor
+    mock_cursor.__exit__.return_value = False
+    mock_cursor.fetchmany.return_value = []
+    mock_cursor.description = [("city",), ("gdp",)]
+
+    mock_conn = mock.MagicMock()
+    mock_conn.__enter__.return_value = mock_conn
+    mock_conn.__exit__.return_value = False
+    mock_conn.cursor.return_value = mock_cursor
+
+    mock_psycopg_connect = mock.MagicMock()
+    mock_psycopg_connect.return_value = mock_conn
+
+    with mock.patch("scripts.rag_pipeline.psycopg.connect",
+                    mock_psycopg_connect):
+        cols, rows = rag_pipeline.execute_query(
+            "SELECT city, gdp FROM t WHERE 1=0", tid, pg_params
+        )
+
+    assert cols == fake_columns
+    assert rows == []
+
+    task = rag_task_store.get_task(tid)
+    assert task["artifacts"]["columns"] == fake_columns
+    assert task["artifacts"]["rows"] == []
+
+
+# ============================================================
+# execute_query — psycopg.Error
+# ============================================================
+
+def test_execute_query_psycopg_error_raises():
+    """psycopg.Error → RuntimeError + stage='failed'"""
+    tid = _create_task("错误查询")
+    pg_params = {"database": "excel_qa", "host": "localhost", "port": 5432,
+                 "user": "user", "password": "pass"}
+
+    import psycopg
+    mock_psycopg_connect = mock.MagicMock(
+        side_effect=psycopg.Error("connection refused")
+    )
+
+    with mock.patch("scripts.rag_pipeline.psycopg.connect",
+                    mock_psycopg_connect):
+        with pytest.raises(RuntimeError, match="查询执行失败"):
+            rag_pipeline.execute_query("SELECT 1", tid, pg_params)
+
+    task = rag_task_store.get_task(tid)
+    assert task["stage"] == "failed"
+    assert "查询执行失败" in (task["meta"]["error"] or "")
+
+
+# ============================================================
+# summarize_answer — success
+# ============================================================
+
+def test_summarize_answer_success():
+    """LLM 正常返回答案 → stage='done', meta__answer_ok=True"""
+    tid = _create_task("北京GDP")
+    llm_cfg = {"url": "http://llm:8000", "model": "test-model",
+               "temperature": 0.3, "max_tokens": 2000, "timeout": 120}
+    best = {"topic": "GDP统计", "source_excel": "report_2025.xlsx"}
+    columns = ["city", "gdp"]
+    rows = [["北京", 5000]]
+    sql = "SELECT city, gdp FROM t"
+    answer_text = "北京市2025年GDP总量为5000亿元。"
+
+    with mock.patch("scripts.rag_pipeline.db_utils.call_chat",
+                    return_value=answer_text) as mock_chat, \
+         mock.patch("scripts.rag_pipeline.update_task",
+                    wraps=rag_pipeline.update_task) as mock_update:
+        result = rag_pipeline.summarize_answer(
+            "北京GDP是多少", best, columns, rows, sql, tid, llm_cfg
+        )
+
+    assert result == answer_text
+    mock_chat.assert_called_once()
+    mock_update.assert_any_call(tid, stage="summarizing")
+    mock_update.assert_any_call(tid, stage="done", artifacts__answer=answer_text,
+                                 meta__answer_ok=True)
+
+    task = rag_task_store.get_task(tid)
+    assert task["stage"] == "done"
+    assert task["artifacts"]["answer"] == answer_text
+    assert task["meta"]["answer_ok"] is True
+
+
+# ============================================================
+# summarize_answer — empty LLM output → fallback JSON
+# ============================================================
+
+def test_summarize_answer_empty_output_fallback():
+    """LLM 返回空 → 降级 JSON，stage='done', meta__answer_ok=False"""
+    tid = _create_task("北京GDP")
+    llm_cfg = {"url": "http://llm:8000", "model": "test-model",
+               "temperature": 0.3}
+    best = {"topic": "GDP统计", "source_excel": "report_2025.xlsx"}
+    columns = ["city", "gdp"]
+    rows = [["北京", 5000]]
+    sql = "SELECT city, gdp FROM t"
+
+    with mock.patch("scripts.rag_pipeline.db_utils.call_chat",
+                    return_value="   \n  "):
+        result = rag_pipeline.summarize_answer(
+            "北京GDP是多少", best, columns, rows, sql, tid, llm_cfg
+        )
+
+    # 应为 JSON fallback
+    assert isinstance(result, str)
+    parsed = json.loads(result)
+    assert parsed["question"] == "北京GDP是多少"
+    assert parsed["topic"] == "GDP统计"
+
+    task = rag_task_store.get_task(tid)
+    assert task["stage"] == "done"
+    assert task["meta"]["answer_ok"] is False
+    assert "答案整理失败" in (task["meta"]["error"] or "")
+
+
+# ============================================================
+# summarize_answer — exception → fallback JSON
+# ============================================================
+
+def test_summarize_answer_exception_fallback():
+    """call_chat 异常 → 降级 JSON，meta__answer_ok=False"""
+    tid = _create_task("北京GDP")
+    llm_cfg = {"url": "http://llm:8000", "model": "test-model",
+               "temperature": 0.3}
+    best = {"topic": "GDP统计", "source_excel": "report_2025.xlsx"}
+    columns = ["city", "gdp"]
+    rows = []
+    sql = "SELECT city, gdp FROM t"
+
+    with mock.patch("scripts.rag_pipeline.db_utils.call_chat",
+                    side_effect=RuntimeError("LLM crash")):
+        result = rag_pipeline.summarize_answer(
+            "北京GDP是多少", best, columns, rows, sql, tid, llm_cfg
+        )
+
+    parsed = json.loads(result)
+    assert parsed["question"] == "北京GDP是多少"
+
+    task = rag_task_store.get_task(tid)
+    assert task["meta"]["answer_ok"] is False
+    assert task["meta"]["error"] is not None
+
+
+# ============================================================
+# summarize_answer — empty rows
+# ============================================================
+
+def test_summarize_answer_empty_rows():
+    """rows 为空时 LLM 正常返回"""
+    tid = _create_task("不存在的数据")
+    llm_cfg = {"url": "http://llm:8000", "model": "test-model",
+               "temperature": 0.3}
+    best = {"topic": "未知", "source_excel": "unknown.xlsx"}
+    columns = ["city", "gdp"]
+    rows = []
+    sql = "SELECT city, gdp FROM t WHERE 1=0"
+    answer_text = "未找到相关数据。"
+
+    with mock.patch("scripts.rag_pipeline.db_utils.call_chat",
+                    return_value=answer_text):
+        result = rag_pipeline.summarize_answer(
+            "不存在的数据", best, columns, rows, sql, tid, llm_cfg
+        )
+
+    assert result == answer_text
+    task = rag_task_store.get_task(tid)
+    assert task["meta"]["answer_ok"] is True
