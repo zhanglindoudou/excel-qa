@@ -1229,7 +1229,7 @@ git commit -m "feat: HTTP /ask 与 /ask/result 异步问答端点"
 **文件：**
 - 创建：`.opencode/skills/excel-smart-qa-search/tests/test_rerank_client.py`
 
-- [ ] **步骤 1：创建 test_rerank_client.py**
+- [x] **步骤 1：创建 test_rerank_client.py**
 
 ```python
 # -*- coding: utf-8 -*-
@@ -1296,7 +1296,7 @@ def test_rerank_http_error_raises_error():
             rerank(query="test", documents=["d"], url="http://localhost:8081")
 ```
 
-- [ ] **步骤 2：运行测试验证失败（rerank_client 已存在，应全部通过）**
+- [x] **步骤 2：运行测试验证失败（rerank_client 已存在，应全部通过）**
 
 ```bash
 cd .opencode/skills/excel-smart-qa-search && python -m pytest tests/test_rerank_client.py -v
@@ -1304,7 +1304,7 @@ cd .opencode/skills/excel-smart-qa-search && python -m pytest tests/test_rerank_
 
 预期：3 passed
 
-- [ ] **步骤 3：提交**
+- [x] **步骤 3：提交**
 
 ```bash
 git add .opencode/skills/excel-smart-qa-search/tests/test_rerank_client.py

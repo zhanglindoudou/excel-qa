@@ -139,15 +139,31 @@
 
 ## Task 9: test_rerank_client.py 单元测试 (task 4.2)
 
-- **当前阶段**: `implementing`
+- **当前阶段**: `checkoff`（测试已随 Task 2 创建并提交，无新代码，直接验证勾选）
 - **review_mode**: standard
 - **plan task**: "Task 9: test_rerank_client.py 单元测试 (task 4.2)"
 - **openspec task**: "4.2"（tasks.md）
 - **BASE**: c2b6271
+- **model**: 默认（无 model 选择参数）
+- **实现提交**: 无（文件已随 Task 2 提交 18047ab；plan 步骤 3 的 "test: rerank_client 单元测试" commit 无需另建）
+- **RED/GREEN 证据**: 既有 11 个测试全绿（11 passed in 0.02s），覆盖 plan 要求的正常排序/空 results 抛 RerankError/URLError 抛 RerankError 及更多（score 字段回退、data 字段回退、URL 拼接、请求体、自定义 model 等）
+- **已通过审查阶段**: 无独立 review（纯测试任务且测试已存在；Task 2 review 已覆盖 rerank_client 测试质量）
+- **审查-修复轮次**: 0
+- **结论**: complete
+
+---
+
+## Task 10: test_rag_qa.py 流水线单元测试 (task 4.1)
+
+- **当前阶段**: `implementing`
+- **review_mode**: standard
+- **plan task**: "Task 10: test_rag_qa.py 流水线单元测试 (task 4.1)"
+- **openspec task**: "4.1"（tasks.md）
+- **BASE**: 3a6acd6
 - **model**: 默认（无 model 选择参数）
 - **实现提交**: 待派发
 - **RED/GREEN 证据**: 待回报
 - **已通过审查阶段**: 无
 - **未解决反馈**: 无
 - **审查-修复轮次**: 0
-- **风险信号**: 待 implementer 自报（既有 rerank_client.py 的补充单元测试）
+- **风险信号**: 待 implementer 自报（流水线降级矩阵测试，mock LLM/rerank/DB）
