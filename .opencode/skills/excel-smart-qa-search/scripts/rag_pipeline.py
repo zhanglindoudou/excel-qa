@@ -10,6 +10,8 @@ import re
 
 import psycopg
 
+import os as _os
+
 from scripts import db_utils
 from scripts.rag_task_store import update_task
 
@@ -94,3 +96,82 @@ def retrieve_top5(query, dataset, task_id, pg_params, embed_cfg):
         raise RuntimeError("无相关命中：向量检索 top-5 结果为空")
     update_task(task_id, artifacts__candidates=candidates)
     return candidates
+
+
+def rerank_top1(candidates, query, task_id, rerank_cfg):
+    """阶段 3：rerank 重排序取 top-1（Design Doc §5.2 + §6 降级：失败用向量 top-1）。
+
+    Args:
+        candidates: retrieve_top5 返回的候选列表
+        query: 改写后的查询文本
+        task_id: 任务 ID
+        rerank_cfg: rerank_params() 返回的配置 dict
+
+    Returns:
+        dict: 最佳匹配结果（candidates 中的一项），含 topic/content/source_excel 等字段
+    """
+    update_task(task_id, stage="reranking")
+    documents = [c["content"] for c in candidates]
+
+    try:
+        from scripts.rerank_client import rerank, RerankError
+
+        scored = rerank(
+            query=query,
+            documents=documents,
+            url=rerank_cfg["url"],
+            model=rerank_cfg["model"],
+        )
+        best_index = scored[0]["index"]
+        best = candidates[best_index]
+        update_task(task_id, artifacts__best=best, meta__rerank_used=True)
+        return best
+    except (RerankError, Exception):
+        # 降级：使用向量检索 top-1
+        best = candidates[0]
+        update_task(task_id, artifacts__best=best, meta__rerank_used=False)
+        return best
+
+
+def locate_spec(candidates, task_id):
+    """阶段 4：按命中 chunk 的 source_excel 定位数据库说明书（Design Doc §5.5）。
+
+    查找规则：
+    1. 从 candidates 中提取 source_excel 文件名（不含扩展名）
+    2. 在 skill 根目录的 data/{dataset_id}/ 下查找 database-spec.md
+    3. 若未找到，尝试 data/{source_excel_name}/ 路径
+
+    Args:
+        candidates: 检索候选结果列表
+        task_id: 任务 ID
+
+    Returns:
+        str: database-spec.md 的完整内容，未找到时返回空字符串
+    """
+    update_task(task_id, stage="generating_sql")
+    # skill 根目录：scripts/ 的父目录
+    _skill_root = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    spec_content = ""
+
+    for c in candidates:
+        dataset_id = c.get("dataset_id", "")
+        source_file = c.get("source_excel", "")
+        # 候选路径 1：data/{dataset_id}/database-spec.md
+        paths_to_try = []
+        if dataset_id:
+            paths_to_try.append(_os.path.join(_skill_root, "data", dataset_id, "database-spec.md"))
+        # 候选路径 2：data/{source_excel 去扩展名}/database-spec.md
+        if source_file:
+            stem = source_file.rsplit(".", 1)[0] if "." in source_file else source_file
+            paths_to_try.append(_os.path.join(_skill_root, "data", stem, "database-spec.md"))
+        for p in paths_to_try:
+            if _os.path.exists(p):
+                try:
+                    with open(p, encoding="utf-8") as f:
+                        content = f.read()
+                    if content.strip():
+                        update_task(task_id, artifacts__source_excel=source_file)
+                        return content
+                except OSError:
+                    continue
+    return ""

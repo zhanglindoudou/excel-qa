@@ -260,3 +260,205 @@ def test_retrieve_top5_does_not_crash_on_reimport():
 
     assert result1 == SAMPLE_CANDIDATES
     assert result2 == SAMPLE_CANDIDATES
+
+
+# ============================================================
+# rerank_top1 — 成功路径
+# ============================================================
+
+def test_rerank_top1_success():
+    """Rerank 返回 scored list → 选择最高分候选，标记 meta__rerank_used=True"""
+    from scripts.rerank_client import RerankError  # noqa: F401 — needed for clarity
+    tid = _create_task("北京今年GDP")
+    rerank_cfg = {"url": "http://rerank:7000", "model": "test-rerank"}
+    query = "北京市 2025 年 GDP 总量"
+
+    # Rerank returns: index 1 has highest score (0.95), index 0 has 0.72
+    scored = [
+        {"index": 1, "score": 0.95},
+        {"index": 0, "score": 0.72},
+    ]
+
+    with mock.patch("scripts.rerank_client.rerank", return_value=scored), \
+         mock.patch("scripts.rag_pipeline.update_task",
+                    wraps=rag_pipeline.update_task) as mock_update:
+        result = rag_pipeline.rerank_top1(SAMPLE_CANDIDATES, query, tid, rerank_cfg)
+
+    assert result == SAMPLE_CANDIDATES[1]
+
+    mock_update.assert_any_call(tid, stage="reranking")
+    mock_update.assert_any_call(tid, artifacts__best=SAMPLE_CANDIDATES[1],
+                                meta__rerank_used=True)
+
+    task = rag_task_store.get_task(tid)
+    assert task["artifacts"]["best"] == SAMPLE_CANDIDATES[1]
+    assert task["meta"]["rerank_used"] is True
+
+
+# ============================================================
+# rerank_top1 — RerankError 降级
+# ============================================================
+
+def test_rerank_top1_degrade_on_rerank_error():
+    """Rerank 抛出 RerankError → 降级使用 candidates[0]，meta__rerank_used=False"""
+    from scripts.rerank_client import RerankError
+    tid = _create_task("北京今年GDP")
+    rerank_cfg = {"url": "http://rerank:7000", "model": "test-rerank"}
+    query = "北京市 2025 年 GDP 总量"
+
+    with mock.patch("scripts.rerank_client.rerank",
+                    side_effect=RerankError("rerank service down")), \
+         mock.patch("scripts.rag_pipeline.update_task",
+                    wraps=rag_pipeline.update_task) as mock_update:
+        result = rag_pipeline.rerank_top1(SAMPLE_CANDIDATES, query, tid, rerank_cfg)
+
+    assert result == SAMPLE_CANDIDATES[0]
+
+    mock_update.assert_any_call(tid, stage="reranking")
+    mock_update.assert_any_call(tid, artifacts__best=SAMPLE_CANDIDATES[0],
+                                meta__rerank_used=False)
+
+    task = rag_task_store.get_task(tid)
+    assert task["artifacts"]["best"] == SAMPLE_CANDIDATES[0]
+    assert task["meta"]["rerank_used"] is False
+
+
+# ============================================================
+# rerank_top1 — 通用异常降级
+# ============================================================
+
+def test_rerank_top1_degrade_on_generic_exception():
+    """Rerank 抛出通用 RuntimeError → 降级使用 candidates[0]，meta__rerank_used=False"""
+    tid = _create_task("北京今年GDP")
+    rerank_cfg = {"url": "http://rerank:7000", "model": "test-rerank"}
+    query = "北京市 2025 年 GDP 总量"
+
+    with mock.patch("scripts.rerank_client.rerank",
+                    side_effect=RuntimeError("network timeout")), \
+         mock.patch("scripts.rag_pipeline.update_task",
+                    wraps=rag_pipeline.update_task) as mock_update:
+        result = rag_pipeline.rerank_top1(SAMPLE_CANDIDATES, query, tid, rerank_cfg)
+
+    assert result == SAMPLE_CANDIDATES[0]
+
+    mock_update.assert_any_call(tid, stage="reranking")
+    mock_update.assert_any_call(tid, artifacts__best=SAMPLE_CANDIDATES[0],
+                                meta__rerank_used=False)
+
+    task = rag_task_store.get_task(tid)
+    assert task["meta"]["rerank_used"] is False
+
+
+# ============================================================
+# locate_spec — 辅助：计算 skill 根路径
+# ============================================================
+
+def _skill_root():
+    """返回 skill 根目录，与 locate_spec 内部计算方式一致。"""
+    return os.path.dirname(os.path.dirname(os.path.abspath(rag_pipeline.__file__)))
+
+
+# ============================================================
+# locate_spec — 通过 dataset_id 路径找到
+# ============================================================
+
+def test_locate_spec_found_via_dataset_id():
+    """第一个 candidate 的 dataset_id 路径存在 → 返回 spec 内容"""
+    tid = _create_task("北京GDP")
+    spec_content = "# Database Spec for ds1\n\n## Tables\n- gdp_summary\n"
+
+    root = _skill_root()
+    ds1_path = os.path.join(root, "data", "ds1", "database-spec.md")
+
+    def mock_exists(p):
+        return p == ds1_path
+
+    with mock.patch("os.path.exists", side_effect=mock_exists), \
+         mock.patch("builtins.open", mock.mock_open(read_data=spec_content)), \
+         mock.patch("scripts.rag_pipeline.update_task",
+                    wraps=rag_pipeline.update_task) as mock_update:
+        result = rag_pipeline.locate_spec(SAMPLE_CANDIDATES, tid)
+
+    assert result == spec_content
+    mock_update.assert_any_call(tid, stage="generating_sql")
+    mock_update.assert_any_call(tid, artifacts__source_excel="report_2025.xlsx")
+
+    task = rag_task_store.get_task(tid)
+    assert task["artifacts"]["source_excel"] == "report_2025.xlsx"
+
+
+# ============================================================
+# locate_spec — 通过 source_excel stem 路径找到
+# ============================================================
+
+def test_locate_spec_found_via_source_excel_stem():
+    """dataset_id 路径不存在，source_excel stem 路径存在 → 返回 spec 内容"""
+    tid = _create_task("北京GDP")
+    spec_content = "# Database Spec for report_2025\n"
+
+    root = _skill_root()
+    ds1_path = os.path.join(root, "data", "ds1", "database-spec.md")
+    stem_path = os.path.join(root, "data", "report_2025", "database-spec.md")
+
+    def mock_exists(p):
+        return p == stem_path  # ds1_path 不存在，stem_path 存在
+
+    with mock.patch("os.path.exists", side_effect=mock_exists), \
+         mock.patch("builtins.open", mock.mock_open(read_data=spec_content)), \
+         mock.patch("scripts.rag_pipeline.update_task",
+                    wraps=rag_pipeline.update_task) as mock_update:
+        result = rag_pipeline.locate_spec(SAMPLE_CANDIDATES, tid)
+
+    assert result == spec_content
+    mock_update.assert_any_call(tid, artifacts__source_excel="report_2025.xlsx")
+
+
+# ============================================================
+# locate_spec — 未找到
+# ============================================================
+
+def test_locate_spec_not_found_returns_empty():
+    """所有候选路径都不存在 → 返回空字符串"""
+    tid = _create_task("北京GDP")
+
+    with mock.patch("os.path.exists", return_value=False), \
+         mock.patch("scripts.rag_pipeline.update_task",
+                    wraps=rag_pipeline.update_task) as mock_update:
+        result = rag_pipeline.locate_spec(SAMPLE_CANDIDATES, tid)
+
+    assert result == ""
+    mock_update.assert_any_call(tid, stage="generating_sql")
+
+
+# ============================================================
+# locate_spec — OSError 跳过
+# ============================================================
+
+def test_locate_spec_oserror_skipped():
+    """读取 spec 文件时抛出 OSError → 跳过该路径，继续尝试下一个"""
+    tid = _create_task("北京GDP")
+    spec_content = "# Spec from ds2 candidate\n"
+
+    root = _skill_root()
+    ds1_path = os.path.join(root, "data", "ds1", "database-spec.md")
+    ds2_path = os.path.join(root, "data", "ds2", "database-spec.md")
+
+    def mock_exists(p):
+        return p in (ds1_path, ds2_path)
+
+    m_open = mock.mock_open(read_data=spec_content)
+
+    def mock_open_side_effect(path, *args, **kwargs):
+        if path == ds1_path:
+            raise OSError("Permission denied")
+        return m_open()
+
+    with mock.patch("os.path.exists", side_effect=mock_exists), \
+         mock.patch("builtins.open", side_effect=mock_open_side_effect), \
+         mock.patch("scripts.rag_pipeline.update_task",
+                    wraps=rag_pipeline.update_task) as mock_update:
+        result = rag_pipeline.locate_spec(SAMPLE_CANDIDATES, tid)
+
+    assert result == spec_content
+    mock_update.assert_any_call(tid, stage="generating_sql")
+    mock_update.assert_any_call(tid, artifacts__source_excel="economic_2025.xlsx")
