@@ -9,8 +9,11 @@ from fastapi.responses import StreamingResponse
 
 from app.config import settings
 from app.ingest_service import run_ingest
+from app.logging_config import get_logger
 from app.sse import sse_stream
 from app.task_store import TaskStore
+
+logger = get_logger(__name__)
 
 router = APIRouter(prefix="/api/ingest")
 store = TaskStore(settings.redis_url)
@@ -31,6 +34,8 @@ async def create_ingest(file: UploadFile = File(...), dataset: str = Form(...)):
     path = os.path.join(upload_dir, f"{tid}{ext}")
     with open(path, "wb") as f:
         f.write(await file.read())
+    logger.info("上传入库 task=%s dataset=%s file=%s size=%s -> %s",
+                tid, dataset, file.filename, os.path.getsize(path), path)
     threading.Thread(target=lambda: asyncio.run(run_ingest(tid, dataset, path, file.filename, store)),
                      daemon=True).start()
     return {"task_id": tid}

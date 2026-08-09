@@ -13,5 +13,6 @@ class Settings:
     llm_temperature: float = float(os.getenv("LLM_TEMPERATURE", "0.2"))
     embed_url: str = os.getenv("EMBED_URL", "http://flm-embed:8006")
     embed_model: str = os.getenv("EMBED_MODEL", "embed-gemma:300m")
+    log_level: str = os.getenv("LOG_LEVEL", "info").strip().lower()
 
 settings = Settings()

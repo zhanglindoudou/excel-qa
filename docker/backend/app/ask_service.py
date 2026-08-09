@@ -5,7 +5,10 @@ import time
 
 from app.config import settings
 from app.llm_client import chat
+from app.logging_config import get_logger
 from app.task_store import TaskStore
+
+logger = get_logger(__name__)
 
 # 注入 search skill 路径
 sys.path.insert(0, settings.skill_search)
@@ -96,19 +99,26 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
     t.start()
 
     try:
+        logger.info("问答开始 task=%s dataset=%r query=%s", task_id, dataset, question[:100])
         rewritten = rag_pipeline.rewrite_query(question, task_id, llm_cfg)
+        logger.debug("rewrite: %s", rewritten[:200])
         candidates = rag_pipeline.retrieve_top5(rewritten, dataset, task_id, pg_params, embed_cfg)
+        logger.info("检索命中 %s 条（dataset=%r）", len(candidates), dataset)
         best = rag_pipeline.rerank_top1(candidates, rewritten, task_id, rerank_cfg)
         schema = resolve_schema(dataset, best)
+        logger.info("rerank best topic=%s -> schema=%s", best.get("topic"), schema)
         spec = rag_pipeline.locate_spec(candidates, task_id, minio_cfg)
         all_tables = sorted({tb for c in candidates for tb in (c.get("tables") or [])})
         sql = rag_pipeline.generate_sql(rewritten, spec, task_id, llm_cfg,
                                         schema=schema, tables=all_tables)
+        logger.info("SQL 生成: %s", sql[:300].replace("\n", " "))
         try:
             columns, rows = rag_pipeline.execute_query(sql, task_id, pg_params,
                                                        tables=all_tables, schema=schema)
+            logger.info("SQL 执行成功 rows=%s", len(rows))
         except Exception as exc:
             # SQL 执行失败（表/列不存在等）：返回错误信息，不编造答案
+            logger.warning("SQL 执行失败（无数据规则）: %s", exc)
             store.update(task_id, stage="done", status="success",
                          meta={"no_data": True, "no_data_reason": str(exc)},
                          artifacts={"answer": "未找到相关数据：查询未能执行（" + str(exc)[:200] + "）",
@@ -118,6 +128,7 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
             return
         if not rows:
             # 查询成功但无数据：直接返回未找到，不调 LLM 总结（防编造）
+            logger.info("查询 0 行（无数据规则），不调用总结")
             store.update(task_id, stage="done", status="success",
                          meta={"no_data": True},
                          artifacts={"answer": "未找到相关数据：在已入库的数据集中没有检索到与问题匹配的数据。",
@@ -126,11 +137,14 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                                     "topic": best.get("topic"), "dataset_id": schema})
             return
         answer = rag_pipeline.summarize_answer(rewritten, best, columns, rows, sql, task_id, llm_cfg)
+        logger.info("问答完成 task=%s answer=%s", task_id, answer[:100].replace("\n", " "))
         store.update(task_id, stage="done", status="success",
                      artifacts={"answer": answer, "sql": sql, "columns": json_safe(columns),
                                 "rows": json_safe(rows), "source_excel": best.get("source_excel"),
                                 "topic": best.get("topic"), "dataset_id": schema})
     except Exception as exc:
+        logger.error("问答失败 task=%s: %s\n%s", task_id, exc,
+                     __import__("traceback").format_exc())
         store.update(task_id, stage="failed", status="error", error=str(exc))
     finally:
         stop.set()

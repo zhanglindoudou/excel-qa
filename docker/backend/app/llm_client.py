@@ -4,6 +4,9 @@ import re
 import httpx
 
 from app.config import settings
+from app.logging_config import get_logger
+
+logger = get_logger(__name__)
 
 
 class LLMError(RuntimeError):
@@ -59,6 +62,9 @@ def chat(system: str, user: str, *, url: str | None = None,
     key = api_key or settings.llm_api_key
     if key:
         headers["Authorization"] = f"Bearer {key}"
+    import time as _time
+    t0 = _time.time()
+    logger.debug("LLM 调用 model=%s json_mode=%s 输入%sb", model or settings.llm_model, json_mode, len(user))
     try:
         resp = httpx.post(base + "/chat/completions", json=body,
                           headers=headers, timeout=180)
@@ -66,6 +72,9 @@ def chat(system: str, user: str, *, url: str | None = None,
         content = resp.json()["choices"][0]["message"]["content"].strip()
         if json_mode:
             content = _strip_markdown_fence(content)
+        logger.debug("LLM 返回 耗时%.1fs 长度%sb", _time.time() - t0, len(content))
         return content
     except Exception as exc:
+        logger.error("LLM 调用失败 耗时%.1fs url=%s: %s",
+                     _time.time() - t0, base, exc)
         raise LLMError(f"LLM 调用失败: {exc}") from exc

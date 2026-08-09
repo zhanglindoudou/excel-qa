@@ -8,7 +8,10 @@ from jsonschema import Draft202012Validator
 
 from app.config import settings
 from app.llm_client import chat
+from app.logging_config import get_logger
 from app.task_store import TaskStore
+
+logger = get_logger(__name__)
 
 STAGES = ["parsing", "analyzing1", "validating1", "analyzing2",
           "validating2", "materializing", "vectorizing"]
@@ -224,10 +227,24 @@ def run_script(args: list[str], cwd: str, timeout: int = 600, check: bool = True
     若 check=False，即使失败也返回 stdout+stderr（合并且去空白首尾），
     使调用方能同时拿到脚本的正常输出和错误信息（用于校验/merge 容错循环）。
     """
-    proc = subprocess.run(
-        ["python3", "-m", *args],
-        cwd=cwd, capture_output=True, text=True, timeout=timeout,
-    )
+    import time as _time
+    cmd = "python3 -m " + " ".join(args)
+    t0 = _time.time()
+    logger.debug("run_script 开始: %s (cwd=%s)", cmd, cwd)
+    try:
+        proc = subprocess.run(
+            ["python3", "-m", *args],
+            cwd=cwd, capture_output=True, text=True, timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        logger.error("run_script 超时(%ss): %s", timeout, cmd)
+        raise
+    elapsed = _time.time() - t0
+    if proc.returncode != 0:
+        logger.error("run_script 失败 rc=%s 耗时%.1fs: %s\n--- stderr ---\n%s",
+                     proc.returncode, elapsed, cmd, proc.stderr[-2000:])
+    else:
+        logger.debug("run_script 成功 rc=0 耗时%.1fs: %s", elapsed, cmd)
     if check and proc.returncode != 0:
         raise RuntimeError(f"脚本失败 {args}: {proc.stderr[-800:]}")
     if not check:
@@ -291,6 +308,9 @@ def build_analysis1_field_context(a1_path: str) -> str:
 
 
 async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: str, store: TaskStore):
+    import time as _time
+    t_start = _time.time()
+    logger.info("入库开始 task=%s dataset=%s file=%s", task_id, dataset, upload_name)
     skill = settings.skill_old
     work = os.path.join(settings.work_dir, dataset)
     assets = os.path.join(settings.assets_dir, dataset)
@@ -301,11 +321,13 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
     try:
         # ① 解析
         store.update(task_id, stage="parsing")
+        logger.info("阶段 parsing: 解析 Excel 结构")
         run_script(["scripts.parse_excel", "--input", excel_path,
                     "--outdir", settings.work_dir, "--name", dataset], cwd=skill)
 
         # ② 分析1（LLM）
         store.update(task_id, stage="analyzing1")
+        logger.info("阶段 analyzing1: LLM 生成业务分析")
         template = open(os.path.join(skill, "prompts", "分析1.prompt.md"), encoding="utf-8").read()
         struct = json.load(open(structure, encoding="utf-8"))
         a1_schema = os.path.join(skill, "templates", "schema_analysis1.json")
@@ -315,15 +337,18 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
 
         # ③ 校验 + 修正循环（含 jsonschema 格式校验，防 LLM 英文键假通过）
         store.update(task_id, stage="validating1", meta={"fix_rounds": 0})
+        logger.info("阶段 validating1: 逻辑校验与修正")
         a1_schema = os.path.join(skill, "templates", "schema_analysis1.json")
         await _fix_loop(skill, work, structure, a1, "分析1", store, task_id, schema_path=a1_schema)
 
         # ④ 分析2 四步 + merge + render
         store.update(task_id, stage="analyzing2")
+        logger.info("阶段 analyzing2: 说明书/schema/Chunk 生成")
         a2_path = await _run_analysis2(skill, work, structure, a1, store, task_id)
 
         # ⑤ 一致性校验 + 修正循环（≤3 轮）
         store.update(task_id, stage="validating2")
+        logger.info("阶段 validating2: 知识资产一致性校验")
         for v_round in range(1, _MAX_FIX_ROUNDS + 1):
             out = run_script(["scripts.validate_assets", "--structure", structure,
                               "--analysis1", a1, "--analysis2", a2_path,
@@ -331,7 +356,9 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
                               "--out", os.path.join(assets, "校验报告.md")],
                              cwd=skill, check=False)
             if "error=0" in out or "错误数: 0" in out:
+                logger.info("validating2 通过（第 %s 轮）", v_round)
                 break
+            logger.warning("validating2 第 %s 轮发现错误，LLM 修正 analysis2 并重渲染", v_round)
             # 有 error：读校验报告错误清单，让 LLM 修正 analysis2 对应部分
             report = open(os.path.join(assets, "校验报告.md"), encoding="utf-8").read()
             fix = open(os.path.join(skill, "prompts", "修正.prompt.md"), encoding="utf-8").read()
@@ -352,11 +379,13 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
 
         # ⑥ 落地
         store.update(task_id, stage="materializing")
+        logger.info("阶段 materializing: PG 入库 + MinIO 上传 + 关联关系")
         run_script(["scripts.materialize", "--dataset", dataset, "--excel", excel_path,
                     "--assets-dir", os.path.join(settings.assets_dir, dataset)], cwd=skill)
 
         # ⑦ 向量化
         store.update(task_id, stage="vectorizing")
+        logger.info("阶段 vectorizing: Chunk 向量化入 pgvector")
         run_script(["scripts.vectorize_chunks", "--dataset", dataset,
                     "--assets-dir", os.path.join(settings.assets_dir, dataset),
                     "--embed-url", settings.embed_url,
@@ -365,8 +394,14 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
         # ⑧ 触发 opencode 审核（异步，失败不阻断）
         await _trigger_audit(dataset)
 
+        elapsed = _time.time() - t_start
         store.update(task_id, stage="done", status="success")
+        logger.info("入库成功 task=%s dataset=%s 总耗时%.1fs", task_id, dataset, elapsed)
     except Exception as exc:
+        elapsed = _time.time() - t_start
+        logger.error("入库失败 task=%s dataset=%s 耗时%.1fs: %s\n%s",
+                     task_id, dataset, elapsed, exc,
+                     __import__("traceback").format_exc())
         store.update(task_id, stage="failed", status="error", error=str(exc))
 
 
@@ -394,8 +429,12 @@ async def _fix_loop(skill, work, structure, target, label, store, task_id, schem
             error_lines.append(_extract_error_lines(out))
 
         if not error_lines:  # 无任何错误
+            logger.info("%s 校验通过（第 %s 轮，无错误）", label, round_no)
             return
 
+        logger.warning("%s 第 %s/%s 轮校验失败：%s",
+                       label, round_no, _MAX_FIX_ROUNDS,
+                       " | ".join(error_lines)[:500])
         template = open(os.path.join(skill, "prompts", "修正.prompt.md"), encoding="utf-8").read()
         current = open(target, encoding="utf-8").read()
         # 实际模板占位符为 {错误清单 JSON}，无 {分析结果}，故追加分析结果到 prompt 末尾
@@ -435,6 +474,7 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
     field_context = build_analysis1_field_context(a1)
     for p in parts:
         part_file = os.path.join(work, f"analysis2-{p}-part.json")
+        logger.info("analysis2 part %s: LLM 生成", p)
         template = open(os.path.join(skill, "prompts", prompts[p]), encoding="utf-8").read()
         user_prompt = template + field_context + _JSON_INSTRUCTION
         text = chat("你是数据知识资产生成专家", user_prompt, json_mode=True)
@@ -445,7 +485,10 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
                               "--data", part_file, "--structure", structure,
                               "--analysis1", a1], cwd=skill, check=False)
             if _error_count(out) == 0:
+                logger.info("analysis2 part %s 校验通过（第 %s 轮）", p, round_no)
                 break
+            logger.warning("analysis2 part %s 第 %s/%s 轮校验失败：%s",
+                           p, round_no, _MAX_FIX_ROUNDS, _extract_error_lines(out)[:500])
             fix = open(os.path.join(skill, "prompts", "修正.prompt.md"), encoding="utf-8").read()
             current = open(part_file, encoding="utf-8").read()
             # 实际模板占位符为 {错误清单 JSON}，无 {分析结果}，故追加分析结果到 prompt 末尾
@@ -475,8 +518,11 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
                          cwd=skill, check=False)
         if "analysis2 已合并" in out:
             merge_ok = True
+            logger.info("analysis2 merge 成功（第 %s 轮）", m_round)
             break
         # merge 失败（stderr 含 jsonschema 错误）→ 重写 fields part
+        logger.warning("analysis2 merge 第 %s/%s 轮失败：%s",
+                       m_round, _MAX_FIX_ROUNDS, out[:500])
         fields_part_file = os.path.join(work, "analysis2-fields-part.json")
         fix = open(os.path.join(skill, "prompts", "修正.prompt.md"), encoding="utf-8").read()
         current = open(fields_part_file, encoding="utf-8").read()
