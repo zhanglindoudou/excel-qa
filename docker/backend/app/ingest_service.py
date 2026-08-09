@@ -513,6 +513,75 @@ def build_analysis1_field_context(a1_path: str) -> str:
     return "\n".join(lines)
 
 
+# 实体词表提取：跳过无业务语义的列（ID/编号/日期/纯数字/未命名列/备注）
+_NOISE_COLUMN_PATTERNS = ("ID", "编号", "日期", "未命名列", "备注", "时间", "数量", "价格", "金额", "成本", "额度", "目标")
+# 辅助 Sheet：不注入实体
+_NOISE_SHEETS = ("数据说明", "汇总看板", "校验看板", "测试问题", "字段说明")
+
+
+def build_entity_vocab(structure: dict) -> dict[str, list]:
+    """从结构描述提取真实实体词表（通用，不针对任何表）。
+
+    返回 { "Sheet.列名": [枚举值...] }，供 chunk 生成 prompt 注入，
+    让 LLM 写示例时使用真实业务实体（产品名/客户名/区域/渠道等），
+    避免编造不存在的示例（如把 工业智能网关 写成 笔记本电脑）。
+
+    过滤规则（通用）：
+    - 跳过辅助 Sheet（数据说明/汇总看板/测试问题/字段说明）
+    - 跳过噪音列（ID/编号/日期/未命名列/备注/纯数字度量列）
+    - 枚举值需为业务语义字符串（非纯数字/日期）
+    """
+    vocab: dict[str, list] = {}
+    for sheet in structure.get("sheets", []):
+        sname = sheet.get("name", "")
+        if sname in _NOISE_SHEETS:
+            continue
+        fields = sheet.get("fields", {})
+        for col in sheet.get("columns", []):
+            cname = col.get("name", "")
+            if any(p in cname for p in _NOISE_COLUMN_PATTERNS):
+                continue
+            enum = fields.get(cname, {}).get("枚举值")
+            if not enum:
+                continue
+            # 只保留业务语义字符串（过滤纯数字/日期）
+            business_vals = []
+            for v in enum:
+                if not isinstance(v, str):
+                    continue
+                s = v.strip()
+                if not s:
+                    continue
+                if s.isdigit():
+                    continue
+                if len(s) >= 4 and s[0:4].isdigit():  # 日期/年份开头
+                    continue
+                business_vals.append(s)
+            if business_vals:
+                vocab[f"{sname}.{cname}"] = business_vals
+    return vocab
+
+
+def _format_entity_vocab(vocab: dict[str, list]) -> str:
+    """把实体词表格式化为 chunk 生成 prompt 的注入文本。
+
+    强调：写示例时**必须使用以下真实业务实体值**，禁止编造不存在的示例
+    （如把工业智能网关写成笔记本电脑）。按列组织、截断超长列表。
+    """
+    lines = [
+        "\n\n## 真实业务实体词表（Chunk 示例必须使用以下真实值，禁止编造）",
+        "",
+        "写每个 Chunk 的「内容」时，涉及具体业务对象（产品/客户/区域/渠道/状态等）",
+        "必须从下面词表中选用真实值；不要在示例中编造词表中不存在的名称。",
+        "",
+    ]
+    for key, vals in vocab.items():
+        shown = vals[:40]
+        tail = "…" if len(vals) > 40 else ""
+        lines.append(f"- **{key}**: {'、'.join(shown)}{tail}")
+    return "\n".join(lines)
+
+
 async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: str, store: TaskStore):
     import time as _time
     t_start = _time.time()
@@ -726,6 +795,11 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
         logger.info("analysis2 part %s: LLM 生成", p)
         template = open(os.path.join(skill, "prompts", prompts[p]), encoding="utf-8").read()
         user_prompt = template + field_context + _ANALYSIS2_TABLE_RULES + _JSON_INSTRUCTION
+        # chunks part：注入真实实体词表（防 LLM 编造示例，通用机制）
+        if p == "chunks":
+            entity_vocab = build_entity_vocab(structure)
+            if entity_vocab:
+                user_prompt += _format_entity_vocab(entity_vocab)
         text = chat("你是数据知识资产生成专家", user_prompt, json_mode=True)
         open(part_file, "w", encoding="utf-8").write(_strip_markdown_fences(text))
         # 校验 + 修正（复用 _fix_loop 的循环模式，label 按 part 区分）

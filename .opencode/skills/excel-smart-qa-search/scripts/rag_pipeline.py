@@ -59,9 +59,123 @@ def rewrite_query(query, task_id, llm_cfg):
         return query
 
 
+def rrf_fusion(rankings: list[list], k: int = 60) -> list:
+    """Reciprocal Rank Fusion：多路召回排序融合。
+
+    对每个元素累加 Σ 1/(k + rank)，按总分降序。两路都命中的元素
+    通常排在单路命中的前面。返回去重后的融合排序列表。
+
+    Args:
+        rankings: 多路召回的有序列表（每路为元素列表，顺序即排名）
+        k: RRF 常数（默认 60，标准值）
+
+    Returns:
+        list: 融合后的元素顺序（去重）
+    """
+    scores: dict = {}
+    for ranked in rankings:
+        for rank, item in enumerate(ranked, start=1):
+            scores[item] = scores.get(item, 0.0) + 1.0 / (k + rank)
+    return [item for item, _ in sorted(scores.items(), key=lambda kv: -kv[1])]
+
+
+def extract_keyword_terms(query: str, vocab_terms: list[str] | None = None) -> list[str]:
+    """从中文查询提取关键词（通用：去标点/停用词/年份前缀/单字）。
+
+    优先匹配真实实体词（vocab_terms，来自结构描述枚举），因为实体词是
+    chunk 内容里的实际词汇（如「网络设备」「工业智能网关」）；无实体词时
+    回退按长度切分（2-4 字窗口）。供关键词召回使用（PG ILIKE 匹配）。
+    """
+    import re as _re
+    cleaned = _re.sub(r"[？?。，,！!：:；;、\s]+", "", query)
+    cleaned = _re.sub(r"^(19|20)\d{2}[年月份]*", "", cleaned)  # 去年份前缀
+    stop_words = {"多少", "哪些", "什么", "怎么", "如何", "是否", "的", "了", "在", "有",
+                  "及", "与", "和", "或", "一个", "这个", "那个", "请", "查询", "统计",
+                  "总数", "数量", "金额", "收入", "情况", "数据", "关于", "信息",
+                  "销售", "订单", "分析", "排名", "最高", "最低", "占比", "比例",
+                  "各", "分别", "哪些", "多少", "合计", "总共", "共", "有", "是"}
+    terms: list[str] = []
+
+    # 1. 实体词优先：查询文本中包含的真实实体（最长匹配优先）
+    if vocab_terms:
+        for vt in sorted(vocab_terms, key=len, reverse=True):
+            if len(vt) >= 2 and vt in cleaned and vt not in terms:
+                terms.append(vt)
+
+    # 2. 剩余文本按 2-4 字窗口切分补充（覆盖实体词外的业务词）
+    remaining = cleaned
+    for vt in terms:
+        remaining = remaining.replace(vt, " ")
+    remaining = _re.sub(r"\s+", "", remaining)
+    if remaining and len(remaining) >= 2:
+        for size in (4, 3, 2):
+            i = 0
+            while i + size <= len(remaining):
+                cand = remaining[i:i + size]
+                if cand not in terms and cand not in stop_words and len(cand) >= 2:
+                    terms.append(cand)
+                i += size
+            if len(terms) >= 12:
+                break
+    return [t for t in terms if t not in stop_words][:12]
+
+
+def keyword_retrieve(query: str, dataset: str | None, pg_params: dict,
+                     top_k: int = 10) -> list[dict]:
+    """关键词召回：PG ILIKE 匹配 chunk 内容（通用，不依赖 embedding）。
+
+    用查询关键词对 asset_chunk_vectors.content 做 ILIKE 匹配，按命中关键词
+    数排序返回。dataset 限定可选。
+    """
+    import psycopg
+    terms = extract_keyword_terms(query)
+    if not terms:
+        return []
+    host = pg_params.get("host", "localhost")
+    port = pg_params.get("port", "5432")
+    user = pg_params.get("user", "postgres")
+    password = pg_params.get("password", "")
+    database = pg_params.get("database", "excel_qa")
+    results = []
+    try:
+        with psycopg.connect(dbname=database, host=host, port=port,
+                             user=user, password=password, autocommit=True) as conn:
+            with conn.cursor() as cur:
+                conds = " OR ".join(["content ILIKE %s"] * len(terms))
+                params: list = [f"%{t}%" for t in terms]
+                if dataset:
+                    conds = f"(dataset_id = %s) AND ({conds})"
+                    params.insert(0, dataset)
+                sql = f"""
+                    SELECT dataset_id, topic, chunk_id, content,
+                           tables, files, source_excel,
+                           ({'+'.join(['(CASE WHEN content ILIKE %s THEN 1 ELSE 0 END)'] * len(terms))}) AS hit_count
+                    FROM public.asset_chunk_vectors
+                    WHERE {conds}
+                    ORDER BY hit_count DESC, length(content)
+                    LIMIT %s
+                """
+                cur.execute(sql, params + [f"%{t}%" for t in terms] + [top_k])
+                for row in cur.fetchall():
+                    results.append({
+                        "dataset_id": row[0], "topic": row[1], "chunk_id": row[2],
+                        "content": row[3], "tables": row[4], "files": row[5],
+                        "source_excel": row[6], "similarity": float(row[7] or 0),
+                        "_from": "keyword",
+                    })
+    except Exception:
+        pass  # 关键词召回失败不影响向量召回
+    return results
+
+
 def retrieve_top5(query, dataset, task_id, pg_params, embed_cfg,
                   threshold=None, top_k=None):
-    """阶段 2：向量检索 top-5（复用 vector_search_core.search）。
+    """阶段 2：混合召回（向量 + 关键词 + RRF 融合），取 top-5。
+
+    向量召回：top-10，threshold 默认 0.6（可用参数覆盖，低区分度模型可降）。
+    关键词召回：ILIKE 匹配 chunk 内容（不依赖 embedding）。
+    融合：RRF（k=60）合并两路，取前 top_k 个候选。
+    两路都空 → 报「无相关命中」。
 
     Args:
         query: 改写后的查询文本
@@ -69,11 +183,11 @@ def retrieve_top5(query, dataset, task_id, pg_params, embed_cfg,
         task_id: 任务 ID
         pg_params: postgres_params() 返回的配置 dict
         embed_cfg: embedding_params() 返回的配置 dict
-        threshold: 相似度阈值（None 用默认 0.6；embedding 服务区分度低时可调低）
+        threshold: 向量相似度阈值（None 用默认 0.6）
         top_k: 返回最大结果数（None 用默认 5）
 
     Returns:
-        list[dict]: top-5 候选结果列表（已写入 task artifacts）
+        list[dict]: 融合后的候选结果列表（已写入 task artifacts）
 
     Raises:
         RuntimeError: 0 命中时
@@ -87,22 +201,43 @@ def retrieve_top5(query, dataset, task_id, pg_params, embed_cfg,
     from scripts.vector_search_core import search
 
     update_task(task_id, stage="retrieving")
-    candidates = search(
+    limit = top_k or 5
+    vec_limit = max(limit * 2, 10)  # 向量路多召回，给融合留空间
+
+    # 路 1：向量召回（无阈值过滤，取 top-N；分数仅用于排序）
+    vector_cands = search(
         query=query,
         dataset=dataset,
-        top_k=top_k or 5,
-        threshold=0.6 if threshold is None else threshold,
+        top_k=vec_limit,
+        threshold=0.0 if threshold is None else threshold,
         params=pg_params,
         embed_url=embed_cfg["url"],
         model=embed_cfg["model"],
     )
-    if not candidates:
+    # 路 2：关键词召回（ILIKE）
+    keyword_cands = keyword_retrieve(query, dataset, pg_params, top_k=vec_limit)
+
+    if not vector_cands and not keyword_cands:
         update_task(task_id, stage="failed", meta__error="无可匹配的检索结果")
         raise RuntimeError("无相关命中：向量检索 top-5 结果为空")
-    update_task(task_id, artifacts__candidates=candidates)
+
+    # RRF 融合：用 (dataset_id, topic) 作为去重键，保留首个完整候选
+    key_to_cand: dict = {}
+    for c in vector_cands:
+        key_to_cand.setdefault((c.get("dataset_id"), c.get("topic")), c)
+    for c in keyword_cands:
+        key_to_cand.setdefault((c.get("dataset_id"), c.get("topic")), c)
+
+    vec_keys = [(c.get("dataset_id"), c.get("topic")) for c in vector_cands]
+    kw_keys = [(c.get("dataset_id"), c.get("topic")) for c in keyword_cands]
+    fused_keys = rrf_fusion([vec_keys, kw_keys], k=60)
+
+    candidates = [key_to_cand[k] for k in fused_keys if k in key_to_cand][:limit]
+    if not candidates:
+        candidates = vector_cands[:limit] or keyword_cands[:limit]
+    update_task(task_id, artifacts__candidates=candidates,
+                meta__retrieval=f"vector={len(vector_cands)} keyword={len(keyword_cands)}")
     return candidates
-
-
 def rerank_top1(candidates, query, task_id, rerank_cfg):
     """阶段 3：rerank 重排序取 top-1（Design Doc §5.2 + §6 降级：失败用向量 top-1）。
 

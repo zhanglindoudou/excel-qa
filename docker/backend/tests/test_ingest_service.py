@@ -589,3 +589,84 @@ def test_repair_fields_unknown_maps_simplified_names(tmp_path):
     assert data["字段说明与用户说法映射"][0]["字段名"] == "sub_category"      # 去下划线唯一匹配
     assert data["字段说明与用户说法映射"][1]["字段名"] == "category"          # 歧义保持原样
     assert data["指标计算规则"][0]["涉及字段"] == ["gross_profit", "gross_profit"]  # profit→gross_profit 唯一
+
+
+# ============================================================
+# build_entity_vocab — 通用真实实体词表提取（chunk 生成注入用）
+# ============================================================
+
+def test_entity_vocab_extracts_real_enums():
+    """从结构描述提取真实枚举值（产品名/区域/渠道等），供 chunk 生成防编造。"""
+    from app.ingest_service import build_entity_vocab
+    structure = {
+        "sheets": [
+            {
+                "name": "产品主数据",
+                "columns": [{"name": "产品名称", "col_idx": 1}],
+                "fields": {"产品名称": {"枚举值": ["工业智能网关", "企业路由器", "防火墙设备"]}},
+            },
+            {
+                "name": "订单明细",
+                "columns": [{"name": "销售渠道", "col_idx": 2}],
+                "fields": {"销售渠道": {"枚举值": ["代理商", "直销", "电商平台"]}},
+            },
+        ]
+    }
+    vocab = build_entity_vocab(structure)
+    assert "产品主数据.产品名称" in vocab
+    assert "工业智能网关" in vocab["产品主数据.产品名称"]
+    assert "订单明细.销售渠道" in vocab
+    assert "电商平台" in vocab["订单明细.销售渠道"]
+
+
+def test_entity_vocab_skips_noise_columns():
+    """跳过辅助/ID/日期/纯数字列——不注入无业务语义的枚举。"""
+    from app.ingest_service import build_entity_vocab
+    structure = {
+        "sheets": [
+            {
+                "name": "订单明细",
+                "columns": [
+                    {"name": "订单编号", "col_idx": 0},
+                    {"name": "客户ID", "col_idx": 1},
+                    {"name": "未命名列3", "col_idx": 2},
+                    {"name": "订单日期", "col_idx": 3},
+                    {"name": "数量", "col_idx": 4},
+                    {"name": "订单状态", "col_idx": 5},
+                ],
+                "fields": {
+                    "订单编号": {"枚举值": ["SO001", "SO002"]},
+                    "客户ID": {"枚举值": ["C001", "C002"]},
+                    "未命名列3": {"枚举值": ["a", "b"]},
+                    "订单日期": {"枚举值": ["2025-01-01", "2025-02-01"]},
+                    "数量": {"枚举值": [1, 2, 3]},
+                    "订单状态": {"枚举值": ["处理中", "已完成"]},
+                },
+            }
+        ]
+    }
+    vocab = build_entity_vocab(structure)
+    # 只保留有业务语义的列
+    assert "订单明细.订单状态" in vocab
+    for noise in ("订单编号", "客户ID", "未命名列3", "订单日期", "数量"):
+        assert not any(noise in k for k in vocab), f"不应包含噪音列: {noise}"
+
+
+def test_entity_vocab_returns_empty_for_no_enums():
+    """结构描述无枚举值（或全为辅助列）时返回空 dict（不注入）。"""
+    from app.ingest_service import build_entity_vocab
+    structure = {"sheets": [{"name": "A", "columns": [{"name": "X", "col_idx": 0}],
+                             "fields": {"X": {}}}]}
+    assert build_entity_vocab(structure) == {}
+
+
+def test_format_entity_vocab_contains_entities_and_rule():
+    """实体词表注入文本包含真实值 + 禁止编造指令。"""
+    from app.ingest_service import _format_entity_vocab
+    vocab = {"产品主数据.产品名称": ["工业智能网关", "企业路由器"], "订单明细.销售渠道": ["代理商"]}
+    text = _format_entity_vocab(vocab)
+    assert "工业智能网关" in text
+    assert "企业路由器" in text
+    assert "代理商" in text
+    assert "禁止编造" in text
+    assert "真实业务实体词表" in text

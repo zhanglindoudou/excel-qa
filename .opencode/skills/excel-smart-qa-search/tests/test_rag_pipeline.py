@@ -178,13 +178,15 @@ SAMPLE_CANDIDATES = [
 
 
 def test_retrieve_top5_success():
-    """向量检索返回 2 条候选 → 返回 list，task 状态写入"""
+    """混合召回：向量 2 条 + 关键词 0 条 → RRF 融合返回向量候选。"""
     tid = _create_task("北京今年GDP")
     pg_params = {"host": "localhost", "dbname": "testdb"}
     embed_cfg = {"url": "http://embed:9000", "model": "test-embed"}
 
     with mock.patch("scripts.vector_search_core.search",
                     return_value=SAMPLE_CANDIDATES) as mock_search, \
+         mock.patch("scripts.rag_pipeline.keyword_retrieve",
+                    return_value=[]) as mock_kw, \
          mock.patch("scripts.rag_pipeline.update_task",
                     wraps=rag_pipeline.update_task) as mock_update:
         result = rag_pipeline.retrieve_top5(
@@ -194,20 +196,23 @@ def test_retrieve_top5_success():
     assert result == SAMPLE_CANDIDATES
     assert len(result) == 2
 
-    # 验证 search 被正确调用
+    # 验证 search 被正确调用（混合召回：向量路扩大 top_k、无阈值）
     mock_search.assert_called_once()
     call_kwargs = mock_search.call_args.kwargs
     assert call_kwargs["query"] == "北京市 2025 年 GDP 总量"
     assert call_kwargs["dataset"] == "my_dataset"
-    assert call_kwargs["top_k"] == 5
-    assert call_kwargs["threshold"] == 0.6
+    assert call_kwargs["top_k"] == 10   # 向量路扩大召回
+    assert call_kwargs["threshold"] == 0.0  # 不设绝对阈值，靠融合+rerank
     assert call_kwargs["params"] == pg_params
     assert call_kwargs["embed_url"] == "http://embed:9000"
     assert call_kwargs["model"] == "test-embed"
+    # 关键词路也被调用
+    mock_kw.assert_called_once()
 
-    # 验证 update_task
+    # 验证 update_task（含 meta__retrieval 统计）
     mock_update.assert_any_call(tid, stage="retrieving")
-    mock_update.assert_any_call(tid, artifacts__candidates=SAMPLE_CANDIDATES)
+    mock_update.assert_any_call(tid, artifacts__candidates=SAMPLE_CANDIDATES,
+                                meta__retrieval=mock.ANY)
 
     # 验证 task store
     task = rag_task_store.get_task(tid)
@@ -226,12 +231,15 @@ def test_retrieve_top5_zero_hits_raises():
 
     with mock.patch("scripts.vector_search_core.search",
                     return_value=[]) as mock_search, \
+         mock.patch("scripts.rag_pipeline.keyword_retrieve",
+                    return_value=[]) as mock_kw, \
          mock.patch("scripts.rag_pipeline.update_task",
                     wraps=rag_pipeline.update_task) as mock_update:
         with pytest.raises(RuntimeError, match="无相关命中"):
             rag_pipeline.retrieve_top5(
                 "不存在的查询", None, tid, pg_params, embed_cfg
             )
+    mock_kw.assert_called_once()
 
     # 验证 update_task 写出了失败状态
     mock_update.assert_any_call(tid, stage="retrieving")
@@ -1276,3 +1284,40 @@ def test_generate_sql_retries_on_semantic_fail():
     assert calls["n"] == 2, f"expected 2 LLM calls, got {calls['n']}"
     assert "折后销售额" not in result
     assert "确认收入" in result
+
+
+# ============================================================
+# 混合召回：RRF 融合 + 关键词提取（Hybrid Search）
+# ============================================================
+
+def test_rrf_fusion_combines_rankings():
+    """RRF 融合：两路排序合并，两路都命中的排前面。"""
+    from scripts.rag_pipeline import rrf_fusion
+    vector = ["a", "b", "c"]          # 向量召回顺序
+    keyword = ["b", "d", "a"]         # 关键词召回顺序
+    fused = rrf_fusion([vector, keyword], k=60)
+    assert fused[0] == "b"  # 两路都出现且排名高 → 第一
+    assert set(fused[:3]) == {"a", "b", "d"}  # 双路命中优先于单路
+
+
+def test_rrf_fusion_single_list_keeps_order():
+    """单路召回时 RRF 保持原顺序。"""
+    from scripts.rag_pipeline import rrf_fusion
+    assert rrf_fusion([["x", "y", "z"]], k=60) == ["x", "y", "z"]
+
+
+def test_extract_keyword_terms_chinese():
+    """中文查询拆词：去掉停用词后保留业务词。"""
+    from scripts.rag_pipeline import extract_keyword_terms
+    terms = extract_keyword_terms("2025年网络设备销售订单总数是多少？")
+    assert terms, "应提取出关键词"
+    # 停用词/标点/年份被过滤
+    assert "是多少" not in terms and "？" not in terms
+
+
+def test_extract_keyword_terms_prefers_real_entities():
+    """传入真实实体词表时，优先匹配实体词（如 网络设备）。"""
+    from scripts.rag_pipeline import extract_keyword_terms
+    vocab = ["网络设备", "工业智能网关", "企业路由器", "华东", "战略客户"]
+    terms = extract_keyword_terms("2025年网络设备销售订单总数是多少？", vocab_terms=vocab)
+    assert "网络设备" in terms
