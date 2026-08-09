@@ -28,6 +28,13 @@ _CHUNKS_PURITY_INSTRUCTION = """
 5. 检查是否存在主题为「字段说明/数据字典」类的 chunk，存在则删除
 """
 
+_SCHEMA_PART_RULES = """
+## schema part 输出硬性要求
+1. 表名必须与 analysis1 候选逻辑模型的表名**完全一致**（中文名，如「酒店维度表」），禁止翻译成英文（如 dim_hotel）或自造表名
+2. 字段名必须与 analysis1 候选逻辑模型的字段名**完全一致**（中文名，如「酒店ID」），禁止英文伪字段名
+3. 「主键」只能有 0 或 1 个列为 true；联合主键场景（如 月份+区域）两列都标 false，并在表说明中注明「联合主键，物理层实现」
+"""
+
 _ANALYSIS1_EXTRA_RULES = """
 ## 输出格式硬性要求（jsonschema 校验会拒绝以下写法）
 1. 「表头确认」的「表头行号」必须是单个整数或 null——即使多个 Sheet 表头行号不同，也输出 null，并在「无依据推断说明」中记录各 Sheet 表头行号
@@ -484,7 +491,8 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
         part_file = os.path.join(work, f"analysis2-{p}-part.json")
         logger.info("analysis2 part %s: LLM 生成", p)
         template = open(os.path.join(skill, "prompts", prompts[p]), encoding="utf-8").read()
-        user_prompt = template + field_context + _JSON_INSTRUCTION
+        extra_rules = _SCHEMA_PART_RULES if p == "schema" else ""
+        user_prompt = template + field_context + extra_rules + _JSON_INSTRUCTION
         text = chat("你是数据知识资产生成专家", user_prompt, json_mode=True)
         open(part_file, "w", encoding="utf-8").write(_strip_markdown_fences(text))
         # 校验 + 修正（复用 _fix_loop 的循环模式，label 按 part 区分）
@@ -509,6 +517,8 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
             fix_prompt += f"\n\n# 本 part 的输出结构要求（必须严格遵循）\n{template}\n"
             if p == "chunks":
                 fix_prompt += _CHUNKS_PURITY_INSTRUCTION
+            elif p == "schema":
+                fix_prompt += _SCHEMA_PART_RULES
             fix_prompt += _JSON_INSTRUCTION
             fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
             open(part_file, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))

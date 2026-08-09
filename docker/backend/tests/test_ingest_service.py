@@ -11,6 +11,7 @@ from app.ingest_service import (
     _build_schema_structure_hint,
     _CHUNKS_PURITY_INSTRUCTION,
     _ANALYSIS1_EXTRA_RULES,
+    _SCHEMA_PART_RULES,
 )
 
 
@@ -410,3 +411,15 @@ def test_analysis1_extra_rules_contains_required_keywords():
     assert "枚举取值" in _ANALYSIS1_EXTRA_RULES
     assert "整数" in _ANALYSIS1_EXTRA_RULES
     assert "字符串数组" in _ANALYSIS1_EXTRA_RULES
+
+
+# ——— _SCHEMA_PART_RULES ———
+
+
+def test_schema_part_rules_contains_required_keywords():
+    """schema part 规则常量必须包含中文表名/字段名一致性与单主键约束。"""
+    assert "表名必须与 analysis1" in _SCHEMA_PART_RULES
+    assert "主键" in _SCHEMA_PART_RULES
+    assert "中文名" in _SCHEMA_PART_RULES
+    assert "英文伪字段名" in _SCHEMA_PART_RULES
+    assert "联合主键" in _SCHEMA_PART_RULES
