@@ -443,15 +443,28 @@ async def _fix_loop(skill, work, structure, target, label, store, task_id, schem
             schema_errors = _validate_json_schema(target, schema_path)
             error_lines.extend(schema_errors)
 
-        # ② 逻辑校验脚本
+        # ② 逻辑校验脚本（--out 写完整报告：stdout 只有汇总行，明细必须读报告文件）
+        report_path = os.path.join(work, f"校验报告-{round_no}.log")
         if label == "分析1":
             out = run_script(["scripts.validate_logical", "--structure", structure,
-                              "--analysis", target, "--round", str(round_no)], cwd=skill, check=False)
+                              "--analysis", target, "--round", str(round_no),
+                              "--out", report_path], cwd=skill, check=False)
         else:
             raise ValueError(f"unknown fix label {label}")
 
         if _error_count(out) > 0:
-            error_lines.append(_extract_error_lines(out))
+            # 优先从报告文件读错误明细（含 [ERROR] 行）；文件缺失时回退 stdout
+            if os.path.exists(report_path):
+                with open(report_path, encoding="utf-8") as f:
+                    report_text = f.read()
+                detail_lines = [ln for ln in report_text.splitlines() if "[ERROR]" in ln]
+                if detail_lines:
+                    error_lines.extend(detail_lines)
+                elif _error_count(out) > 0:
+                    # Rare: errors exist but no [ERROR]-prefixed lines; fall back to first 50 lines
+                    error_lines.append("\n".join(report_text.splitlines()[:50]))
+            else:
+                error_lines.append(_extract_error_lines(out))
 
         if not error_lines:  # 无任何错误
             logger.info("%s 校验通过（第 %s 轮，无错误）", label, round_no)
