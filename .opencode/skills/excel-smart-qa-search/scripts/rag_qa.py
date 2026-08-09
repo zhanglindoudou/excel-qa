@@ -21,6 +21,7 @@ from scripts.rag_pipeline import (
     generate_sql,
     execute_query,
     summarize_answer,
+    filter_tables_for_schema,
 )
 from scripts.rag_task_store import create_task, get_task
 
@@ -53,14 +54,14 @@ def run_pipeline(query, dataset, args):
     # 阶段 3：重排序
     best = rerank_top1(candidates, rewritten, task_id, rerank_cfg)
 
-    # 阶段 4：定位说明书
-    spec_content = locate_spec(candidates, task_id, db_utils.minio_params(args))
+    # 阶段 4：定位说明书（按 schema 取对数据集的说明书，防跨数据集污染）
+    schema = db_utils.normalize_dataset_id(dataset) if dataset else None
+    spec_content = locate_spec(candidates, task_id, db_utils.minio_params(args), schema=schema)
     if not spec_content:
         print("[warn] 未找到 database-spec.md，继续生成 SQL", file=sys.stderr)
 
-    # 表清单并集 + schema（表实际位于 dataset 的 schema 下）
-    all_tables = sorted({t for c in candidates for t in (c.get("tables") or [])})
-    schema = db_utils.normalize_dataset_id(dataset) if dataset else None
+    # 表清单（按 schema 隔离，防跨数据集表名污染）
+    all_tables = filter_tables_for_schema(candidates, schema)
 
     # 阶段 5：生成 SQL
     sql = generate_sql(rewritten, spec_content, task_id, llm_cfg,

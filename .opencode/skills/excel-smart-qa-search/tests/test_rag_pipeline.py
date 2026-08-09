@@ -1321,3 +1321,208 @@ def test_extract_keyword_terms_prefers_real_entities():
     vocab = ["网络设备", "工业智能网关", "企业路由器", "华东", "战略客户"]
     terms = extract_keyword_terms("2025年网络设备销售订单总数是多少？", vocab_terms=vocab)
     assert "网络设备" in terms
+
+
+# ============================================================
+# SQL 生成温度（确定性任务应低温）+ 表清单按 schema 隔离
+# ============================================================
+
+def test_generate_sql_uses_low_sql_temperature():
+    """SQL 生成使用专用低温（SQL_TEMPERATURE），而非统一 0.3。"""
+    tid = _create_task("全国管道总里程是多少？")
+    llm_cfg = {"url": "http://llm:8000", "model": "test-model",
+               "temperature": 0.3, "max_tokens": 2000, "timeout": 120}
+    sql_out = "SELECT SUM(total_mileage) FROM fact_pipeline_province;"
+    with mock.patch("scripts.rag_pipeline.db_utils.call_chat",
+                    return_value=sql_out) as mock_chat:
+        rag_pipeline.generate_sql("全国管道总里程是多少？", "说明书内容", tid, llm_cfg,
+                                  schema="pipeline_mileage", tables=["fact_pipeline_province"])
+    assert mock_chat.call_count >= 1
+    for call in mock_chat.call_args_list:
+        kwargs = call.kwargs
+        temp = kwargs.get("temperature", kwargs[1].get("temperature") if len(call.args) > 1 else None)
+        if temp is None:
+            temp = call.args[1].get("temperature") if len(call.args) > 1 else None
+        assert temp == rag_pipeline.SQL_TEMPERATURE, \
+            f"SQL 生成温度应为 {rag_pipeline.SQL_TEMPERATURE}，实际 {temp}"
+
+
+def test_generate_sql_retry_uses_low_temperature():
+    """SQL 语义校验失败重生成时同样使用低温。"""
+    tid = _create_task("2026年上半年各地区销售目标完成率是多少？")
+    llm_cfg = {"url": "http://llm:8000", "model": "test-model",
+               "temperature": 0.3, "max_tokens": 2000, "timeout": 120}
+    def _side_effect(**kwargs):
+        # 第一次：语义校验会失败（含 CROSS JOIN）；第二次：合法
+        return "SELECT * FROM t1 CROSS JOIN t2;" if kwargs["temperature"] == 0.3 else \
+            "SELECT COUNT(*) FROM t1;"
+    with mock.patch("scripts.rag_pipeline.db_utils.call_chat",
+                    side_effect=_side_effect) as mock_chat:
+        # 语义校验对 "SELECT * FROM t1 CROSS JOIN t2" 应失败触发重试
+        try:
+            rag_pipeline.generate_sql("2026年上半年各地区销售目标完成率是多少？",
+                                      "说明书", tid, llm_cfg,
+                                      schema="酒店经营数据", tables=["t1", "t2"])
+        except Exception:
+            pass
+    temps = [c.kwargs.get("temperature") for c in mock_chat.call_args_list]
+    assert temps, "应至少有一次 LLM 调用"
+    assert all(t == rag_pipeline.SQL_TEMPERATURE for t in temps), \
+        f"所有 SQL 生成调用（含重试）应使用 {rag_pipeline.SQL_TEMPERATURE}，实际 {temps}"
+
+
+def test_filter_tables_for_schema_isolates_cross_dataset():
+    """表清单按 schema 过滤：跨数据集候选的表不得混入。"""
+    candidates = [
+        {"dataset_id": "酒店经营数据", "topic": "预订记录", "tables": ["dim_hotel", "fact_reservation"]},
+        {"dataset_id": "酒店经营数据", "topic": "月度目标", "tables": ["monthly_target"]},
+        # 跨数据集污染源：网络设备销售的表
+        {"dataset_id": "网络设备销售", "topic": "订单销售明细", "tables": ["fact_order", "dim_product"]},
+    ]
+    tables = rag_pipeline.filter_tables_for_schema(candidates, "酒店经营数据")
+    assert "fact_order" not in tables, "跨数据集的 fact_order 不得混入酒店数据表清单"
+    assert "dim_product" not in tables
+    assert {"dim_hotel", "fact_reservation", "monthly_target"} <= set(tables)
+
+
+def test_filter_tables_for_schema_none_keeps_all():
+    """schema 未确定时保留全部候选表（自动路由场景）。"""
+    candidates = [
+        {"dataset_id": "酒店经营数据", "topic": "预订记录", "tables": ["dim_hotel"]},
+        {"dataset_id": "网络设备销售", "topic": "订单明细", "tables": ["fact_order"]},
+    ]
+    tables = rag_pipeline.filter_tables_for_schema(candidates, None)
+    assert "dim_hotel" in tables and "fact_order" in tables
+
+
+def test_filter_tables_for_schema_dedups():
+    """表清单去重：同一表多 chunk 重复出现只保留一次。"""
+    candidates = [
+        {"dataset_id": "酒店经营数据", "topic": "预订记录", "tables": ["dim_hotel", "fact_reservation"]},
+        {"dataset_id": "酒店经营数据", "topic": "酒店基本信息", "tables": ["dim_hotel"]},
+    ]
+    tables = rag_pipeline.filter_tables_for_schema(candidates, "酒店经营数据")
+    assert tables == sorted(set(tables)), "表清单应去重"
+
+
+# ============================================================
+# locate_spec — 按 schema 隔离（防跨数据集取错说明书）
+# ============================================================
+
+def test_locate_spec_schema_priority():
+    """指定 schema 时优先取该数据集的说明书（candidates 顺序不同也取对）。"""
+    tid = _create_task("2026上半年销售目标完成率")
+    spec_hotel = "# 酒店经营数据说明书\nfact_reservation"
+    spec_net = "# 网络设备销售说明书\nfact_order"
+
+    root = _skill_root()
+    hotel_path = os.path.join(root, "data", "酒店经营数据", "database-spec.md")
+    net_path = os.path.join(root, "data", "网络设备销售", "database-spec.md")
+
+    # 注意顺序：candidates[0] 是网络设备销售（错误候选），schema 指定酒店
+    candidates = [
+        {"dataset_id": "网络设备销售", "topic": "销售人员业绩分析",
+         "source_excel": "net.xlsx", "tables": ["fact_order"]},
+        {"dataset_id": "酒店经营数据", "topic": "月度目标",
+         "source_excel": "hotel.xlsx", "tables": ["fact_reservation"]},
+    ]
+
+    def mock_exists(p):
+        return p in (hotel_path, net_path)
+
+    def mock_open_side_effect(path, *args, **kwargs):
+        if path == hotel_path:
+            return mock.mock_open(read_data=spec_hotel).return_value
+        if path == net_path:
+            return mock.mock_open(read_data=spec_net).return_value
+        raise FileNotFoundError(path)
+
+    with mock.patch("os.path.exists", side_effect=mock_exists), \
+         mock.patch("builtins.open", side_effect=mock_open_side_effect), \
+         mock.patch("scripts.rag_pipeline.update_task", wraps=rag_pipeline.update_task):
+        result = rag_pipeline.locate_spec(candidates, tid, schema="酒店经营数据")
+
+    assert result == spec_hotel, f"应返回酒店说明书，实际: {result[:80]}"
+    task = rag_task_store.get_task(tid)
+    assert task["artifacts"]["source_excel"] == "hotel.xlsx"
+
+
+def test_locate_spec_schema_not_found_falls_back():
+    """schema 指定的数据集无说明书时，回退原逻辑（按顺序取第一个可读的）。"""
+    tid = _create_task("测试")
+    spec_net = "# 网络设备销售说明书"
+
+    root = _skill_root()
+    net_path = os.path.join(root, "data", "网络设备销售", "database-spec.md")
+
+    candidates = [
+        {"dataset_id": "网络设备销售", "topic": "订单",
+         "source_excel": "net.xlsx", "tables": ["fact_order"]},
+    ]
+
+    def mock_exists(p):
+        return p == net_path
+
+    with mock.patch("os.path.exists", side_effect=mock_exists), \
+         mock.patch("builtins.open", mock.mock_open(read_data=spec_net)), \
+         mock.patch("scripts.rag_pipeline.update_task", wraps=rag_pipeline.update_task):
+        result = rag_pipeline.locate_spec(candidates, tid, schema="不存在的数据集")
+
+    assert result == spec_net
+
+
+def test_locate_spec_no_schema_keeps_old_behavior():
+    """未指定 schema 时行为不变（按 candidates 顺序取第一个可读说明书）。"""
+    tid = _create_task("测试")
+    spec_ds1 = "# ds1 说明书"
+
+    root = _skill_root()
+    ds1_path = os.path.join(root, "data", "ds1", "database-spec.md")
+
+    def mock_exists(p):
+        return p == ds1_path
+
+    with mock.patch("os.path.exists", side_effect=mock_exists), \
+         mock.patch("builtins.open", mock.mock_open(read_data=spec_ds1)), \
+         mock.patch("scripts.rag_pipeline.update_task", wraps=rag_pipeline.update_task):
+        result = rag_pipeline.locate_spec(SAMPLE_CANDIDATES, tid)
+
+    assert result == spec_ds1
+
+
+# ============================================================
+# SQL 表名存在性校验（防 LLM 引用不存在的表）
+# ============================================================
+
+def test_validate_sql_tables_unknown_table_rejected():
+    """SQL 引用不在可用表清单中的表 → 校验失败。"""
+    sql = 'SELECT * FROM "酒店经营数据".fact_order;'
+    tables = ["fact_reservation", "monthly_target"]
+    ok, reason = rag_pipeline.validate_sql_tables(sql, tables, schema="酒店经营数据")
+    assert not ok
+    assert "fact_order" in reason
+
+
+def test_validate_sql_tables_known_tables_pass():
+    """SQL 只引用可用表清单中的表 → 校验通过。"""
+    sql = 'SELECT SUM(total_mileage) FROM "pipeline_mileage"."fact_pipeline_province";'
+    tables = ["fact_pipeline_province", "dim_province"]
+    ok, _ = rag_pipeline.validate_sql_tables(sql, tables, schema="pipeline_mileage")
+    assert ok
+
+
+def test_validate_sql_tables_bare_known_table_pass():
+    """未加 schema 限定的裸表名也在清单中 → 通过。"""
+    sql = "SELECT COUNT(*) FROM fact_reservation;"
+    tables = ["fact_reservation"]
+    ok, _ = rag_pipeline.validate_sql_tables(sql, tables, schema="酒店经营数据")
+    assert ok
+
+
+def test_validate_sql_tables_no_schema_bare_rejected():
+    """schema 限定与裸表名都不在清单中 → 失败。"""
+    sql = "SELECT COUNT(*) FROM fact_order;"
+    tables = ["fact_reservation"]
+    ok, reason = rag_pipeline.validate_sql_tables(sql, tables, schema=None)
+    assert not ok
+    assert "fact_order" in reason

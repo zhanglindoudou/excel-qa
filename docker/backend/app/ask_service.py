@@ -107,8 +107,8 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
         best = rag_pipeline.rerank_top1(candidates, rewritten, task_id, rerank_cfg)
         schema = resolve_schema(dataset, best)
         logger.info("rerank best topic=%s -> schema=%s", best.get("topic"), schema)
-        spec = rag_pipeline.locate_spec(candidates, task_id, minio_cfg)
-        all_tables = sorted({tb for c in candidates for tb in (c.get("tables") or [])})
+        spec = rag_pipeline.locate_spec(candidates, task_id, minio_cfg, schema=schema)
+        all_tables = rag_pipeline.filter_tables_for_schema(candidates, schema)
         sql = rag_pipeline.generate_sql(rewritten, spec, task_id, llm_cfg,
                                         schema=schema, tables=all_tables)
         logger.info("SQL 生成: %s", sql[:300].replace("\n", " "))

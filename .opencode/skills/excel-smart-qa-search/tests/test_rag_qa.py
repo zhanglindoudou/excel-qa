@@ -180,7 +180,7 @@ def test_run_pipeline_happy_path():
     # 阶段 3：rerank_top1(candidates, rewritten, task_id, rerank_cfg)
     mock_rerank.assert_called_once_with(mock.ANY, "rewritten query", "mock-task-001", mock.ANY)
     # 阶段 4：locate_spec(candidates, task_id, minio_cfg)
-    mock_locate.assert_called_once_with(mock.ANY, "mock-task-001", mock.ANY)
+    mock_locate.assert_called_once_with(mock.ANY, "mock-task-001", mock.ANY, schema="test_dataset")
     # 阶段 5：generate_sql(rewritten, spec_content, task_id, llm_cfg, schema=..., tables=...)
     mock_generate.assert_called_once_with(
         "rewritten query", "# Database Spec\n", "mock-task-001", mock.ANY,

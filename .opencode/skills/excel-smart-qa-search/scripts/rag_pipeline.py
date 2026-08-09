@@ -23,6 +23,32 @@ REWRITE_SYSTEM_PROMPT = (
     "输出一段 40-120 字的中文检索描述，不要任何解释。"
 )
 
+# SQL 生成专用温度：SQL 是确定性任务（表名/列名/结构必须精确），
+# 用 0 消除随机性，避免同一问题多次生成结构不同的 SQL。
+SQL_TEMPERATURE = 0.0
+
+
+def filter_tables_for_schema(candidates, schema):
+    """按目标 schema 过滤候选 chunk 的表清单，隔离跨数据集表名污染。
+
+    自动路由（dataset 未指定）时检索候选可能命中多个数据集，若把其他数据集的
+    表名混入表清单，LLM 会生成引用不存在表的 SQL（如酒店数据的 SQL 里出现
+    网络设备销售的 fact_order）。schema 确定后只收集该数据集候选的表。
+
+    Args:
+        candidates: retrieve_top5 返回的候选列表（含 dataset_id/tables 字段）
+        schema: 目标 PostgreSQL schema 名（None 表示未确定，保留全部）
+
+    Returns:
+        list[str]: 去重排序后的表名清单
+    """
+    tables: set[str] = set()
+    for c in candidates:
+        if schema is not None and c.get("dataset_id") != schema:
+            continue
+        tables.update(c.get("tables") or [])
+    return sorted(tables)
+
 
 def rewrite_query(query, task_id, llm_cfg):
     """阶段 1：LLM 改写查询文本（Design Doc §6 降级：失败回退原始 query）。
@@ -273,10 +299,13 @@ def rerank_top1(candidates, query, task_id, rerank_cfg):
         return best
 
 
-def locate_spec(candidates, task_id, minio_cfg=None):
+def locate_spec(candidates, task_id, minio_cfg=None, schema=None):
     """阶段 4：按命中 chunk 的 dataset_id 定位数据库说明书（Design Doc §5.5）。
 
     查找规则（MinIO 优先，本地回退）：
+    0. schema 指定时：优先从 candidates 中找 dataset_id == schema 的候选取说明书
+       （防跨数据集污染：candidates[0] 可能来自其他数据集，取错说明书会让 LLM
+       生成引用不存在表的 SQL，如酒店的 SQL 里出现网络设备的 fact_order）
     1. 从 candidates 提取 dataset_id（chunk 的 files 字段记录 database-spec.md 相对路径，
        实际对象为 MinIO 的 {bucket}/{dataset_id}/database-spec.md）
     2. MinIO 读取失败或未配置时，回退 skill 根目录本地 data/{dataset_id}/database-spec.md
@@ -286,6 +315,7 @@ def locate_spec(candidates, task_id, minio_cfg=None):
         candidates: 检索候选结果列表
         task_id: 任务 ID
         minio_cfg: db_utils.minio_params() 返回的配置 dict（含 endpoint/access_key/secret_key/bucket）
+        schema: 目标 PostgreSQL schema 名（可选；指定时优先取该数据集的说明书）
 
     Returns:
         str: database-spec.md 的完整内容，未找到时返回空字符串
@@ -293,6 +323,24 @@ def locate_spec(candidates, task_id, minio_cfg=None):
     update_task(task_id, stage="generating_sql")
     # skill 根目录：scripts/ 的父目录
     _skill_root = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+
+    if schema:
+        scoped = [c for c in candidates if c.get("dataset_id") == schema]
+    else:
+        scoped = list(candidates)
+    if scoped:
+        content = _locate_spec_from(scoped, task_id, minio_cfg, _skill_root)
+        if content:
+            return content
+    if schema:
+        content = _locate_spec_from(candidates, task_id, minio_cfg, _skill_root)
+        if content:
+            return content
+    return ""
+
+
+def _locate_spec_from(candidates, task_id, minio_cfg, _skill_root):
+    """按候选顺序尝试读取 database-spec.md（MinIO 优先，本地回退）。返回空串表示未找到。"""
     spec_content = ""
 
     for c in candidates:
@@ -443,6 +491,58 @@ def _extract_metric_keywords(question):
     return sorted(set(found), key=len, reverse=True)
 
 
+# 提取 FROM/JOIN 子句后的表引用（含可选 schema 限定），列名/关键字不误匹配
+_TABLE_REF_RE = re.compile(
+    r"(?:FROM|JOIN)\s+"
+    r"(?P<qualified>(?:\"[^\"]+\"|[A-Za-z0-9_]+)\s*\.\s*(?:\"[^\"]+\"|[A-Za-z0-9_]+))"
+    r"|(?:FROM|JOIN)\s+(?P<bare>\"[^\"]+\"|[A-Za-z0-9_]+)",
+    re.IGNORECASE,
+)
+
+
+def validate_sql_tables(sql, tables, schema=None):
+    """SQL 表名存在性校验：SQL 引用的表必须都在可用表清单中。
+
+    防 LLM 引用不存在/其他数据集的表（如酒店数据的 SQL 里出现网络设备的
+    fact_order）。只提取 FROM/JOIN 子句的表引用，识别 "schema"."table"、
+    schema.table、裸表名三种形式；裸表名按小写比较（PG 未加引号标识符
+    折叠为小写），带引号表名按原样比较。
+
+    Args:
+        sql: 生成的 SQL 文本
+        tables: 可用表名清单（该数据集的真实表）
+        schema: 目标 schema 名（可选；限定的 schema 必须与之一致）
+
+    Returns:
+        tuple[bool, str]: (是否通过, 未通过原因；通过时原因为空)
+    """
+    if not sql or not tables:
+        return True, ""
+    known = {t.lower() for t in tables}
+    for m in _TABLE_REF_RE.finditer(sql):
+        if m.group("qualified"):
+            ref_schema, ref_table = _split_qualified(m.group("qualified"))
+            if schema and ref_schema.lower() != schema.lower():
+                return False, f"SQL 引用了错误 schema「{ref_schema}」（应为「{schema}」）"
+            if ref_table.lower() not in known:
+                return False, f"SQL 引用了不存在的表「{ref_table}」（可用表：{'、'.join(tables)}）"
+        elif m.group("bare"):
+            ref = m.group("bare")
+            ref_name = ref.strip('"')
+            ref_key = ref_name if ref.startswith('"') else ref_name.lower()
+            if ref_key.lower() not in known:
+                return False, f"SQL 引用了不存在的表「{ref_name}」（可用表：{'、'.join(tables)}）"
+    return True, ""
+
+
+def _split_qualified(qualified):
+    """拆分 "schema"."table" / schema.table 为 (schema, table)，去掉引号。"""
+    parts = [p.strip().strip('"') for p in qualified.split(".")]
+    if len(parts) != 2:
+        return "", qualified.strip().strip('"')
+    return parts[0], parts[1]
+
+
 def validate_sql_semantics(sql, question):
     """SQL 语义校验：口径一致 + 禁 CROSS JOIN。
 
@@ -524,7 +624,7 @@ def generate_sql(question, spec_content, task_id, llm_cfg, schema=None, tables=N
             ],
             url=llm_cfg["url"],
             model=llm_cfg["model"],
-            temperature=llm_cfg.get("temperature", 0.3),
+            temperature=SQL_TEMPERATURE,
             max_tokens=llm_cfg.get("max_tokens", 2000),
             timeout=llm_cfg.get("timeout", 120),
         )
@@ -549,8 +649,10 @@ def generate_sql(question, spec_content, task_id, llm_cfg, schema=None, tables=N
         update_task(task_id, stage="failed", meta__error=f"SQL 校验不通过: {sql[:200]}")
         raise RuntimeError(f"SQL 安全校验不通过。生成的 SQL 被拒绝: {sql[:200]}")
 
-    # 语义校验（口径一致 + 禁 CROSS JOIN）：不通过则带原因重生成一次
+    # 语义校验（口径一致 + 禁 CROSS JOIN + 表名存在性）：不通过则带原因重生成一次
     ok, reason = validate_sql_semantics(sql, question)
+    if ok:
+        ok, reason = validate_sql_tables(sql, tables or [], schema)
     if not ok:
         ok2 = False
         retry_prompt = (
@@ -565,7 +667,7 @@ def generate_sql(question, spec_content, task_id, llm_cfg, schema=None, tables=N
                 ],
                 url=llm_cfg["url"],
                 model=llm_cfg["model"],
-                temperature=llm_cfg.get("temperature", 0.3),
+                temperature=SQL_TEMPERATURE,
                 max_tokens=llm_cfg.get("max_tokens", 2000),
                 timeout=llm_cfg.get("timeout", 120),
             ).strip()
@@ -578,6 +680,8 @@ def generate_sql(question, spec_content, task_id, llm_cfg, schema=None, tables=N
                 sql2 = "\n".join(lines).strip()
             if sql2 and validate_select_sql(sql2):
                 ok2, reason2 = validate_sql_semantics(sql2, question)
+                if ok2:
+                    ok2, reason2 = validate_sql_tables(sql2, tables or [], schema)
                 if ok2:
                     sql = sql2
                     update_task(task_id, meta__sql_retried=True)
