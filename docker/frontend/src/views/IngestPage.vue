@@ -3,7 +3,7 @@
   <el-tabs v-model="tab">
     <el-tab-pane label="上传与入库" name="upload">
       <el-upload drag :auto-upload="false" :limit="1" accept=".xlsx,.xls"
-                 :on-change="onFile" :file-list="fileList">
+                 v-model:file-list="fileList" :on-change="onFile" :on-exceed="onExceed">
         <el-icon><UploadFilled /></el-icon>
         <div>拖拽 .xlsx/.xls 到此处，或点击选择</div>
       </el-upload>
@@ -66,7 +66,31 @@ const history = ref([])
 const failedStage = ref('')
 const lastActiveStage = ref('')
 
-function onFile(f) { file.value = f.raw }
+function onFile(f) {
+  // 新文件替换旧文件（limit=1 时 el-upload 内部保留第一个，这里手动替换）
+  file.value = f.raw
+  if (fileList.value.length > 1) {
+    fileList.value = [f]
+  }
+  // 重置入库状态（新文件重新开始）
+  status.value = ''
+  error.value = ''
+  taskId.value = ''
+  failedStage.value = ''
+  lastActiveStage.value = ''
+}
+
+function onExceed(files) {
+  // 超过 limit 时：用新文件替换旧文件
+  const newest = files[files.length - 1]
+  fileList.value = [newest]
+  file.value = newest.raw
+  status.value = ''
+  error.value = ''
+  taskId.value = ''
+  failedStage.value = ''
+  lastActiveStage.value = ''
+}
 
 function fmtTime(ts) {
   if (!ts) return '—'
@@ -83,6 +107,7 @@ async function start() {
   lastActiveStage.value = ''
   running.value = true
   stage.value = 'queued'
+  let pollTimer = null
   try {
     const { data } = await ingestApi.upload(file.value, dataset.value)
     taskId.value = data.task_id
@@ -95,19 +120,34 @@ async function start() {
     })
     es.addEventListener('done', (e) => {
       const d = JSON.parse(e.data)
+      finish(d)
+    })
+    // SSE 异常不主动关闭：EventSource 会自动重连；另加轮询兜底，
+    // 确保连接闪断/重连失败时状态最终更新为完成/失败
+    es.onerror = () => {
+      // 仅提示一次，不关闭 es（自动重连），不重置 running
+      console.warn('SSE 连接异常，启用轮询兜底')
+    }
+    // 轮询兜底：每 5s 查一次任务状态，直到 done/failed
+    pollTimer = setInterval(async () => {
+      try {
+        const { data: rec } = await ingestApi.get(data.task_id)
+        if (rec && (rec.stage === 'done' || rec.stage === 'failed')) {
+          finish(rec)
+        }
+      } catch (e) { /* 轮询失败忽略，下轮重试 */ }
+    }, 5000)
+    function finish(d) {
       status.value = d.status
       stage.value = d.stage
       if (d.status === 'error') {
         failedStage.value = d.stage === 'failed' ? lastActiveStage.value : d.stage
+        error.value = d.error || error.value
       }
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
       es.close()
       running.value = false
       loadHistory()
-    })
-    es.onerror = () => {
-      ElMessage.error('SSE 连接异常，请检查后端服务')
-      running.value = false
-      es.close()
     }
   } catch (e) {
     ElMessage.error('上传失败: ' + e.message)

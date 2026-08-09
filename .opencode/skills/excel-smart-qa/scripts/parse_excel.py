@@ -219,8 +219,12 @@ def _build_sheet(name, matrix, merged_ranges):
 
 
 def _parse_xlsx(path):
-    """.xlsx：openpyxl 读取。"""
-    wb = openpyxl.load_workbook(path, data_only=True)
+    """.xlsx：openpyxl 读取。优先默认模式；含图表/条件格式导致读取失败时降级 read_only 模式。"""
+    try:
+        wb = openpyxl.load_workbook(path, data_only=True)
+    except Exception:
+        # 降级：read_only 跳过图表/扩展对象解析（部分含图表的 xlsx 默认模式会崩）
+        wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
     result = {"file": {"path": path, "name": os.path.basename(path)}, "sheets": [], "total_rows": 0}
     for ws in wb.worksheets:
         matrix = [list(r) for r in ws.iter_rows(values_only=True)]

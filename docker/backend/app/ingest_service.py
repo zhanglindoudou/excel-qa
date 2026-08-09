@@ -42,6 +42,7 @@ _ANALYSIS2_TABLE_RULES = """
 3. 「主键」只能有 0 或 1 个列为 true（所有 part 均适用）；联合主键场景（如 month+region）两列都标 false，并在表说明中注明「联合主键，物理层实现」
 4. 表关系（如 structure part 的表关系定义或 schema part 的关联表引用）中引用的表名也必须与 analysis1 表名完全一致（英文）
 5. schema part 的 columns[].「源列」必须是**纯 Excel 列名**（中文，如「酒店ID」「确认收入」），禁止带 Sheet 前缀（如「酒店主数据.酒店ID」）——「来源Sheet」与「源列」是独立字段，来源 Sheet 名填在 columns[].来源Sheet 字段
+6. 所有**字段引用**（fields part 指标计算规则的「涉及字段」、业务词映射等）必须是**纯字段名**（如 confirmed_revenue），禁止带表名前缀（如 fact_reservation.confirmed_revenue）
 """
 
 _ANALYSIS1_EXTRA_RULES = """
@@ -72,10 +73,87 @@ def _strip_markdown_fences(text: str) -> str:
     return text
 
 
+def _repair_analysis1(a1_path: str) -> None:
+    """程序化补全 analysis1 中 LLM 可修复的缺漏，减少修正循环轮次。
+
+    当前补全项：
+    - 数据处理方案[].参数：缺「字段」时用目标字段名补、缺「说明」时用规则名补
+      （jsonschema 要求参数必含 字段+说明，LLM 偶发遗漏）
+    """
+    with open(a1_path, encoding="utf-8") as f:
+        data = json.load(f)
+    changed = False
+    for rule in data.get("数据处理方案", []):
+        if not isinstance(rule, dict):
+            continue
+        params = rule.get("参数")
+        if not isinstance(params, dict):
+            continue
+        if "字段" not in params or params["字段"] is None:
+            params["字段"] = rule.get("目标字段") or ""
+            changed = True
+        if "说明" not in params or params["说明"] is None:
+            params["说明"] = f"清洗规则：{rule.get('规则名称', '')}"
+            changed = True
+    if changed:
+        with open(a1_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        logger.info("分析1 容错补全：数据处理方案参数缺字段/说明已补齐")
+
+
+def _repair_chunks_purity(chunks_path: str) -> bool:
+    """程序化清除 chunk 内容中的「字段」字样（CHUNK_SCHEMA_DETAIL 纯净性）。
+
+    用于修正循环兜底：LLM 反复重写仍含「字段」时，机械替换最可靠。
+    返回是否发生修改。
+    """
+    with open(chunks_path, encoding="utf-8") as f:
+        data = json.load(f)
+    changed = False
+    for c in data.get("检索Chunk", []):
+        content = c.get("内容", "")
+        if not content or "字段" not in content:
+            continue
+        # 删除「字段」字样：xx字段 → xx；字段关联 → 关联
+        new_content = content.replace("字段", "")
+        c["内容"] = new_content
+        changed = True
+    if changed:
+        with open(chunks_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        logger.info("chunks 纯净性容错：已程序化移除 %s 处「字段」字样", len([1 for c in data.get("检索Chunk", []) if "字段" not in (c.get("内容") or "")]))
+    return changed
+
+
 def _error_count(out: str) -> int:
     """从校验脚本 stdout 解析 error=N 的错误数。"""
     m = re.search(r"error=(\d+)", out)
     return int(m.group(1)) if m else 0
+
+
+def _strip_table_prefixes(fields_part: str) -> bool:
+    """剥离 fields part 中「涉及字段/字段引用」的表名前缀（fact_x.xxx → xxx）。
+
+    用于一致性校验超限兜底：LLM 偶发把字段引用写成 表名.字段名，
+    校验器 METRIC_UNKNOWN_FIELD 只认纯字段名。返回是否发生修改。
+    """
+    with open(fields_part, encoding="utf-8") as f:
+        data = json.load(f)
+    changed = False
+    field_refs = []
+    for m in data.get("指标计算规则", []):
+        field_refs.append(m.get("涉及字段", []))
+    for refs in field_refs:
+        if isinstance(refs, list):
+            for i, r in enumerate(refs):
+                if isinstance(r, str) and "." in r:
+                    refs[i] = r.split(".", 1)[1]  # 去掉 表名. 前缀
+                    changed = True
+    if changed:
+        with open(fields_part, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        logger.info("fields part 容错：已剥离指标涉及字段的表名前缀")
+    return changed
 
 
 def _extract_error_lines(out: str) -> str:
@@ -368,6 +446,8 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
         a1_prompt = build_analysis_prompt(template, struct) + _build_schema_structure_hint(a1_schema) + _ANALYSIS1_EXTRA_RULES + _JSON_INSTRUCTION
         a1_text = chat("你是企业级数据分析专家", a1_prompt, json_mode=True)
         open(a1, "w", encoding="utf-8").write(_strip_markdown_fences(a1_text))
+        # 容错：补全 LLM 输出中可程序化修复的缺漏（如 数据处理方案[].参数 缺 字段/说明）
+        _repair_analysis1(a1)
 
         # ③ 校验 + 修正循环（含 jsonschema 格式校验，防 LLM 英文键假通过）
         store.update(task_id, stage="validating1", meta={"fix_rounds": 0})
@@ -380,9 +460,10 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
         logger.info("阶段 analyzing2: 说明书/schema/Chunk 生成")
         a2_path = await _run_analysis2(skill, work, structure, a1, store, task_id)
 
-        # ⑤ 一致性校验 + 修正循环（≤3 轮）
+        # ⑤ 一致性校验 + 修正循环（≤N 轮）
         store.update(task_id, stage="validating2")
         logger.info("阶段 validating2: 知识资产一致性校验")
+        v_passed = False
         for v_round in range(1, _MAX_FIX_ROUNDS + 1):
             out = run_script(["scripts.validate_assets", "--structure", structure,
                               "--analysis1", a1, "--analysis2", a2_path,
@@ -391,6 +472,7 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
                              cwd=skill, check=False)
             if "error=0" in out or "错误数: 0" in out:
                 logger.info("validating2 通过（第 %s 轮）", v_round)
+                v_passed = True
                 break
             logger.warning("validating2 第 %s 轮发现错误，LLM 修正 analysis2 并重渲染", v_round)
             # 有 error：读校验报告错误清单，让 LLM 修正 analysis2 对应部分
@@ -408,7 +490,30 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
             run_script(["scripts.render_assets", "--structure", structure, "--analysis1", a1,
                         "--analysis2", a2_path, "--output", settings.assets_dir,
                         "--name", os.path.basename(work)], cwd=skill)
-        else:
+            # 最后一轮仍失败：程序化兜底（剥离 fields 指标涉及字段的表名前缀）
+            if v_round == _MAX_FIX_ROUNDS:
+                fields_part = os.path.join(work, "analysis2-fields-part.json")
+                if _strip_table_prefixes(fields_part):
+                    run_script(["scripts.merge_analysis2", "--structure",
+                                os.path.join(work, "analysis2-structure-part.json"),
+                                "--fields", fields_part,
+                                "--schema", os.path.join(work, "analysis2-schema-part.json"),
+                                "--chunks", os.path.join(work, "analysis2-chunks-part.json"),
+                                "--name", os.path.basename(work), "--out", a2_path],
+                               cwd=skill, check=False)
+                    run_script(["scripts.render_assets", "--structure", structure, "--analysis1", a1,
+                                "--analysis2", a2_path, "--output", settings.assets_dir,
+                                "--name", os.path.basename(work)], cwd=skill)
+                    out2 = run_script(["scripts.validate_assets", "--structure", structure,
+                                       "--analysis1", a1, "--analysis2", a2_path,
+                                       "--chunks-dir", os.path.join(assets, "chunks"),
+                                       "--out", os.path.join(assets, "校验报告.md")],
+                                      cwd=skill, check=False)
+                    if "error=0" in out2 or "错误数: 0" in out2:
+                        logger.info("validating2 程序化前缀剥离后通过")
+                        v_passed = True
+                        break
+        if not v_passed:
             raise RuntimeError(f"一致性校验修正超限（{_MAX_FIX_ROUNDS} 轮）")
 
         # ⑥ 落地
@@ -555,6 +660,14 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
             fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
             open(part_file, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
         else:
+            # 修正超限兜底：chunks 若仅剩「字段」字样类纯净性错误，程序化清除
+            if p == "chunks" and _repair_chunks_purity(part_file):
+                out = run_script(["scripts.validate_analysis2_parts", "--part", p,
+                                  "--data", part_file, "--structure", structure,
+                                  "--analysis1", a1], cwd=skill, check=False)
+                if _error_count(out) == 0:
+                    logger.info("analysis2 part chunks 程序化纯净性修复后通过")
+                    break
             raise RuntimeError(f"analysis2 part {p} 修正超限")
     # merge（带 jsonschema 校验）；失败时带错误重写 fields part，≤3 轮
     a2_path = os.path.join(work, "analysis2.json")

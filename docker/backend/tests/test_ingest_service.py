@@ -454,3 +454,56 @@ def test_preserve_instruction_contains_required_phrases():
     assert "只在对应对象中补充缺失键" in _PRESERVE_INSTRUCTION
     assert "不应出现" in _PRESERVE_INSTRUCTION
     assert "上一轮没有的错误" in _PRESERVE_INSTRUCTION
+
+
+def test_repair_analysis1_fills_missing_param_fields(tmp_path):
+    """数据处理方案参数缺 字段/说明 时自动补全。"""
+    import json as _json
+    from app.ingest_service import _repair_analysis1
+    a1 = tmp_path / "a1.json"
+    a1.write_text(_json.dumps({
+        "数据处理方案": [
+            {"规则名称": "date_format", "参数": {}, "目标字段": "订单日期"},
+            {"规则名称": "trim", "参数": {"字段": "省份", "说明": "去空格"}, "目标字段": "省份"},
+        ]
+    }, ensure_ascii=False), encoding="utf-8")
+    _repair_analysis1(str(a1))
+    data = _json.loads(a1.read_text(encoding="utf-8"))
+    assert data["数据处理方案"][0]["参数"]["字段"] == "订单日期"
+    assert data["数据处理方案"][0]["参数"]["说明"]
+    assert data["数据处理方案"][1]["参数"]["字段"] == "省份"  # 已有不动
+
+
+def test_repair_chunks_purity_removes_field_word(tmp_path):
+    """chunk 内容含「字段」字样时程序化清除。"""
+    import json as _json
+    from app.ingest_service import _repair_chunks_purity
+    c = tmp_path / "chunks.json"
+    c.write_text(_json.dumps({
+        "检索Chunk": [
+            {"topic": "a", "内容": "通过地区字段关联订单，可分析销售额"},
+            {"topic": "b", "内容": "纯业务描述，无违规"},
+        ]
+    }, ensure_ascii=False), encoding="utf-8")
+    changed = _repair_chunks_purity(str(c))
+    assert changed is True
+    data = _json.loads(c.read_text(encoding="utf-8"))
+    assert "字段" not in data["检索Chunk"][0]["内容"]
+    assert "地区关联订单" in data["检索Chunk"][0]["内容"]
+    assert "字段" not in data["检索Chunk"][1]["内容"]
+
+
+def test_strip_table_prefixes_removes_prefix(tmp_path):
+    """指标涉及字段带表名前缀时剥离。"""
+    import json as _json
+    from app.ingest_service import _strip_table_prefixes
+    p = tmp_path / "fields.json"
+    p.write_text(_json.dumps({
+        "指标计算规则": [
+            {"指标名": "确认收入", "涉及字段": ["fact_reservation.confirmed_revenue", "confirmed_revenue"]},
+        ]
+    }, ensure_ascii=False), encoding="utf-8")
+    changed = _strip_table_prefixes(str(p))
+    assert changed is True
+    data = _json.loads(p.read_text(encoding="utf-8"))
+    assert data["指标计算规则"][0]["涉及字段"] == ["confirmed_revenue", "confirmed_revenue"]

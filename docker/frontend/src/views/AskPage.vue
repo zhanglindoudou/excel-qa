@@ -96,6 +96,7 @@ async function send() {
   const q = question.value
   question.value = ''
   current.value = {}
+  let pollTimer = null
   try {
     const { data } = await askApi.ask(q, dataset.value || null)
     const es = askApi.events(data.task_id)
@@ -107,7 +108,21 @@ async function send() {
       }
     })
     es.addEventListener('done', (e) => {
-      const d = JSON.parse(e.data)
+      finish(JSON.parse(e.data))
+    })
+    // SSE 异常不关闭（EventSource 自动重连），轮询兜底确保最终状态
+    es.onerror = () => {
+      console.warn('SSE 连接异常，启用轮询兜底')
+    }
+    pollTimer = setInterval(async () => {
+      try {
+        const { data: rec } = await askApi.get(data.task_id)
+        if (rec && (rec.stage === 'done' || rec.stage === 'failed')) {
+          finish(rec)
+        }
+      } catch (e) { /* 轮询失败忽略 */ }
+    }, 5000)
+    function finish(d) {
       stage.value = d.stage
       current.value = d.artifacts || {}
       const ans = (d.artifacts && d.artifacts.answer) || (d.error ? '错误：' + d.error : '（无结果）')
@@ -115,14 +130,10 @@ async function send() {
       if (d.meta && d.meta.no_data) {
         ElMessage.info('未找到相关数据')
       }
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
       es.close()
       busy.value = false
       loadHistory()
-    })
-    es.onerror = () => {
-      ElMessage.error('SSE 连接异常，请检查后端服务')
-      busy.value = false
-      es.close()
     }
   } catch (e) {
     messages.value.push({ role: 'assistant', text: '请求失败：' + e.message })
