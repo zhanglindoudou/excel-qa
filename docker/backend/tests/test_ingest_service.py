@@ -474,6 +474,62 @@ def test_repair_analysis1_fills_missing_param_fields(tmp_path):
     assert data["数据处理方案"][1]["参数"]["字段"] == "省份"  # 已有不动
 
 
+def test_repair_a1_biz_understanding_dict_to_string(tmp_path):
+    """业务理解为 dict 时自动拼接所有值为字符串。"""
+    import json as _json
+    from app.ingest_service import _repair_analysis1
+    a1 = tmp_path / "a1.json"
+    a1.write_text(_json.dumps({
+        "业务理解": {"数据集用途": "管道里程分析", "所属业务领域": "能源", "核心业务对象": "管道", "数据粒度": "省份"},
+        "数据处理方案": [],
+    }, ensure_ascii=False), encoding="utf-8")
+    _repair_analysis1(str(a1))
+    data = _json.loads(a1.read_text(encoding="utf-8"))
+    assert isinstance(data["业务理解"], str)
+    assert "管道里程分析" in data["业务理解"]
+    assert "能源" in data["业务理解"]
+    assert "管道" in data["业务理解"]
+    assert "省份" in data["业务理解"]
+
+
+def test_repair_a1_field_comma_sep_splits_rules(tmp_path):
+    """参数.字段为逗号分隔字符串时拆成多条规则。"""
+    import json as _json
+    from app.ingest_service import _repair_analysis1
+    a1 = tmp_path / "a1.json"
+    a1.write_text(_json.dumps({
+        "业务理解": "测试",
+        "数据处理方案": [
+            {"规则名称": "trim", "参数": {"字段": "客户名称, 地区, 城市", "说明": "去空格"}, "目标字段": "客户名称"},
+        ]
+    }, ensure_ascii=False), encoding="utf-8")
+    _repair_analysis1(str(a1))
+    data = _json.loads(a1.read_text(encoding="utf-8"))
+    rules = data["数据处理方案"]
+    assert len(rules) == 3
+    assert [r["参数"]["字段"] for r in rules] == ["客户名称", "地区", "城市"]
+    for r in rules:
+        assert r["参数"]["说明"] == "去空格"  # 拆分后保留参数
+
+
+def test_repair_a1_field_list_expands_rules(tmp_path):
+    """参数.字段为 list 时展开成多条规则。"""
+    import json as _json
+    from app.ingest_service import _repair_analysis1
+    a1 = tmp_path / "a1.json"
+    a1.write_text(_json.dumps({
+        "业务理解": "测试",
+        "数据处理方案": [
+            {"规则名称": "trim", "参数": {"字段": ["客户名称", "地区"], "说明": "去空格"}, "目标字段": "客户名称"},
+        ]
+    }, ensure_ascii=False), encoding="utf-8")
+    _repair_analysis1(str(a1))
+    data = _json.loads(a1.read_text(encoding="utf-8"))
+    rules = data["数据处理方案"]
+    assert len(rules) == 2
+    assert [r["参数"]["字段"] for r in rules] == ["客户名称", "地区"]
+
+
 def test_repair_chunks_purity_removes_field_word(tmp_path):
     """chunk 内容含「字段」字样时程序化清除。"""
     import json as _json

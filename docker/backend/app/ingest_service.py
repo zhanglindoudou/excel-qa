@@ -1,4 +1,5 @@
 # docker/backend/app/ingest_service.py
+import copy
 import json
 import os
 import re
@@ -73,32 +74,73 @@ def _strip_markdown_fences(text: str) -> str:
     return text
 
 
+_FIELD_SEP_RX = re.compile(r'[,，、]+')
+
+
 def _repair_analysis1(a1_path: str) -> None:
     """程序化补全 analysis1 中 LLM 可修复的缺漏，减少修正循环轮次。
 
-    当前补全项：
+    补全项：
+    - 业务理解：若 dict → 拼接其所有值为字符串
+    - 数据处理方案[].参数.字段：逗号/顿号分隔字符串 → 拆多条规则；list → 展开多条规则
     - 数据处理方案[].参数：缺「字段」时用目标字段名补、缺「说明」时用规则名补
-      （jsonschema 要求参数必含 字段+说明，LLM 偶发遗漏）
     """
     with open(a1_path, encoding="utf-8") as f:
         data = json.load(f)
     changed = False
+
+    # 1. 业务理解 dict → 字符串
+    biz = data.get("业务理解")
+    if isinstance(biz, dict):
+        data["业务理解"] = "；".join(str(v) for v in biz.values())
+        changed = True
+        logger.info("分析1 容错补全：业务理解 dict → 字符串")
+
+    # 2. 数据处理方案修复（参数补全 + 字段逗号/列表拆分）
+    new_rules: list[dict] = []
     for rule in data.get("数据处理方案", []):
         if not isinstance(rule, dict):
+            new_rules.append(rule)
             continue
         params = rule.get("参数")
         if not isinstance(params, dict):
+            new_rules.append(rule)
             continue
+
+        # 2a. 补全缺字段/说明
         if "字段" not in params or params["字段"] is None:
             params["字段"] = rule.get("目标字段") or ""
             changed = True
         if "说明" not in params or params["说明"] is None:
             params["说明"] = f"清洗规则：{rule.get('规则名称', '')}"
             changed = True
+
+        # 2b. 字段为逗号分隔字符串或列表 → 拆成多条规则
+        field_val = params.get("字段")
+        if isinstance(field_val, list):
+            for f in field_val:
+                nr = copy.deepcopy(rule)
+                nr["参数"]["字段"] = str(f)
+                new_rules.append(nr)
+            changed = True
+        elif isinstance(field_val, str) and _FIELD_SEP_RX.search(field_val):
+            for f in _FIELD_SEP_RX.split(field_val):
+                f = f.strip()
+                if f:
+                    nr = copy.deepcopy(rule)
+                    nr["参数"]["字段"] = f
+                    new_rules.append(nr)
+            changed = True
+        else:
+            new_rules.append(rule)
+
+    if new_rules != data.get("数据处理方案", []):
+        data["数据处理方案"] = new_rules
+
     if changed:
         with open(a1_path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
-        logger.info("分析1 容错补全：数据处理方案参数缺字段/说明已补齐")
+        logger.info("分析1 容错补全：已完成")
 
 
 def _repair_chunks_purity(chunks_path: str) -> bool:
@@ -580,7 +622,8 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
         run_script(["scripts.vectorize_chunks", "--dataset", dataset,
                     "--assets-dir", os.path.join(settings.assets_dir, dataset),
                     "--embed-url", settings.embed_url,
-                    "--model", settings.embed_model], cwd=skill)
+                    "--model", settings.embed_model,
+                    "--dim", str(settings.embed_dim)], cwd=skill)
 
         # ⑧ 触发 opencode 审核（异步，失败不阻断）
         await _trigger_audit(dataset)
