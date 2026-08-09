@@ -311,3 +311,31 @@ def test_create_sql_executable_in_sqlite():
     cur.execute("INSERT INTO t (id, province, vol) VALUES (1, '河北省', 22.73)")
     assert cur.execute("SELECT vol FROM t").fetchone()[0] == 22.73
     conn.close()
+
+
+def test_render_spec_md_includes_enum_values(tmp_path):
+    """说明书字段说明应包含真实枚举值（LLM 生成 SQL 时能看到取值）。"""
+    from scripts.render_assets import _render_database_spec_md
+    analysis2 = {
+        "数据库说明书": {
+            "整体说明": "测试数据集",
+            "表清单与粒度": [{"表名": "dim_product", "表说明": "产品表", "粒度": "产品"}],
+            "字段说明与用户说法映射": [
+                {"表名": "dim_product", "字段名": "product_category", "字段说明": "产品类别",
+                 "用户说法": ["产品分类"], "单位": None},
+            ],
+            "表关系": [],
+            "字段分类": [],
+            "统计口径": [],
+            "特殊数据处理": [],
+            "指标计算规则": [],
+            "时间字段": [],
+            "业务词映射": [],
+            "SQL生成规则": [],
+        },
+        "检索Chunk": [],
+    }
+    enum_map = {"product_category": ["网络设备", "软件产品", "云服务"]}
+    md = _render_database_spec_md(analysis2, enum_map)
+    assert "网络设备" in md
+    assert "软件产品" in md

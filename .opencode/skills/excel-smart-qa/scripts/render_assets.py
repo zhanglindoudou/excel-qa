@@ -49,8 +49,40 @@ def _load_template(name):
 
 # ---- 渲染逻辑（纯函数，便于单测）----
 
-def _render_database_spec_md(analysis2):
-    """说明书人读版 Markdown。"""
+def _build_enum_map(structure, analysis2):
+    """构建 字段名 → 枚举值列表 映射（通用，供说明书注入真实取值）。
+
+    从结构描述按「源列名」匹配 analysis2 字段名——源列是 Excel 中文列名，
+    字段名是英文标识符，通过 schema 的 columns[].源列 建立桥接。
+    返回 {字段名: [业务枚举值...]}。
+    """
+    # 1. 收集 Excel 列 → 枚举值
+    col_enums = {}
+    for sheet in structure.get("sheets", []):
+        for col in sheet.get("columns", []):
+            enum = sheet.get("fields", {}).get(col["name"], {}).get("枚举值")
+            if enum:
+                col_enums[col["name"]] = [str(v) for v in enum]
+    if not col_enums:
+        return {}
+    # 2. 通过 schema 的 源列 桥接：字段名 ← 源列
+    field_enums = {}
+    for t in analysis2.get("数据库schema与入库材料", {}).get("tables", []):
+        for c in t.get("columns", []):
+            src = c.get("源列")
+            if src in col_enums:
+                field_enums.setdefault(c.get("字段名"), [])
+                field_enums[c.get("字段名")].extend(col_enums[src])
+    return field_enums
+
+
+def _render_database_spec_md(analysis2, enum_map=None):
+    """说明书人读版 Markdown。
+
+    enum_map: {字段名: [枚举值...]}——附加到字段说明，让 LLM 生成 SQL 时
+    能看到真实取值（如产品类别=网络设备/软件产品），避免用错枚举值。
+    """
+    enum_map = enum_map or {}
     spec = analysis2["数据库说明书"]
     lines = ["# 数据库说明书", "", f"## 整体说明", "", spec["整体说明"], ""]
 
@@ -66,7 +98,11 @@ def _render_database_spec_md(analysis2):
     lines.append("|------|--------|----------|----------|------|")
     for f in spec["字段说明与用户说法映射"]:
         unit = f.get("单位") or "—"
-        lines.append(f"| {f['表名']} | {f['字段名']} | {f['字段说明']} | {'、'.join(f['用户说法'])} | {unit} |")
+        desc = f["字段说明"]
+        enums = enum_map.get(f["字段名"])
+        if enums:
+            desc += f"（取值：{'、'.join(enums)}）"
+        lines.append(f"| {f['表名']} | {f['字段名']} | {desc} | {'、'.join(f['用户说法'])} | {unit} |")
     lines.append("")
 
     lines.append("## 表关系")
@@ -272,7 +308,9 @@ def render(structure, analysis1, analysis2, output_dir, dataset_name):
     os.makedirs(out_root, exist_ok=True)
 
     source_excel = structure["file"]["name"]
-    spec_md = _render_database_spec_md(analysis2)
+    # 构建 字段名 → 枚举值 映射（通用：按 Excel 列名匹配字段，供说明书注入）
+    enum_map = _build_enum_map(structure, analysis2)
+    spec_md = _render_database_spec_md(analysis2, enum_map)
     metadata = analysis2["数据库说明书"]
     cleaning_rules = _cleaning_rules_map(analysis2)
     schema = _render_database_schema(analysis2, dataset_name, cleaning_rules)
