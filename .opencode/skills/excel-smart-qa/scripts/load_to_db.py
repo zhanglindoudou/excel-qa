@@ -51,17 +51,19 @@ def _find_header_row(ws, source_cols, max_scan=10):
     """扫描前 max_scan 行，找到包含最多 source_cols 名的行作为表头。
 
     返回 1-based 行号；至少匹配半数以上 source_cols 才视为找到。
-    任何异常都返回 None（触发回退路径）。"""
+    任何异常都返回 None（触发回退路径）。
+    用 iter_rows 而非 ws[row_idx]，兼容 read_only 模式（ReadOnlyWorksheet
+    不支持单元格随机访问）。"""
     try:
         source_set = set(str(c) for c in source_cols)
         best_row = None
         best_count = 0
         max_row = ws.max_row or 1
-        for row_idx in range(1, min(max_row, max_scan) + 1):
-            row_vals = set()
-            for cell in ws[row_idx]:
-                if cell.value is not None:
-                    row_vals.add(str(cell.value))
+        scan_limit = min(max_row, max_scan)
+        for row_idx, row in enumerate(
+            ws.iter_rows(min_row=1, max_row=scan_limit, values_only=True), start=1
+        ):
+            row_vals = {str(v) for v in row if v is not None}
             matches = len(source_set & row_vals)
             if matches > best_count:
                 best_count = matches
@@ -88,7 +90,11 @@ def _read_table_rows(excel_path, sheet_name, source_cols):
     汇总行剔除：单元格文本含「合计/总计/Grand Total」或为「—」的行视为展示性
     汇总行，跳过不入库（明细表不应混入汇总行，避免分省/分组查询被污染）。
     """
-    wb = openpyxl.load_workbook(excel_path, data_only=True)
+    try:
+        wb = openpyxl.load_workbook(excel_path, data_only=True)
+    except Exception:
+        # 降级：read_only 跳过图表/扩展对象解析（部分含图表的 xlsx 默认模式会崩）
+        wb = openpyxl.load_workbook(excel_path, data_only=True, read_only=True)
 
     def _is_summary_row(row):
         for v in row:
@@ -103,7 +109,10 @@ def _read_table_rows(excel_path, sheet_name, source_cols):
         header_row_idx = _find_header_row(ws, source_cols)
         if header_row_idx is None:
             return None
-        header_row = [cell.value for cell in ws[header_row_idx]]
+        header_row = next(
+            ws.iter_rows(min_row=header_row_idx, max_row=header_row_idx, values_only=True),
+            (),
+        )
         col_map = {}
         for col_idx, val in enumerate(header_row):
             if val in source_cols:
