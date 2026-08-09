@@ -407,11 +407,21 @@ def test_chunks_purity_instruction_contains_required_phrases():
 
 
 def test_analysis1_extra_rules_contains_required_keywords():
-    """分析1额外规则常量必须包含表头行号与枚举取值格式约束。"""
+    """分析1额外规则常量必须包含表头行号、枚举取值格式、中文表名/字段名、禁止英文伪名的约束。"""
     assert "表头行号" in _ANALYSIS1_EXTRA_RULES
     assert "枚举取值" in _ANALYSIS1_EXTRA_RULES
     assert "整数" in _ANALYSIS1_EXTRA_RULES
     assert "字符串数组" in _ANALYSIS1_EXTRA_RULES
+    # 新增：中文表名/字段名强约束
+    assert "候选逻辑模型" in _ANALYSIS1_EXTRA_RULES
+    assert "中文业务名" in _ANALYSIS1_EXTRA_RULES
+    assert "dim_hotel" in _ANALYSIS1_EXTRA_RULES
+    assert "fact_reservation" in _ANALYSIS1_EXTRA_RULES
+    assert "英文缩写" in _ANALYSIS1_EXTRA_RULES
+    assert "英文伪字段名" in _ANALYSIS1_EXTRA_RULES
+    assert "hotel_id" in _ANALYSIS1_EXTRA_RULES
+    assert "sales_amount" in _ANALYSIS1_EXTRA_RULES
+    assert "每个业务 Sheet 都应建模" in _ANALYSIS1_EXTRA_RULES
 
 
 # ——— _SCHEMA_PART_RULES ———
