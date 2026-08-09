@@ -401,6 +401,8 @@ def test_chunks_purity_instruction_contains_required_phrases():
     assert "删除该 chunk" in _CHUNKS_PURITY_INSTRUCTION
     assert "字段说明/数据字典" in _CHUNKS_PURITY_INSTRUCTION
     assert "字段释义" in _CHUNKS_PURITY_INSTRUCTION
+    assert "改写示例" in _CHUNKS_PURITY_INSTRUCTION
+    assert "客户分群" in _CHUNKS_PURITY_INSTRUCTION
 
 
 # ——— _ANALYSIS1_EXTRA_RULES ———
