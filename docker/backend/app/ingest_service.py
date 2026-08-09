@@ -37,19 +37,19 @@ _CHUNKS_PURITY_INSTRUCTION = """
 
 _ANALYSIS2_TABLE_RULES = """
 ## 分析2 全 part 表名/字段名硬性要求
-1. 表名必须与 analysis1 候选逻辑模型的表名**完全一致**（中文名，如「酒店维度表」），禁止翻译成英文（如 dim_hotel/fact_booking）或自造表名
-2. 字段名必须与 analysis1 候选逻辑模型的字段名**完全一致**（中文名，如「酒店ID」），禁止英文伪字段名
-3. 「主键」只能有 0 或 1 个列为 true（所有 part 均适用）；联合主键场景（如 月份+区域）两列都标 false，并在表说明中注明「联合主键，物理层实现」
-4. 表关系（如 structure part 的表关系定义或 schema part 的关联表引用）中引用的表名也必须与 analysis1 表名完全一致，禁止使用英文伪表名（如 dim_hotel/fact_booking）
-5. schema part 的 columns[].「源列」必须是**纯 Excel 列名**（如「酒店ID」「确认收入」），禁止带 Sheet 前缀（如「酒店主数据.酒店ID」）——「来源Sheet」与「源列」是独立字段，来源 Sheet 名填在 columns[].来源Sheet 字段
+1. 表名必须与 analysis1 候选逻辑模型的表名**完全一致**（英文小写下划线，如 dim_hotel/fact_reservation），禁止翻译成中文或自造表名
+2. 字段名必须与 analysis1 候选逻辑模型的字段名**完全一致**（英文小写下划线，如 hotel_id/confirm_revenue），禁止中文或自造字段名
+3. 「主键」只能有 0 或 1 个列为 true（所有 part 均适用）；联合主键场景（如 month+region）两列都标 false，并在表说明中注明「联合主键，物理层实现」
+4. 表关系（如 structure part 的表关系定义或 schema part 的关联表引用）中引用的表名也必须与 analysis1 表名完全一致（英文）
+5. schema part 的 columns[].「源列」必须是**纯 Excel 列名**（中文，如「酒店ID」「确认收入」），禁止带 Sheet 前缀（如「酒店主数据.酒店ID」）——「来源Sheet」与「源列」是独立字段，来源 Sheet 名填在 columns[].来源Sheet 字段
 """
 
 _ANALYSIS1_EXTRA_RULES = """
 ## 输出格式硬性要求（jsonschema 校验会拒绝以下写法）
 1. 「表头确认」的「表头行号」必须是单个整数或 null——即使多个 Sheet 表头行号不同，也输出 null，并在「无依据推断说明」中记录各 Sheet 表头行号
 2. 「字段语义」每个元素的「枚举取值」必须是字符串数组：数字枚举也要写成字符串（如 20260801 写成 "20260801"，24 写成 "24"）
-3. 「候选逻辑模型」的表名必须用中文业务名（如「酒店维度表」「预订事实表」），禁止英文缩写/翻译（如 dim_hotel/fact_reservation）
-4. 「候选逻辑模型」每个表的「字段」字段名必须用中文（如「酒店ID」「确认收入」），禁止英文伪字段名（如 hotel_id/sales_amount）
+3. 「候选逻辑模型」的表名必须用英文小写下划线（如 dim_hotel/fact_reservation/monthly_target），维度表 dim_ 前缀、事实表 fact_ 前缀；**禁止中文表名**
+4. 「候选逻辑模型」每个表的「字段」字段名必须用英文小写下划线（如 hotel_id/confirm_revenue），**禁止中文字段名**；「来源列」保持 Excel 中文列名（如「酒店ID」）
 5. 每个业务 Sheet 都应建模：所有含数据的 Sheet 都要有对应的候选逻辑表（不要遗漏月度目标/支付流水等）
 6. 「字段语义」只包含有真实业务含义的列；列名为「未命名列N」的（解析器对无表头列的占位命名）**不要写入字段语义**——它们是辅助说明区，无业务语义
 """
@@ -294,9 +294,10 @@ def build_analysis_prompt(template: str, structure: dict) -> str:
 def build_analysis1_field_context(a1_path: str) -> str:
     """从 analysis1.json 提取候选逻辑模型的字段清单，构造注入 prompt 的文本。
 
-    返回格式化的字段清单文本，包含表名、字段名、来源Sheet、来源列、字段类型、字段说明。
-    供 _run_analysis2 注入各 part 生成 prompt 时使用，确保 LLM 使用真实中文字段名，
-    而非自行设计英文伪字段名（如 date_key/customer_id/sales_amount）。
+    返回格式化的字段清单文本，包含表名（英文标识符）、字段名（英文标识符）、
+    来源Sheet、来源列（中文 Excel 列名）、字段类型、字段说明（中文）。
+    供 _run_analysis2 注入各 part 生成 prompt 时使用，确保 LLM 使用与
+    analysis1 完全一致的英文表名/字段名。
 
     若 analysis1 无候选逻辑模型，则返回空字符串（不注入）。
     """
@@ -307,9 +308,9 @@ def build_analysis1_field_context(a1_path: str) -> str:
         return ""
 
     lines = [
-        "\n\n# 分析1 候选逻辑模型（字段名必须严格使用以下名称，禁止自行设计或使用英文伪字段名）",
+        "\n\n# 分析1 候选逻辑模型（表名/字段名必须严格使用以下英文标识符，禁止翻译成中文或自造）",
         "",
-        "**硬性约束：所有字段名必须与以下清单完全一致，不得编造、翻译或使用英文伪字段名。**",
+        "**硬性约束：所有表名与字段名必须与以下清单完全一致，不得编造、翻译或自造。**",
     ]
     for table in models:
         tname = table.get("表名", "未命名表")

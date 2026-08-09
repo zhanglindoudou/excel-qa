@@ -164,26 +164,25 @@ def test_field_context_includes_hard_constraint_message(tmp_path):
     }])
     result = build_analysis1_field_context(str(a1))
     assert "硬性约束" in result
-    assert "禁止自行设计" in result
-    assert "英文伪字段名" in result
+    assert "完全一致" in result
+    assert "不得编造" in result
 
 
 def test_field_context_no_english_fields(tmp_path):
-    """字段清单中不应出现英文伪字段名（验证函数只输出中文）。"""
+    """字段清单原样输出 analysis1 的英文表名/字段名（不翻译不篡改）。"""
     a1 = tmp_path / "analysis1.json"
     _write_a1(a1, [{
-        "表名": "销售表",
+        "表名": "fact_sales",
         "字段": [
-            {"字段名": "销售额", "来源Sheet": "Sheet1", "来源列": "sales",
+            {"字段名": "sales_amount", "来源Sheet": "Sheet1", "来源列": "销售额",
              "字段类型": "DECIMAL(18,2)", "字段说明": "销售金额"},
         ]
     }])
     result = build_analysis1_field_context(str(a1))
-    assert "销售额" in result
-    # 不应输出英文伪字段名
-    assert "sales_amount" not in result
-    assert "date_key" not in result
-    assert "customer_id" not in result
+    assert "fact_sales" in result
+    assert "sales_amount" in result
+    assert "销售额" in result  # 来源列保持中文 Excel 列名
+    assert "销售金额" in result  # 字段说明保持中文
 
 
 # ——— _validate_json_schema ———
@@ -409,20 +408,20 @@ def test_chunks_purity_instruction_contains_required_phrases():
 
 
 def test_analysis1_extra_rules_contains_required_keywords():
-    """分析1额外规则常量必须包含表头行号、枚举取值格式、中文表名/字段名、禁止英文伪名的约束。"""
+    """分析1额外规则常量必须包含表头行号、枚举取值格式、英文表名/字段名、中文来源列的约束。"""
     assert "表头行号" in _ANALYSIS1_EXTRA_RULES
     assert "枚举取值" in _ANALYSIS1_EXTRA_RULES
     assert "整数" in _ANALYSIS1_EXTRA_RULES
     assert "字符串数组" in _ANALYSIS1_EXTRA_RULES
-    # 新增：中文表名/字段名强约束
+    # 英文表名/字段名强约束（该英文的地方英文）
     assert "候选逻辑模型" in _ANALYSIS1_EXTRA_RULES
-    assert "中文业务名" in _ANALYSIS1_EXTRA_RULES
     assert "dim_hotel" in _ANALYSIS1_EXTRA_RULES
     assert "fact_reservation" in _ANALYSIS1_EXTRA_RULES
-    assert "英文缩写" in _ANALYSIS1_EXTRA_RULES
-    assert "英文伪字段名" in _ANALYSIS1_EXTRA_RULES
+    assert "禁止中文表名" in _ANALYSIS1_EXTRA_RULES
+    assert "禁止中文字段名" in _ANALYSIS1_EXTRA_RULES
     assert "hotel_id" in _ANALYSIS1_EXTRA_RULES
-    assert "sales_amount" in _ANALYSIS1_EXTRA_RULES
+    assert "confirm_revenue" in _ANALYSIS1_EXTRA_RULES
+    assert "来源列" in _ANALYSIS1_EXTRA_RULES  # 来源列保持中文 Excel 列名
     assert "每个业务 Sheet 都应建模" in _ANALYSIS1_EXTRA_RULES
     assert "未命名列" in _ANALYSIS1_EXTRA_RULES
 
@@ -431,14 +430,15 @@ def test_analysis1_extra_rules_contains_required_keywords():
 
 
 def test_analysis2_table_rules_contains_required_keywords():
-    """分析2 全 part 表名/字段名规则常量必须包含中文表名/字段名一致性、表关系约束与英文伪名禁令。"""
+    """分析2 全 part 表名/字段名规则常量必须包含英文标识符一致性、表关系约束与中文来源列。"""
     assert "表名必须与 analysis1" in _ANALYSIS2_TABLE_RULES
     assert "主键" in _ANALYSIS2_TABLE_RULES
-    assert "中文名" in _ANALYSIS2_TABLE_RULES
-    assert "英文伪字段名" in _ANALYSIS2_TABLE_RULES
+    assert "英文小写下划线" in _ANALYSIS2_TABLE_RULES
+    assert "禁止翻译成中文" in _ANALYSIS2_TABLE_RULES
     assert "联合主键" in _ANALYSIS2_TABLE_RULES
     assert "表关系" in _ANALYSIS2_TABLE_RULES
-    assert "fact_booking" in _ANALYSIS2_TABLE_RULES
+    assert "dim_hotel" in _ANALYSIS2_TABLE_RULES
+    assert "fact_reservation" in _ANALYSIS2_TABLE_RULES
     assert "源列" in _ANALYSIS2_TABLE_RULES
     assert "纯 Excel 列名" in _ANALYSIS2_TABLE_RULES
 
