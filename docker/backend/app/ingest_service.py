@@ -15,7 +15,7 @@ logger = get_logger(__name__)
 
 STAGES = ["parsing", "analyzing1", "validating1", "analyzing2",
           "validating2", "materializing", "vectorizing"]
-_MAX_FIX_ROUNDS = 3
+_MAX_FIX_ROUNDS = 4
 
 _JSON_INSTRUCTION = "\n\n请直接输出 JSON 对象（不要 markdown 代码块），键名严格使用模板 schema 的中文键。"
 
@@ -40,6 +40,13 @@ _ANALYSIS1_EXTRA_RULES = """
 ## 输出格式硬性要求（jsonschema 校验会拒绝以下写法）
 1. 「表头确认」的「表头行号」必须是单个整数或 null——即使多个 Sheet 表头行号不同，也输出 null，并在「无依据推断说明」中记录各 Sheet 表头行号
 2. 「字段语义」每个元素的「枚举取值」必须是字符串数组：数字枚举也要写成字符串（如 20260801 写成 "20260801"，24 写成 "24"）
+"""
+
+_PRESERVE_INSTRUCTION = """
+## 修正策略（重要）
+1. 逐条对照错误清单修正：**只修改错误指出的位置**，其余内容必须原样保留（不要重写整个文件）
+2. 缺必填字段（如 参数.字段/参数.说明）→ 只在对应对象中补充缺失键，其他对象不动
+3. 修正后再次校验时，不应出现"上一轮没有的错误"
 """
 
 
@@ -380,7 +387,7 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
             fix_prompt = fix.replace("{错误清单 JSON}", report)
             fix_prompt += f"\n\n# 当前 analysis2（需修正）\n\n```json\n{current}\n```"
             fix_prompt += _build_schema_structure_hint(os.path.join(skill, "templates", "schema_analysis2.json"))
-            fix_prompt += _JSON_INSTRUCTION
+            fix_prompt += _PRESERVE_INSTRUCTION + _JSON_INSTRUCTION
             fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
             open(a2_path, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
             store.update(task_id, meta={"fix_rounds": v_round})
@@ -458,7 +465,7 @@ async def _fix_loop(skill, work, structure, target, label, store, task_id, schem
             prompt += _build_schema_structure_hint(schema_path)
         if label == "分析1":
             prompt += _ANALYSIS1_EXTRA_RULES
-        prompt += _JSON_INSTRUCTION
+        prompt += _PRESERVE_INSTRUCTION + _JSON_INSTRUCTION
         fixed = chat("你是数据建模专家", prompt, json_mode=True)
         open(target, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
         store.update(task_id, meta={"fix_rounds": round_no})
@@ -518,7 +525,7 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
             if p == "chunks":
                 fix_prompt += _CHUNKS_PURITY_INSTRUCTION
             fix_prompt += _ANALYSIS2_TABLE_RULES
-            fix_prompt += _JSON_INSTRUCTION
+            fix_prompt += _PRESERVE_INSTRUCTION + _JSON_INSTRUCTION
             fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
             open(part_file, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
         else:
@@ -549,7 +556,7 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
         fix_prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
         fix_prompt += field_context
         fix_prompt += _build_schema_structure_hint(a2_schema_path)
-        fix_prompt += _JSON_INSTRUCTION
+        fix_prompt += _PRESERVE_INSTRUCTION + _JSON_INSTRUCTION
         fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
         open(fields_part_file, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
     else:
@@ -566,7 +573,7 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
         fix_prompt = fix.replace("{错误清单 JSON}", "\n".join(schema_errors))
         fix_prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
         fix_prompt += _build_schema_structure_hint(a2_schema)
-        fix_prompt += _JSON_INSTRUCTION
+        fix_prompt += _PRESERVE_INSTRUCTION + _JSON_INSTRUCTION
         fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
         open(a2_path, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
     else:

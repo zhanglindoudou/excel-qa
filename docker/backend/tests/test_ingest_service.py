@@ -12,6 +12,7 @@ from app.ingest_service import (
     _CHUNKS_PURITY_INSTRUCTION,
     _ANALYSIS1_EXTRA_RULES,
     _ANALYSIS2_TABLE_RULES,
+    _PRESERVE_INSTRUCTION,
 )
 
 
@@ -425,3 +426,16 @@ def test_analysis2_table_rules_contains_required_keywords():
     assert "联合主键" in _ANALYSIS2_TABLE_RULES
     assert "表关系" in _ANALYSIS2_TABLE_RULES
     assert "fact_booking" in _ANALYSIS2_TABLE_RULES
+
+
+# ——— _PRESERVE_INSTRUCTION ———
+
+
+def test_preserve_instruction_contains_required_phrases():
+    """修正策略指令必须包含'只修改错误指出的位置'和'原样保留'。"""
+    assert "只修改错误指出的位置" in _PRESERVE_INSTRUCTION
+    assert "原样保留" in _PRESERVE_INSTRUCTION
+    assert "不要重写整个文件" in _PRESERVE_INSTRUCTION
+    assert "只在对应对象中补充缺失键" in _PRESERVE_INSTRUCTION
+    assert "不应出现" in _PRESERVE_INSTRUCTION
+    assert "上一轮没有的错误" in _PRESERVE_INSTRUCTION
