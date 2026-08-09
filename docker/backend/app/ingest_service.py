@@ -28,6 +28,12 @@ _CHUNKS_PURITY_INSTRUCTION = """
 5. 检查是否存在主题为「字段说明/数据字典」类的 chunk，存在则删除
 """
 
+_ANALYSIS1_EXTRA_RULES = """
+## 输出格式硬性要求（jsonschema 校验会拒绝以下写法）
+1. 「表头确认」的「表头行号」必须是单个整数或 null——即使多个 Sheet 表头行号不同，也输出 null，并在「无依据推断说明」中记录各 Sheet 表头行号
+2. 「字段语义」每个元素的「枚举取值」必须是字符串数组：数字枚举也要写成字符串（如 20260801 写成 "20260801"，24 写成 "24"）
+"""
+
 
 def _strip_markdown_fences(text: str) -> str:
     """移除 LLM 输出中可能包裹 JSON 的 markdown 代码围栏。"""
@@ -331,7 +337,7 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
         template = open(os.path.join(skill, "prompts", "分析1.prompt.md"), encoding="utf-8").read()
         struct = json.load(open(structure, encoding="utf-8"))
         a1_schema = os.path.join(skill, "templates", "schema_analysis1.json")
-        a1_prompt = build_analysis_prompt(template, struct) + _build_schema_structure_hint(a1_schema) + _JSON_INSTRUCTION
+        a1_prompt = build_analysis_prompt(template, struct) + _build_schema_structure_hint(a1_schema) + _ANALYSIS1_EXTRA_RULES + _JSON_INSTRUCTION
         a1_text = chat("你是企业级数据分析专家", a1_prompt, json_mode=True)
         open(a1, "w", encoding="utf-8").write(_strip_markdown_fences(a1_text))
 
@@ -442,6 +448,8 @@ async def _fix_loop(skill, work, structure, target, label, store, task_id, schem
         prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
         if schema_path:
             prompt += _build_schema_structure_hint(schema_path)
+        if label == "分析1":
+            prompt += _ANALYSIS1_EXTRA_RULES
         prompt += _JSON_INSTRUCTION
         fixed = chat("你是数据建模专家", prompt, json_mode=True)
         open(target, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
@@ -495,8 +503,10 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
             fix_prompt = fix.replace("{错误清单 JSON}", _extract_error_lines(out))
             fix_prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
             fix_prompt += field_context  # 修正时也注入字段清单防止再次编造
-            a2_schema = os.path.join(skill, "templates", "schema_analysis2.json")
-            fix_prompt += _build_schema_structure_hint(a2_schema)
+            # 注意：不能用 schema_analysis2.json（那是 merge 后完整结构），
+            # 会误导 LLM 输出合并结构而非 part 结构。改用对应 part 的
+            # 输出要求（prompt 模板中的 JSON 结构定义）作为结构指引。
+            fix_prompt += f"\n\n# 本 part 的输出结构要求（必须严格遵循）\n{template}\n"
             if p == "chunks":
                 fix_prompt += _CHUNKS_PURITY_INSTRUCTION
             fix_prompt += _JSON_INSTRUCTION

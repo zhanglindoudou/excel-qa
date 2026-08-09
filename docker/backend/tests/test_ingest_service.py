@@ -10,6 +10,7 @@ from app.ingest_service import (
     _validate_json_schema,
     _build_schema_structure_hint,
     _CHUNKS_PURITY_INSTRUCTION,
+    _ANALYSIS1_EXTRA_RULES,
 )
 
 
@@ -398,3 +399,14 @@ def test_chunks_purity_instruction_contains_required_phrases():
     assert "删除该 chunk" in _CHUNKS_PURITY_INSTRUCTION
     assert "字段说明/数据字典" in _CHUNKS_PURITY_INSTRUCTION
     assert "字段释义" in _CHUNKS_PURITY_INSTRUCTION
+
+
+# ——— _ANALYSIS1_EXTRA_RULES ———
+
+
+def test_analysis1_extra_rules_contains_required_keywords():
+    """分析1额外规则常量必须包含表头行号与枚举取值格式约束。"""
+    assert "表头行号" in _ANALYSIS1_EXTRA_RULES
+    assert "枚举取值" in _ANALYSIS1_EXTRA_RULES
+    assert "整数" in _ANALYSIS1_EXTRA_RULES
+    assert "字符串数组" in _ANALYSIS1_EXTRA_RULES
