@@ -436,6 +436,8 @@ def test_analysis2_table_rules_contains_required_keywords():
     assert "联合主键" in _ANALYSIS2_TABLE_RULES
     assert "表关系" in _ANALYSIS2_TABLE_RULES
     assert "fact_booking" in _ANALYSIS2_TABLE_RULES
+    assert "源列" in _ANALYSIS2_TABLE_RULES
+    assert "纯 Excel 列名" in _ANALYSIS2_TABLE_RULES
 
 
 # ——— _PRESERVE_INSTRUCTION ———

@@ -34,6 +34,7 @@ _ANALYSIS2_TABLE_RULES = """
 2. 字段名必须与 analysis1 候选逻辑模型的字段名**完全一致**（中文名，如「酒店ID」），禁止英文伪字段名
 3. 「主键」只能有 0 或 1 个列为 true（所有 part 均适用）；联合主键场景（如 月份+区域）两列都标 false，并在表说明中注明「联合主键，物理层实现」
 4. 表关系（如 structure part 的表关系定义或 schema part 的关联表引用）中引用的表名也必须与 analysis1 表名完全一致，禁止使用英文伪表名（如 dim_hotel/fact_booking）
+5. schema part 的 columns[].「源列」必须是**纯 Excel 列名**（如「酒店ID」「确认收入」），禁止带 Sheet 前缀（如「酒店主数据.酒店ID」）——「来源Sheet」与「源列」是独立字段，来源 Sheet 名填在 columns[].来源Sheet 字段
 """
 
 _ANALYSIS1_EXTRA_RULES = """
