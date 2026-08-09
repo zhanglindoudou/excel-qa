@@ -230,7 +230,10 @@ def _parse_xlsx(path):
         matrix = [list(r) for r in ws.iter_rows(values_only=True)]
         if not matrix or not any(not _is_empty(c) for row in matrix for c in row):
             continue  # 空 Sheet 跳过
-        sheet = _build_sheet(ws.title, matrix, ws.merged_cells.ranges)
+        # read_only 模式无 merged_cells 属性（不加载合并信息），降级为空列表
+        merged = getattr(ws, "merged_cells", None)
+        merged_ranges = list(merged.ranges) if merged is not None else []
+        sheet = _build_sheet(ws.title, matrix, merged_ranges)
         result["sheets"].append(sheet)
         result["total_rows"] += (
             sheet["data_range"]["end_row"] - sheet["data_range"]["start_row"] + 1
