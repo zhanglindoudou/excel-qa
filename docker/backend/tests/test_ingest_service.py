@@ -422,6 +422,7 @@ def test_analysis1_extra_rules_contains_required_keywords():
     assert "hotel_id" in _ANALYSIS1_EXTRA_RULES
     assert "sales_amount" in _ANALYSIS1_EXTRA_RULES
     assert "每个业务 Sheet 都应建模" in _ANALYSIS1_EXTRA_RULES
+    assert "未命名列" in _ANALYSIS1_EXTRA_RULES
 
 
 # ——— _SCHEMA_PART_RULES ———
