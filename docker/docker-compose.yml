@@ -23,8 +23,9 @@ services:
       - LLM_MODEL=${LLM_MODEL:-deepseek-chat}
       - LLM_API_KEY=${LLM_API_KEY:-}
       - RERANK_URL=${RERANK_URL:-http://llama-router:8081}
-      - EMBED_URL=${EMBED_URL:-http://flm-embed:8006}
-      - EMBED_MODEL=${EMBED_MODEL:-embed-gemma:300m}
+      - EMBED_URL=${EMBED_URL:-http://llama_embed:8006}
+      - EMBED_MODEL=${EMBED_MODEL:-Qwen3-Embedding-0.6B-Q8_0}
+      - EMBED_DIM=${EMBED_DIM:-1024}
       - LOG_LEVEL=${LOG_LEVEL:-info}   # debug/info/error
       # PG/MinIO 连接地址覆盖（凭据仍从 skill config.json 读取，避免入库）
       - PGHOST=wenshu-postgres

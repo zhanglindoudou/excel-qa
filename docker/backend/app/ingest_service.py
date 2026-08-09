@@ -797,7 +797,9 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
         user_prompt = template + field_context + _ANALYSIS2_TABLE_RULES + _JSON_INSTRUCTION
         # chunks part：注入真实实体词表（防 LLM 编造示例，通用机制）
         if p == "chunks":
-            entity_vocab = build_entity_vocab(structure)
+            with open(structure, encoding="utf-8") as _f:
+                _struct_data = json.load(_f)
+            entity_vocab = build_entity_vocab(_struct_data)
             if entity_vocab:
                 user_prompt += _format_entity_vocab(entity_vocab)
         text = chat("你是数据知识资产生成专家", user_prompt, json_mode=True)
