@@ -153,14 +153,29 @@ def test_render_processing_report(tmp_path):
     assert "t.xlsx" in report
 
 
-def test_render_breakpoint_resume(tmp_path, capsys):
-    """断点续跑：二次渲染已存在资产应跳过。"""
+def test_render_overwrite_on_rerun(tmp_path, capsys):
+    """二次渲染应覆盖写入（无跳过消息），输出确定一致；并清理孤儿 chunk topic。"""
     out, _ = _render(tmp_path)
+
+    # 在 chunks 下创建孤儿 topic 目录 + 伪造文件，验证渲染后会清理
+    orphan_dir = out / "数据集A" / "chunks" / "已删除的旧Topic"
+    orphan_dir.mkdir(parents=True, exist_ok=True)
+    (orphan_dir / "chunk.json").write_text("{}", encoding="utf-8")
+    assert orphan_dir.exists()
+
     render_assets.render(_structure(), _analysis1(), _analysis2(), str(out), "数据集A")
     captured = capsys.readouterr()
-    assert "已存在，跳过" in captured.out
-    # 资产文件未被重复创建（仍存在且唯一）
-    assert (out / "数据集A" / "database_spec.json").exists() or (out / "数据集A" / "database-spec.md").exists()
+
+    # 资产文件不再有"已存在，跳过"消息（校验报告/处理报告除外）
+    assert "已存在，跳过: database" not in captured.out
+    assert "已存在，跳过: assets-index" not in captured.out
+    assert "已存在，跳过: chunks/" not in captured.out
+    # 孤儿 topic 目录被清理
+    assert "已清理孤儿 chunk" in captured.out
+    assert not orphan_dir.exists()
+    # 资产文件仍存在且内容正确（覆盖写入）
+    assert (out / "数据集A" / "database-spec.md").exists()
+    assert (out / "数据集A" / "chunks" / "运量概览" / "chunk.json").exists()
 
 
 def test_rendered_output_layout(tmp_path):

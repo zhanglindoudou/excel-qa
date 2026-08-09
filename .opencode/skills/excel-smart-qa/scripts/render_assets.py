@@ -9,13 +9,14 @@
   assets-index.json        材料对应关系索引
   chunks/<topic>/chunk.json 检索 Chunk（仅 JSON）
   校验报告.md / 处理报告.md
-断点续跑：目标文件已存在则跳过。
+渲染是确定性的，重复执行会覆盖（校验报告除外）；chunks 目录会清理 analysis2 中不存在的孤儿 topic。
 """
 
 import argparse
 import json
 import os
 import re
+import shutil
 import sys
 from datetime import datetime
 
@@ -277,7 +278,7 @@ def render(structure, analysis1, analysis2, output_dir, dataset_name):
     schema = _render_database_schema(analysis2, dataset_name, cleaning_rules)
     index = _render_index(analysis2, source_excel, dataset_name)
 
-    # 断点续跑：已存在则跳过
+    # 资产文件总是覆盖写入（确定性渲染，analysis2 修正后必须同步）
     assets = {
         "database-spec.md": spec_md,
         "database_metadata.json": json.dumps(metadata, ensure_ascii=False, indent=2),
@@ -286,20 +287,24 @@ def render(structure, analysis1, analysis2, output_dir, dataset_name):
     }
     for fname, content in assets.items():
         path = os.path.join(out_root, fname)
-        if os.path.exists(path):
-            print(f"已存在，跳过: {fname}")
-            continue
         with open(path, "w", encoding="utf-8") as f:
             f.write(content)
 
-    # Chunk（每 topic 独立目录）
+    # 清理孤儿 chunk：删除 analysis2["检索Chunk"] 中不存在的 topic 目录
+    chunks_dir = os.path.join(out_root, "chunks")
+    if os.path.exists(chunks_dir):
+        expected_topics = {c["topic"] for c in analysis2["检索Chunk"]}
+        for entry in os.listdir(chunks_dir):
+            entry_path = os.path.join(chunks_dir, entry)
+            if os.path.isdir(entry_path) and entry not in expected_topics:
+                shutil.rmtree(entry_path)
+                print(f"已清理孤儿 chunk: chunks/{entry}")
+
+    # Chunk（每 topic 独立目录，总是覆盖写入）
     for chunk in analysis2["检索Chunk"]:
         cdir = os.path.join(out_root, "chunks", chunk["topic"])
         os.makedirs(cdir, exist_ok=True)
         cpath = os.path.join(cdir, "chunk.json")
-        if os.path.exists(cpath):
-            print(f"已存在，跳过: chunks/{chunk['topic']}/chunk.json")
-            continue
         with open(cpath, "w", encoding="utf-8") as f:
             json.dump(_clean_chunk_meta(chunk, source_excel), f, ensure_ascii=False, indent=2)
 
@@ -348,7 +353,7 @@ def render_processing_report(structure, analysis1, analysis2, dataset_name, vali
         "",
         "## 说明",
         "",
-        "- 运行可重复；已存在的资产会被跳过（断点续跑）。",
+        "- 渲染是确定性的，重复执行会覆盖（校验报告除外）；chunks 目录会清理 analysis2 中不存在的孤儿 topic。",
         "- 全部产物为程序确定性渲染，未引入结构描述与分析结果之外的信息。",
         "",
     ]
