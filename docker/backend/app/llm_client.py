@@ -65,16 +65,25 @@ def chat(system: str, user: str, *, url: str | None = None,
     import time as _time
     t0 = _time.time()
     logger.debug("LLM 调用 model=%s json_mode=%s 输入%sb", model or settings.llm_model, json_mode, len(user))
-    try:
-        resp = httpx.post(base + "/chat/completions", json=body,
-                          headers=headers, timeout=180)
-        resp.raise_for_status()
-        content = resp.json()["choices"][0]["message"]["content"].strip()
-        if json_mode:
-            content = _strip_markdown_fence(content)
-        logger.debug("LLM 返回 耗时%.1fs 长度%sb", _time.time() - t0, len(content))
-        return content
-    except Exception as exc:
-        logger.error("LLM 调用失败 耗时%.1fs url=%s: %s",
-                     _time.time() - t0, base, exc)
-        raise LLMError(f"LLM 调用失败: {exc}") from exc
+    # 瞬时网络/DNS 故障重试：最多 3 次，退避 2s/4s（解析失败等偶发错误自动恢复）
+    max_attempts = 3
+    last_exc = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            resp = httpx.post(base + "/chat/completions", json=body,
+                              headers=headers, timeout=180)
+            resp.raise_for_status()
+            content = resp.json()["choices"][0]["message"]["content"].strip()
+            if json_mode:
+                content = _strip_markdown_fence(content)
+            logger.debug("LLM 返回 耗时%.1fs 长度%sb", _time.time() - t0, len(content))
+            return content
+        except Exception as exc:
+            last_exc = exc
+            if attempt < max_attempts:
+                logger.warning("LLM 调用第 %s/%s 次失败，%.0fs 后重试: %s",
+                               attempt, max_attempts, attempt * 2, exc)
+                _time.sleep(attempt * 2)
+    logger.error("LLM 调用失败 耗时%.1fs url=%s: %s",
+                 _time.time() - t0, base, last_exc)
+    raise LLMError(f"LLM 调用失败: {last_exc}") from last_exc
