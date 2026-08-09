@@ -76,9 +76,14 @@ def _find_header_row(ws, source_cols, max_scan=10):
 def _read_table_rows(excel_path, sheet_name, source_cols):
     """从 Excel 读表数据（列按源列名映射），支持表名≠sheet 名。
 
-    定位策略：优先同名 Sheet，其次逐个 Sheet 按表头匹配源列（_find_header_row
-    要求 ≥ 半数源列匹配），全部失败则报错（不再静默按位序回退，避免列数错位
-    导致 INSERT 目标列多于表达式）。返回行列表中每行的值顺序 = source_cols 顺序。
+    定位策略：
+    1. 优先同名 Sheet（保证多 Sheet 场景每表读自己的数据）
+    2. 遍历所有 Sheet 收集候选，按以下优先级选最优：
+       a. 源列覆盖最全（匹配到的源列数最多，_find_header_row 已保证 ≥ 半数）
+       b. 平手时行数少的优先（汇总/维度表通常行数少，避免英文表名被明细表抢走）
+    3. 无任何匹配才报错
+
+    返回行列表中每行的值顺序 = source_cols 顺序。
 
     汇总行剔除：单元格文本含「合计/总计/Grand Total」或为「—」的行视为展示性
     汇总行，跳过不入库（明细表不应混入汇总行，避免分省/分组查询被污染）。
@@ -94,6 +99,7 @@ def _read_table_rows(excel_path, sheet_name, source_cols):
         return False
 
     def _read_by_header(ws):
+        """返回 (rows, matched_col_count, data_row_count) 或 None。"""
         header_row_idx = _find_header_row(ws, source_cols)
         if header_row_idx is None:
             return None
@@ -104,29 +110,41 @@ def _read_table_rows(excel_path, sheet_name, source_cols):
                 col_map[str(val)] = col_idx
         data_start = header_row_idx + 1
         all_rows = []
+        data_row_count = 0
         for row in ws.iter_rows(min_row=data_start, values_only=True):
-            if any(v is not None for v in row) and not _is_summary_row(row):
-                adapted_row = [
-                    row[col_map[str(src)]] if str(src) in col_map else None
-                    for src in source_cols
-                ]
-                all_rows.append(adapted_row)
-        return all_rows
+            if any(v is not None for v in row):
+                data_row_count += 1
+                if not _is_summary_row(row):
+                    adapted_row = [
+                        row[col_map[str(src)]] if str(src) in col_map else None
+                        for src in source_cols
+                    ]
+                    all_rows.append(adapted_row)
+        return (all_rows, len(col_map), data_row_count)
 
+    # 1. 优先同名 Sheet
     if sheet_name in wb.sheetnames:
-        rows = _read_by_header(wb[sheet_name])
-        if rows is not None:
-            return rows
+        result = _read_by_header(wb[sheet_name])
+        if result is not None:
+            return result[0]
 
+    # 2. 遍历所有 Sheet，收集候选
+    candidates = []
     for name in wb.sheetnames:
-        rows = _read_by_header(wb[name])
-        if rows is not None:
-            return rows
+        result = _read_by_header(wb[name])
+        if result is not None:
+            rows, matched, data_rows = result
+            candidates.append((matched, -data_rows, rows))
 
-    raise ValueError(
-        f"无法在 Excel 任何 Sheet 的表头中找到表「{sheet_name}」的源列 {source_cols}，"
-        "请检查源列名与 Excel 表头是否一致"
-    )
+    if not candidates:
+        raise ValueError(
+            f"无法在 Excel 任何 Sheet 的表头中找到表「{sheet_name}」的源列 {source_cols}，"
+            "请检查源列名与 Excel 表头是否一致"
+        )
+
+    # 3. 最优：源列匹配最多 → 行数最少（负值所以 sort(reverse=True) 字典序正确）
+    candidates.sort(reverse=True)
+    return candidates[0][2]
 
 
 def load(schema_path, excel_path, db_path):
