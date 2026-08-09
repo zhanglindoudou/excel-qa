@@ -131,6 +131,58 @@ def _error_count(out: str) -> int:
     return int(m.group(1)) if m else 0
 
 
+def _repair_fields_unknown(fields_part: str, a1_path: str) -> bool:
+    """修复 fields part 中 LLM 简化/改写的字段名（UNKNOWN_FIELD 兜底）。
+
+    把「用户说法映射/指标规则」中不在 analysis1 模型里的字段名，按子串包含
+    关系映射回 analysis1 的真实字段名（如 category → product_category、
+    subcategory → sub_category）。返回是否发生修改。
+    """
+    with open(fields_part, encoding="utf-8") as f:
+        data = json.load(f)
+    with open(a1_path, encoding="utf-8") as f:
+        a1 = json.load(f)
+    model_fields = {f.get("字段名") for t in a1.get("候选逻辑模型", []) for f in t.get("字段", [])}
+    table_fields = {}
+    for t in a1.get("候选逻辑模型", []):
+        table_fields[t.get("表名")] = {f.get("字段名") for f in t.get("字段", [])}
+    changed = False
+
+    def _fix(name, table_name=None):
+        nonlocal changed
+        if not isinstance(name, str) or name in model_fields:
+            return name
+        pools = []
+        if table_name and table_name in table_fields:
+            pools.append(table_fields[table_name])  # 表内字段优先
+        pools.append(model_fields)
+        for pool in pools:
+            candidates = [mf for mf in pool if name in mf or mf in name]
+            if len(candidates) == 1:
+                changed = True
+                return candidates[0]
+            norm = name.replace("_", "")
+            candidates2 = [mf for mf in pool if mf.replace("_", "") == norm]
+            if len(candidates2) == 1:
+                changed = True
+                return candidates2[0]
+        return name
+
+    # 字段说明与用户说法映射：字段名（带表名上下文）
+    for item in data.get("字段说明与用户说法映射", []):
+        item["字段名"] = _fix(item.get("字段名"), item.get("表名"))
+    # 指标计算规则：涉及字段
+    for rule in data.get("指标计算规则", []):
+        refs = rule.get("涉及字段", [])
+        if isinstance(refs, list):
+            rule["涉及字段"] = [_fix(r) for r in refs]
+    if changed:
+        with open(fields_part, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        logger.info("fields part 容错：已映射 %s 处简化字段名", "若干")
+    return changed
+
+
 def _strip_table_prefixes(fields_part: str) -> bool:
     """剥离 fields part 中「涉及字段/字段引用」的表名前缀（fact_x.xxx → xxx）。
 
@@ -667,6 +719,14 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
                                   "--analysis1", a1], cwd=skill, check=False)
                 if _error_count(out) == 0:
                     logger.info("analysis2 part chunks 程序化纯净性修复后通过")
+                    break
+            # fields 超限兜底：LLM 简化/改写的字段名映射回 analysis1 真实字段名
+            if p == "fields" and _repair_fields_unknown(part_file, a1):
+                out = run_script(["scripts.validate_analysis2_parts", "--part", p,
+                                  "--data", part_file, "--structure", structure,
+                                  "--analysis1", a1], cwd=skill, check=False)
+                if _error_count(out) == 0:
+                    logger.info("analysis2 part fields 程序化字段名映射后通过")
                     break
             raise RuntimeError(f"analysis2 part {p} 修正超限")
     # merge（带 jsonschema 校验）；失败时带错误重写 fields part，≤3 轮

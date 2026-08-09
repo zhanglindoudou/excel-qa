@@ -507,3 +507,29 @@ def test_strip_table_prefixes_removes_prefix(tmp_path):
     assert changed is True
     data = _json.loads(p.read_text(encoding="utf-8"))
     assert data["指标计算规则"][0]["涉及字段"] == ["confirmed_revenue", "confirmed_revenue"]
+
+
+def test_repair_fields_unknown_maps_simplified_names(tmp_path):
+    """fields 中简化字段名映射回 analysis1 真实字段名（唯一候选才映射，歧义不误改）。"""
+    import json as _json
+    from app.ingest_service import _repair_fields_unknown
+    a1 = tmp_path / "a1.json"
+    a1.write_text(_json.dumps({
+        "候选逻辑模型": [{"表名": "dim_product", "字段": [
+            {"字段名": "product_category"}, {"字段名": "sub_category"}, {"字段名": "gross_profit"}
+        ]}]
+    }, ensure_ascii=False), encoding="utf-8")
+    fp = tmp_path / "fields.json"
+    fp.write_text(_json.dumps({
+        "字段说明与用户说法映射": [
+            {"表名": "dim_product", "字段名": "subcategory", "用户说法": ["子类别"]},
+            {"表名": "dim_product", "字段名": "category", "用户说法": ["类别"]},  # product/sub 都含 → 歧义不误改
+        ],
+        "指标计算规则": [{"指标名": "毛利", "涉及字段": ["profit", "gross_profit"]}],
+    }, ensure_ascii=False), encoding="utf-8")
+    changed = _repair_fields_unknown(str(fp), str(a1))
+    assert changed is True
+    data = _json.loads(fp.read_text(encoding="utf-8"))
+    assert data["字段说明与用户说法映射"][0]["字段名"] == "sub_category"      # 去下划线唯一匹配
+    assert data["字段说明与用户说法映射"][1]["字段名"] == "category"          # 歧义保持原样
+    assert data["指标计算规则"][0]["涉及字段"] == ["gross_profit", "gross_profit"]  # profit→gross_profit 唯一
