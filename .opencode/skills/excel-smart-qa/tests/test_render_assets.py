@@ -339,3 +339,43 @@ def test_render_spec_md_includes_enum_values(tmp_path):
     md = _render_database_spec_md(analysis2, enum_map)
     assert "网络设备" in md
     assert "软件产品" in md
+
+
+def test_build_enum_map_skips_noise_columns():
+    """枚举映射跳过 ID/名称/日期/纯数字/超长列表（只保留业务枚举）。"""
+    from scripts.render_assets import _build_enum_map
+    structure = {
+        "sheets": [{
+            "name": "订单明细",
+            "columns": [
+                {"name": "订单编号", "col_idx": 0},
+                {"name": "产品类别", "col_idx": 1},
+                {"name": "订单状态", "col_idx": 2},
+                {"name": "单价", "col_idx": 3},
+                {"name": "销售渠道", "col_idx": 4},
+            ],
+            "fields": {
+                "订单编号": {"枚举值": ["SO001", "SO002"]},
+                "产品类别": {"枚举值": ["网络设备", "软件产品", "云服务"]},
+                "订单状态": {"枚举值": ["处理中", "已完成"]},
+                "单价": {"枚举值": [100, 200]},
+                "销售渠道": {"枚举值": [str(i) for i in range(30)]},  # 超长列表
+            },
+        }]
+    }
+    analysis2 = {"数据库schema与入库材料": {"tables": [{
+        "表名": "fact_order", "columns": [
+            {"字段名": "order_id", "源列": "订单编号"},
+            {"字段名": "product_category", "源列": "产品类别"},
+            {"字段名": "order_status", "源列": "订单状态"},
+            {"字段名": "unit_price", "源列": "单价"},
+            {"字段名": "sales_channel", "源列": "销售渠道"},
+        ],
+    }]}}
+    enum_map = _build_enum_map(structure, analysis2)
+    assert enum_map.get("product_category") == ["网络设备", "软件产品", "云服务"]
+    assert enum_map.get("order_status") == ["处理中", "已完成"]
+    # 噪音列不注入
+    assert "order_id" not in enum_map
+    assert "unit_price" not in enum_map
+    assert "sales_channel" not in enum_map  # 超长列表跳过

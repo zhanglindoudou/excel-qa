@@ -54,15 +54,32 @@ def _build_enum_map(structure, analysis2):
 
     从结构描述按「源列名」匹配 analysis2 字段名——源列是 Excel 中文列名，
     字段名是英文标识符，通过 schema 的 columns[].源列 建立桥接。
+    只注入**业务语义枚举**：类别/状态/渠道/等级等离散枚举（值数 2-20），
+    跳过 ID/名称/日期/纯数字/超长列表（避免说明书噪音与 token 膨胀）。
     返回 {字段名: [业务枚举值...]}。
     """
-    # 1. 收集 Excel 列 → 枚举值
+    # 噪音列名：不注入枚举
+    noise_cols = ("ID", "编号", "日期", "名称", "备注", "时间", "价格", "金额",
+                  "成本", "额度", "数量", "目标", "单位", "未命名列")
+    # 1. 收集 Excel 列 → 去重后的业务枚举值
     col_enums = {}
     for sheet in structure.get("sheets", []):
         for col in sheet.get("columns", []):
-            enum = sheet.get("fields", {}).get(col["name"], {}).get("枚举值")
-            if enum:
-                col_enums[col["name"]] = [str(v) for v in enum]
+            cname = col["name"]
+            if any(n in cname for n in noise_cols):
+                continue
+            enum = sheet.get("fields", {}).get(cname, {}).get("枚举值") or []
+            biz = []
+            for v in enum:
+                s = str(v).strip()
+                if not s or s.isdigit():
+                    continue
+                if len(s) >= 4 and s[:4].isdigit():
+                    continue  # 日期/年份
+                if s not in biz:
+                    biz.append(s)
+            if 1 < len(biz) <= 20:  # 只注入 2-20 值的离散枚举
+                col_enums[cname] = biz
     if not col_enums:
         return {}
     # 2. 通过 schema 的 源列 桥接：字段名 ← 源列
@@ -72,7 +89,9 @@ def _build_enum_map(structure, analysis2):
             src = c.get("源列")
             if src in col_enums:
                 field_enums.setdefault(c.get("字段名"), [])
-                field_enums[c.get("字段名")].extend(col_enums[src])
+                for v in col_enums[src]:
+                    if v not in field_enums[c.get("字段名")]:
+                        field_enums[c.get("字段名")].append(v)
     return field_enums
 
 
