@@ -241,8 +241,11 @@ def load_postgres(schema_path, excel_path, dataset, params):
                 batches.append(adapted)
             if batches:
                 placeholders = ",".join(["%s"] * len(batches[0]))
+                quoted_fields = ",".join(
+                    f if f.startswith('"') else f'"{f}"' for f in field_order
+                )
                 cur.executemany(
-                    f'INSERT INTO "{schema_name}"."{table_name}" ({",".join(f if f.startswith('"') else f'"{f}"' for f in field_order)}) VALUES ({placeholders})',
+                    f'INSERT INTO "{schema_name}"."{table_name}" ({quoted_fields}) VALUES ({placeholders})',
                     batches,
                 )
             cur.execute(f'SELECT COUNT(*) FROM "{schema_name}"."{table_name}"')

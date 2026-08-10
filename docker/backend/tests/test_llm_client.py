@@ -1,4 +1,5 @@
 # docker/backend/tests/test_llm_client.py
+import os
 import pytest
 from unittest import mock
 from app.llm_client import chat, LLMError, _strip_markdown_fence
@@ -85,3 +86,67 @@ def test_strip_fence_only_closing():
     """仅有结尾围栏时也能处理"""
     result = _strip_markdown_fence('{"a": 1}\n```')
     assert result == '{"a": 1}'
+
+
+def test_chat_default_max_tokens_reasonable():
+    """chat() 默认 max_tokens ≥ 8000（分析类输出需要足够空间）。"""
+    import inspect
+    sig = inspect.signature(chat)
+    default = sig.parameters["max_tokens"].default
+    assert default >= 8000, \
+        f"chat() 默认 max_tokens={default}，分析类输出需 ≥ 8000"
+
+
+def test_chat_accepts_and_uses_timeout():
+    """chat() 接受 timeout 参数并传递给 httpx.post。"""
+    import inspect
+    sig = inspect.signature(chat)
+    assert "timeout" in sig.parameters, "chat() 缺少 timeout 参数"
+    default = sig.parameters["timeout"].default
+    assert default == 180, f"chat() timeout 默认值应为 180，实际 {default}"
+
+    fake = mock.Mock()
+    fake.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
+    with mock.patch("app.llm_client.httpx.post", return_value=fake) as m:
+        chat("s", "u", url="http://x", model="m", timeout=60)
+    assert m.call_args.kwargs["timeout"] == 60, \
+        "chat() 未将 timeout 传给 httpx.post"
+
+
+def test_ask_service_chat_passes_timeout():
+    """ask_service _chat() 的 timeout 参数应传递给 chat()。
+
+    验证 _chat() 签名含 timeout 且 _chat() 调用 chat() 时
+    传递了 timeout 参数（通过源码分析，避免运行时依赖 skill 模块）。
+    """
+    import re
+    ask_path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "app", "ask_service.py",
+    )
+    with open(ask_path, encoding="utf-8") as f:
+        source = f.read()
+    # 1. _chat 签名含 timeout 参数
+    assert "timeout" in source.split("def _chat")[1].split("):")[0], \
+        "_chat() 签名缺少 timeout 参数"
+    # 2. _chat 调用 chat() 时传递了 timeout（含 timeout=timeout 或 timeout=）
+    chat_call = source.split("return chat(")[1].split(")")[0] if "return chat(" in source else ""
+    assert "timeout" in chat_call, \
+        "_chat() 调用 chat() 时未传递 timeout 参数"
+
+
+def test_ask_service_max_tokens_reasonable():
+    """ask_service monkeypatch _chat 的 max_tokens 默认值 ≥ 8000。"""
+    import re
+    ask_path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "app", "ask_service.py",
+    )
+    with open(ask_path, encoding="utf-8") as f:
+        source = f.read()
+    # 匹配 _chat 函数签名中的 max_tokens 默认值
+    match = re.search(r'max_tokens\s*[=:]\s*(\d+)', source)
+    assert match, "ask_service.py 中未找到 max_tokens 参数"
+    val = int(match.group(1))
+    assert val >= 8000, \
+        f"ask_service _chat() 默认 max_tokens={val}，应 ≥ 8000"

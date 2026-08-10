@@ -1,0 +1,100 @@
+{
+  "file": {
+    "path": "D:\\3zhan\\Downloads\\LNG接收站-进口量-预测-年.xlsx",
+    "name": "LNG接收站-进口量-预测-年.xlsx"
+  },
+  "sheets": [
+    {
+      "name": "LNG接收站-进口量-预测-年",
+      "header_row": 4,
+      "header_candidates": [
+        4,
+        6,
+        8,
+        15,
+        23,
+        27,
+        31,
+        46,
+        48,
+        50
+      ],
+      "columns": [
+        {
+          "name": "年份",
+          "col_idx": 0
+        },
+        {
+          "name": "LNG接收站名称",
+          "col_idx": 1
+        },
+        {
+          "name": "省",
+          "col_idx": 2
+        },
+        {
+          "name": "LNG进口量（亿方）",
+          "col_idx": 3
+        }
+      ],
+      "data_range": {
+        "start_row": 5,
+        "end_row": 53,
+        "start_col": 1,
+        "end_col": 4
+      },
+      "merged_cells": [],
+      "fields": {
+        "年份": {
+          "type": "number",
+          "samples": [
+            "2026",
+            "2026",
+            "2026"
+          ],
+          "null_rate": 0.0,
+          "unique_count": 1,
+          "min": null,
+          "max": null
+        },
+        "LNG接收站名称": {
+          "type": "text",
+          "samples": [
+            "新天唐山LNG接收站",
+            "中石油唐山曹妃甸LNG接收站",
+            "国家管网大连LNG接收站"
+          ],
+          "null_rate": 0.0,
+          "unique_count": 49,
+          "min": null,
+          "max": null
+        },
+        "省": {
+          "type": "text",
+          "samples": [
+            "河北省",
+            "河北省",
+            "辽宁省"
+          ],
+          "null_rate": 0.0,
+          "unique_count": 11,
+          "min": null,
+          "max": null
+        },
+        "LNG进口量（亿方）": {
+          "type": "number",
+          "samples": [
+            22.73,
+            56.98,
+            10.77
+          ],
+          "null_rate": 0.0,
+          "unique_count": 39,
+          "min": 0.0,
+          "max": 105.0
+        }
+      }
+    }
+  ],
+  "total_rows": 49
+}

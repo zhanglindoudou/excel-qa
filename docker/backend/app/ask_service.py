@@ -32,30 +32,35 @@ def json_safe(value):
     return str(value)
 
 
+_skill_llm_patched = False
+
+
 def patch_skill_llm():
     """运行时替换 skill 的 db_utils.call_chat 为带认证的 LLM 客户端。
 
     原因：skill 的 call_chat 不支持 API key 认证（DeepSeek 等公网 API 需要
     Bearer 头）。通过 monkeypatch 注入，不改 skill 任何文件。
     惰性：仅当 skill 目录可导入时执行（测试环境无 skill 时不报错）。
+    幂等：多次调用只替换一次。
     """
+    global _skill_llm_patched
+    if _skill_llm_patched:
+        return
     try:
         from scripts import db_utils
     except ImportError:
         return
 
     def _chat(messages, url=None, model=None, temperature=0.3,
-              max_tokens=2000, timeout=120):
+              max_tokens=16000, timeout=120):
         system = next((m["content"] for m in messages if m["role"] == "system"), "")
         user = "\n".join(m["content"] for m in messages if m["role"] == "user")
         return chat(system, user, url=url, model=model,
-                    temperature=temperature, max_tokens=max_tokens)
+                    temperature=temperature, max_tokens=max_tokens,
+                    timeout=timeout)
 
     db_utils.call_chat = _chat
-
-
-# 模块加载时替换 skill 的 LLM 调用为带认证客户端（DeepSeek 兼容）
-patch_skill_llm()
+    _skill_llm_patched = True
 
 
 def resolve_schema(dataset: str | None, best: dict | None) -> str | None:
@@ -86,6 +91,7 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
     总结**（防止编造），直接返回「未找到相关数据」；只有确实查到数据才走
     summarize_answer。
     """
+    patch_skill_llm()  # 惰性注入：首次调用时替换 skill 的 LLM 客户端
     from scripts import db_utils, rag_pipeline
 
     llm_cfg = db_utils.llm_params({})
@@ -114,7 +120,8 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
         logger.info("SQL 生成: %s", sql[:300].replace("\n", " "))
         try:
             columns, rows = rag_pipeline.execute_query(sql, task_id, pg_params,
-                                                       tables=all_tables, schema=schema)
+                                                       tables=all_tables, schema=schema,
+                                                       max_rows=settings.max_query_rows)
             logger.info("SQL 执行成功 rows=%s", len(rows))
         except Exception as exc:
             # SQL 执行失败（表/列不存在等）：返回错误信息，不编造答案

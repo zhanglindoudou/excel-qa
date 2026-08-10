@@ -33,7 +33,8 @@ def chat(system: str, user: str, *, url: str | None = None,
          model: str | None = None, api_key: str | None = None,
          temperature: float | None = None,
          max_tokens: int = 16000,
-         json_mode: bool = False) -> str:
+         json_mode: bool = False,
+         timeout: int = 180) -> str:
     """调用 OpenAI 兼容 chat completions，返回去空白后的 assistant 文本。
 
     支持带认证的公网 API（如 DeepSeek）：api_key 非空时加
@@ -71,7 +72,7 @@ def chat(system: str, user: str, *, url: str | None = None,
     for attempt in range(1, max_attempts + 1):
         try:
             resp = httpx.post(base + "/chat/completions", json=body,
-                              headers=headers, timeout=180)
+                              headers=headers, timeout=timeout)
             resp.raise_for_status()
             content = resp.json()["choices"][0]["message"]["content"].strip()
             if json_mode:

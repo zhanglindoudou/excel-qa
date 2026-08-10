@@ -52,6 +52,27 @@ def _make_schema(path):
         json.dump(schema, f, ensure_ascii=False, indent=2)
 
 
+def test_module_imports_without_syntax_error():
+    """load_to_db 模块应在 Python 3.10+ 下正确解析（无 SyntaxError）。
+
+    Python 3.10 不支持 f-string 内嵌同引号 f-string（PEP 701 在 3.12 才落地），
+    确保模块不依赖 3.12 特性。
+    """
+    import ast
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "scripts", "load_to_db.py")
+    with open(path, "r", encoding="utf-8") as f:
+        source = f.read()
+    # 若 SyntaxError 则 ast.parse 直接抛异常
+    ast.parse(source)
+    # 确认模块可以 import（可能因缺少 psycopg 等可选依赖而 ImportError，
+    # 但不应是 SyntaxError）
+    try:
+        from scripts import load_to_db  # noqa: F811
+    except ImportError:
+        pass  # 缺少可选依赖（如 psycopg），不是语法错误
+
+
 def test_load_creates_table_and_inserts(tmp_path):
     xlsx = tmp_path / "t.xlsx"
     schema = tmp_path / "schema.json"

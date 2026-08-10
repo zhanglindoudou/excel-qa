@@ -60,7 +60,7 @@ python -m scripts.parse_excel --input <xlsx> --outdir work --name <数据集名>
 2. 会话模型按 `templates/schema_analysis1.json` 输出 JSON，**用写文件工具写入** `work/<数据集名>/analysis1.json`（重写整个文件）。
 3. 程序校验：文件存在 → `json.load` 成功 → `jsonschema.validate` 通过；任一失败计入修正轮次。
 
-### 阶段三：程序校验与自动修正（程序 + LLM，上限 3 轮）
+### 阶段三：程序校验与自动修正（程序 + LLM，上限 N 轮）
 
 ```bash
 python -m scripts.validate_logical --structure work/<数据集名>/结构描述.json --analysis work/<数据集名>/analysis1.json --round <N>
@@ -112,14 +112,14 @@ python -m scripts.merge_analysis2 --structure work/<数据集名>/analysis2-stru
 python -m scripts.render_assets --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json --analysis2 work/<数据集名>/analysis2.json --name <数据集名>
 ```
 
-### 阶段五：知识资产一致性校验（程序 + LLM，上限 3 轮）
+### 阶段五：知识资产一致性校验（程序 + LLM，上限 N 轮）
 
 ```bash
 python -m scripts.validate_assets --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json --analysis2 work/<数据集名>/analysis2.json --chunks-dir data/knowledge-assets/<数据集名>/chunks --out data/knowledge-assets/<数据集名>/校验报告.md
 ```
 
 - 校验项：字段真实存在、指标/维度来源、表关系一致、Chunk 与说明书一致、Chunk 纯净性（不含 schema 细节）。
-- 有 error → 加载 `prompts/修正.prompt.md` 注入错误清单 → 会话模型重写 analysis2 对应部分（仅修正错误，上限 3 轮）→ 重渲染。
+- 有 error → 加载 `prompts/修正.prompt.md` 注入错误清单 → 会话模型重写 analysis2 对应部分（仅修正错误，上限 N 轮）→ 重渲染。
 - 通过后输出最终 `校验报告.md` 与 `处理报告.md`。
 
 ### 入库（可选，程序确定性执行，无 LLM）
@@ -182,7 +182,7 @@ python -m scripts.vectorize_chunks --dataset <数据集名>
 
 1. **触发**：会话中提及「Excel 问数 / 数据知识资产 / Excel 说明书」等触发词时应用本 Skill。
 2. **断点续跑**：任一阶段产物已存在即跳过；重新执行不会重复生成。
-3. **修正轮次**：阶段三/五各上限 3 轮，超限输出失败状态与错误清单，需人工介入。
+3. **修正轮次**：阶段三/五各上限 N 轮，超限输出失败状态与错误清单，需人工介入。
 4. **调参入口**：`prompts/` 下三个提示词各自独立成文件，可单独调整；`templates/` 下为返回 JSON Schema 与渲染模板。
 5. **范围边界**：本 Skill 生成知识资产（说明书/Chunk/schema/索引/报告）并入库落地（PostgreSQL/MinIO + pgvector 向量化）；向量检索（CLI/HTTP）与问答在独立 Skill `excel-smart-qa-search`；Text-to-SQL 为后续工作。
 6. **质量回归**：`python -m pytest tests/` 覆盖解析/校验/渲染/入库全流程；检索相关测试与样例资产命中率验证已随检索代码迁移至 `excel-smart-qa-search`。

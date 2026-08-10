@@ -27,6 +27,8 @@ services:
       - EMBED_MODEL=${EMBED_MODEL:-Qwen3-Embedding-0.6B-Q8_0}
       - EMBED_DIM=${EMBED_DIM:-1024}
       - LOG_LEVEL=${LOG_LEVEL:-info}   # debug/info/error
+      - FIX_MAX_ROUNDS=${FIX_MAX_ROUNDS:-3}   # 校验修正最大轮次
+      - MAX_QUERY_ROWS=${MAX_QUERY_ROWS:-500} # SQL 查询最大返回行数
       # PG/MinIO 连接地址覆盖（凭据仍从 skill config.json 读取，避免入库）
       - PGHOST=wenshu-postgres
       - PGPORT=5432
@@ -47,10 +49,15 @@ services:
     build: ./opencode
     container_name: qa-opencode
     restart: unless-stopped
+    ports:
+      - "4096:4096"
     volumes:
-      - /opt/excel-smart-qa/.opencode:/root/.opencode:ro
+      - /opt/excel-smart-qa/.opencode:/root/.opencode
       - /opt/excel-smart-qa/.opencode/skills:/app/skills:ro
       - qa_work:/work
+    environment:
+      - OPENAI_API_KEY=${LLM_API_KEY:-}
+      - OPENAI_BASE_URL=${LLM_URL:-https://api.deepseek.com}
 
 volumes:
   qa_work:

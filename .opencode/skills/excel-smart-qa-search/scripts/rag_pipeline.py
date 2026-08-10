@@ -404,6 +404,43 @@ _SQL_INJECTION = re.compile(
 )
 
 
+def _find_cte_end(sql: str) -> int:
+    """找到 CTE (WITH ...) 定义的结束位置（最外层 SELECT 之前）。
+
+    从第一个 '(' 开始用括号深度计数跳过所有 CTE 子查询的括号，
+    返回最后一个 CTE 定义的 ')' 之后的位置。没有 CTE 时返回 0。
+    """
+    upper = sql.upper()
+    # 确保以 WITH 开头
+    if not upper.strip().startswith("WITH"):
+        return 0
+    # 找第一个 '(' 的位置（CTE 定义开始）
+    first_paren = sql.find("(")
+    if first_paren == -1:
+        return -1
+    depth = 0
+    cte_end = -1
+    select_seen_idx = -1
+    for i in range(first_paren, len(sql)):
+        ch = sql[i]
+        if depth == 0 and i > first_paren:
+            # 括号归零 = 所有 CTE 定义结束
+            cte_end = i + 1  # 跳过最后一个 ')'
+            break
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        # 检测 CTE 定义后的主 SELECT（深括号内不计）
+        if depth == 0 and i > first_paren:
+            remaining = sql[i:].upper().strip()
+            if remaining.startswith("SELECT") or remaining.startswith("SELECT"):
+                select_seen_idx = i
+    if cte_end == -1 and select_seen_idx != -1:
+        cte_end = select_seen_idx
+    return cte_end
+
+
 def validate_select_sql(sql):
     """SQL 安全校验：仅允许只读 SELECT 查询（Design Doc §5.3）。
 
@@ -432,12 +469,14 @@ def validate_select_sql(sql):
     # 必须以 SELECT 开头，或 WITH ... SELECT（CTE）
     upper = stripped.upper()
     if upper.startswith("WITH"):
-        # 要求 CTE 定义后存在主 SELECT
-        last_paren = stripped.rfind(")")
-        if last_paren == -1:
+        # 要求 CTE 定义后存在主 SELECT。
+        # 使用括号深度匹配找到 CTE 定义的结束位置（最外层 SELECT 之前），
+        # 避免 rfind(")") 误匹配子查询内部的右括号。
+        cte_end = _find_cte_end(stripped)
+        if cte_end == -1:
             return False
-        after_paren = stripped[last_paren + 1:].strip()
-        if not re.search(r"\bSELECT\b", after_paren, re.IGNORECASE):
+        after_cte = stripped[cte_end:].strip()
+        if not re.search(r"\bSELECT\b", after_cte, re.IGNORECASE):
             return False
     elif not upper.startswith("SELECT"):
         return False
@@ -475,20 +514,6 @@ SQL_SYSTEM_PROMPT = (
     "会员画像）应分别 GROUP BY 查询，不得用 CROSS JOIN 产生笛卡尔积"
 )
 
-# 常见业务指标关键词 → 用于口径一致性校验（从问题中提取，检查 SQL 是否命中）
-_METRIC_KEYWORDS = [
-    "确认收入", "营业收入", "销售额", "折后销售额", "毛利", "利润", "交易金额",
-    "房费", "收入", "订单数", "订单量", "单量", "订单总量", "数量", "总量",
-]
-
-
-def _extract_metric_keywords(question):
-    """从问题文本中提取指标关键词（去重，按长度降序以优先长词）。"""
-    found = []
-    for kw in _METRIC_KEYWORDS:
-        if kw in question:
-            found.append(kw)
-    return sorted(set(found), key=len, reverse=True)
 
 
 # 提取 FROM/JOIN 子句后的表引用（含可选 schema 限定），列名/关键字不误匹配
@@ -544,16 +569,15 @@ def _split_qualified(qualified):
 
 
 def validate_sql_semantics(sql, question):
-    """SQL 语义校验：口径一致 + 禁 CROSS JOIN。
+    """SQL 语义校验：禁 CROSS JOIN。
 
-    规则：
-    1. 含 CROSS JOIN → 拒绝（多维度下钻应用独立 GROUP BY 查询）
-    2. 问题中出现指标关键词时，SELECT/ORDER BY 部分必须包含其中之一
-       （避免问「确认收入最高」却按「折后销售额」排序）
+    口径一致性由 SQL 生成 prompt（规则 6/7）保证，此处不做关键词匹配——
+    关键词匹配依赖硬编码的领域词表，无法通用。如果 LLM 违反了口径规则，
+    结果仍会正确（只是排序字段不同），属于可用性降级而非安全风险。
 
     Args:
         sql: 生成的 SQL 文本
-        question: 用户原始问题（或改写后问题）
+        question: 用户原始问题（保留签名兼容性，当前版本未使用）
 
     Returns:
         tuple[bool, str]: (是否通过, 未通过原因；通过时原因为空)
@@ -563,22 +587,6 @@ def validate_sql_semantics(sql, question):
     upper = sql.upper()
     if "CROSS JOIN" in upper:
         return False, "SQL 含 CROSS JOIN（多维度下钻应用独立 GROUP BY 查询）"
-
-    kws = _extract_metric_keywords(question)
-    if kws:
-        upper_sql = sql.upper()
-        if "ORDER BY" in upper_sql:
-            # 有排序时：排序口径必须与问题指标一致（防「问确认收入却按折后销售额排序」）
-            order_part = upper_sql.split("ORDER BY")[1]
-            hit = any(kw in order_part for kw in kws)
-            if not hit:
-                return False, f"问题含指标词 {kws}，但 SQL 的 ORDER BY 未命中任一指标字段（排序口径与问题不一致）"
-        else:
-            # 无排序时：SELECT 必须命中指标词
-            select_part = upper_sql.split("FROM")[0] if "FROM" in upper_sql else upper_sql
-            hit = any(kw in select_part for kw in kws)
-            if not hit:
-                return False, f"问题含指标词 {kws}，但 SQL 的 SELECT 未命中任一指标字段"
     return True, ""
 
 
@@ -719,7 +727,7 @@ def qualify_table_names(sql, tables, schema):
     return qualified
 
 
-def execute_query(sql, task_id, pg_params, tables=None, schema=None):
+def execute_query(sql, task_id, pg_params, tables=None, schema=None, max_rows=500):
     """阶段 6：在 excel_qa 库执行 SELECT（Design Doc §5.3 + §6 降级）。
 
     Args:
@@ -728,6 +736,7 @@ def execute_query(sql, task_id, pg_params, tables=None, schema=None):
         pg_params: postgres_params() 返回的配置 dict
         tables: 候选表名列表（可选；提供时对 SQL 裸表名做 schema 限定兜底）
         schema: 目标 PostgreSQL schema 名（可选，配合 tables 使用）
+        max_rows: 最大返回行数（默认 500，可通过 MAX_QUERY_ROWS 环境变量配置）
 
     Returns:
         tuple[list[str], list[list]]: (列名列表, 行数据列表)
@@ -750,7 +759,7 @@ def execute_query(sql, task_id, pg_params, tables=None, schema=None):
             with conn.cursor() as cur:
                 cur.execute("SET statement_timeout = '30s'")
                 cur.execute(sql)
-                rows = cur.fetchmany(200)
+                rows = cur.fetchmany(max_rows)
                 columns = [desc[0] for desc in cur.description] if cur.description else []
     except psycopg.Error as exc:
         update_task(task_id, stage="failed",

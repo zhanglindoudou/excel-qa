@@ -16,7 +16,6 @@ logger = get_logger(__name__)
 
 STAGES = ["parsing", "analyzing1", "validating1", "analyzing2",
           "validating2", "materializing", "vectorizing"]
-_MAX_FIX_ROUNDS = 4
 
 _JSON_INSTRUCTION = "\n\n请直接输出 JSON 对象（不要 markdown 代码块），键名严格使用模板 schema 的中文键。"
 
@@ -58,7 +57,7 @@ _ANALYSIS1_EXTRA_RULES = """
 
 _PRESERVE_INSTRUCTION = """
 ## 修正策略（重要）
-1. 逐条对照错误清单修正：**只修改错误指出的位置**，其余内容必须原样保留（不要重写整个文件）
+1. 逐条对照错误清单修正：**只修改错误指出的位置**，其余内容必须原样保留
 2. 缺必填字段（如 参数.字段/参数.说明）→ 只在对应对象中补充缺失键，其他对象不动
 3. 修正后再次校验时，不应出现"上一轮没有的错误"
 """
@@ -143,10 +142,23 @@ def _repair_analysis1(a1_path: str) -> None:
         logger.info("分析1 容错补全：已完成")
 
 
-def _repair_chunks_purity(chunks_path: str) -> bool:
-    """程序化清除 chunk 内容中的「字段」字样（CHUNK_SCHEMA_DETAIL 纯净性）。
+# schema 术语模式（精确匹配完整词组，避免误删正常文本中的「字段」）
+_SCHEMA_TERM_RE = re.compile(
+    r'(?:数据)?字典字段|字段(?:名|说明|类型|映射|分类|关联|列表|清单|定义|描述|详情|细节|约束|索引|值|级)'
+    r'|表名|建表|主键|外键|schema|VARCHAR|DECIMAL|INTEGER|DATETIME|BOOLEAN|TEXT|CREATE\s+TABLE',
+    re.IGNORECASE,
+)
+# 英文标识符模式（下划线命名：table_name / field_name 等 schema 泄漏）
+_EN_IDENTIFIER_RE = re.compile(r'\b[a-z]+_[a-z_]{2,}\b')
 
-    用于修正循环兜底：LLM 反复重写仍含「字段」时，机械替换最可靠。
+
+def _repair_chunks_purity(chunks_path: str) -> bool:
+    """程序化清除 chunk 内容中的 schema 术语（CHUNK_SCHEMA_DETAIL 纯净性）。
+
+    用于修正循环兜底：LLM 反复重写仍含 schema 术语时，机械清理最可靠。
+    与旧版不同：使用精确正则匹配完整词组（如「字段说明」「字段名」），而非
+    全局删除「字段」二字——避免破坏正常中文文本（如「市场字段预期」）。
+    同时检测英文下划线标识符泄漏（dim_hotel / fact_reservation 等）。
     返回是否发生修改。
     """
     with open(chunks_path, encoding="utf-8") as f:
@@ -154,16 +166,27 @@ def _repair_chunks_purity(chunks_path: str) -> bool:
     changed = False
     for c in data.get("检索Chunk", []):
         content = c.get("内容", "")
-        if not content or "字段" not in content:
+        if not content:
             continue
-        # 删除「字段」字样：xx字段 → xx；字段关联 → 关联
-        new_content = content.replace("字段", "")
-        c["内容"] = new_content
-        changed = True
+        new_content = content
+        # 1. 精确匹配 schema 术语词组（「字段说明」→ 删除；不误删「市场字段预期」）
+        if _SCHEMA_TERM_RE.search(new_content):
+            new_content = _SCHEMA_TERM_RE.sub("", new_content)
+            # 清理残留的连续空格和多余标点
+            new_content = re.sub(r'\s{2,}', ' ', new_content)
+            new_content = re.sub(r'，\s*，', '，', new_content)
+            new_content = re.sub(r'。\s*。', '。', new_content)
+        # 2. 移除英文标识符泄漏（表名/字段名如 dim_hotel）
+        if _EN_IDENTIFIER_RE.search(new_content):
+            new_content = _EN_IDENTIFIER_RE.sub("", new_content)
+            new_content = re.sub(r'\s{2,}', ' ', new_content)
+        if new_content != content:
+            c["内容"] = new_content.strip()
+            changed = True
     if changed:
         with open(chunks_path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
-        logger.info("chunks 纯净性容错：已程序化移除 %s 处「字段」字样", len([1 for c in data.get("检索Chunk", []) if "字段" not in (c.get("内容") or "")]))
+        logger.info("chunks 纯净性容错：已程序化清理 schema 术语")
     return changed
 
 
@@ -363,6 +386,59 @@ def _describe_array_items(key: str, prop: dict, prefix: str = "") -> str:
         result += "\n" + "\n".join(f"  {d}" for d in nested_descs)
 
     return result
+
+
+def _build_fix_context(structure_path: str, a1_path: str | None = None) -> str:
+    """从结构描述和可选 analysis1 提取「可用资源清单」，注入修正 prompt。
+
+    LLM 在修正引用错误时需要知道真实存在的名称。此函数提取并格式化：
+    - Sheet 名列表
+    - 列名列表（按 Sheet 分组）
+    - 候选逻辑模型表名与字段名（若提供 a1_path）
+
+    返回格式化的文本块，供修正 prompt 的 {上下文信息} 占位符替换。
+    """
+    lines: list[str] = []
+    try:
+        with open(structure_path, encoding="utf-8") as f:
+            struct = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return "（结构描述不可用）"
+
+    sheets = struct.get("sheets", [])
+
+    # Sheet 清单
+    sheet_names = [s.get("name", "") for s in sheets if s.get("name")]
+    lines.append(f"## 可用 Sheet（{len(sheet_names)} 个）")
+    lines.append("、".join(sheet_names))
+    lines.append("")
+
+    # 列名清单（按 Sheet）
+    lines.append(f"## 可用列名（按 Sheet 分组）")
+    for s in sheets:
+        sname = s.get("name", "")
+        cols = [c.get("name", "") for c in s.get("columns", []) if c.get("name")]
+        if cols:
+            lines.append(f"- **{sname}**: {'、'.join(cols)}")
+    lines.append("")
+
+    # 候选逻辑模型（表名 + 字段名）
+    if a1_path:
+        try:
+            with open(a1_path, encoding="utf-8") as f:
+                a1 = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            a1 = {}
+        models = a1.get("候选逻辑模型", [])
+        if models:
+            lines.append(f"## 候选逻辑模型表名与字段名（{len(models)} 个表）")
+            for t in models:
+                tname = t.get("表名", "未命名表")
+                fnames = [f.get("字段名", "") for f in t.get("字段", []) if f.get("字段名")]
+                lines.append(f"- **{tname}**: {'、'.join(fnames)}")
+            lines.append("")
+
+    return "\n".join(lines)
 
 
 def _validate_json_schema(data_path: str, schema_path: str) -> list[str]:
@@ -616,68 +692,59 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
         store.update(task_id, stage="validating1", meta={"fix_rounds": 0})
         logger.info("阶段 validating1: 逻辑校验与修正")
         a1_schema = os.path.join(skill, "templates", "schema_analysis1.json")
-        await _fix_loop(skill, work, structure, a1, "分析1", store, task_id, schema_path=a1_schema)
+        await _fix_loop(skill, structure, a1, "分析1", store, task_id,
+                        validate_cmd=["scripts.validate_logical", "--structure", structure,
+                                      "--analysis", a1],
+                        report_dir=work, schema_path=a1_schema,
+                        extra_prompt_rules=_ANALYSIS1_EXTRA_RULES,
+                        a1_path=a1)
 
         # ④ 分析2 四步 + merge + render
         store.update(task_id, stage="analyzing2")
         logger.info("阶段 analyzing2: 说明书/schema/Chunk 生成")
         a2_path = await _run_analysis2(skill, work, structure, a1, store, task_id)
 
-        # ⑤ 一致性校验 + 修正循环（≤N 轮）
+        # ⑤ 一致性校验 + 修正循环（≤N 轮，复用 _fix_loop）
         store.update(task_id, stage="validating2")
         logger.info("阶段 validating2: 知识资产一致性校验")
-        v_passed = False
-        for v_round in range(1, _MAX_FIX_ROUNDS + 1):
-            out = run_script(["scripts.validate_assets", "--structure", structure,
-                              "--analysis1", a1, "--analysis2", a2_path,
-                              "--chunks-dir", os.path.join(assets, "chunks"),
-                              "--out", os.path.join(assets, "校验报告.md")],
-                             cwd=skill, check=False)
-            if "error=0" in out or "错误数: 0" in out:
-                logger.info("validating2 通过（第 %s 轮）", v_round)
-                v_passed = True
-                break
-            logger.warning("validating2 第 %s 轮发现错误，LLM 修正 analysis2 并重渲染", v_round)
-            # 有 error：读校验报告错误清单，让 LLM 修正 analysis2 对应部分
-            report = open(os.path.join(assets, "校验报告.md"), encoding="utf-8").read()
-            fix = open(os.path.join(skill, "prompts", "修正.prompt.md"), encoding="utf-8").read()
-            current = open(a2_path, encoding="utf-8").read()
-            fix_prompt = fix.replace("{错误清单 JSON}", report)
-            fix_prompt += f"\n\n# 当前 analysis2（需修正）\n\n```json\n{current}\n```"
-            fix_prompt += _build_schema_structure_hint(os.path.join(skill, "templates", "schema_analysis2.json"))
-            fix_prompt += _PRESERVE_INSTRUCTION + _JSON_INSTRUCTION
-            fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
-            open(a2_path, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
-            store.update(task_id, meta={"fix_rounds": v_round})
-            # 重渲染（render_assets --output assets_dir）
+        chunks_dir = os.path.join(assets, "chunks")
+
+        def _post_fix(_round_no):
+            """每轮修正后重渲染 chunks"""
             run_script(["scripts.render_assets", "--structure", structure, "--analysis1", a1,
                         "--analysis2", a2_path, "--output", settings.assets_dir,
                         "--name", os.path.basename(work)], cwd=skill)
-            # 最后一轮仍失败：程序化兜底（剥离 fields 指标涉及字段的表名前缀）
-            if v_round == _MAX_FIX_ROUNDS:
-                fields_part = os.path.join(work, "analysis2-fields-part.json")
-                if _strip_table_prefixes(fields_part):
-                    run_script(["scripts.merge_analysis2", "--structure",
-                                os.path.join(work, "analysis2-structure-part.json"),
-                                "--fields", fields_part,
-                                "--schema", os.path.join(work, "analysis2-schema-part.json"),
-                                "--chunks", os.path.join(work, "analysis2-chunks-part.json"),
-                                "--name", os.path.basename(work), "--out", a2_path],
-                               cwd=skill, check=False)
-                    run_script(["scripts.render_assets", "--structure", structure, "--analysis1", a1,
-                                "--analysis2", a2_path, "--output", settings.assets_dir,
-                                "--name", os.path.basename(work)], cwd=skill)
-                    out2 = run_script(["scripts.validate_assets", "--structure", structure,
-                                       "--analysis1", a1, "--analysis2", a2_path,
-                                       "--chunks-dir", os.path.join(assets, "chunks"),
-                                       "--out", os.path.join(assets, "校验报告.md")],
-                                      cwd=skill, check=False)
-                    if "error=0" in out2 or "错误数: 0" in out2:
-                        logger.info("validating2 程序化前缀剥离后通过")
-                        v_passed = True
-                        break
-        if not v_passed:
-            raise RuntimeError(f"一致性校验修正超限（{_MAX_FIX_ROUNDS} 轮）")
+
+        def _programmatic_fallback():
+            """最后一轮兜底：剥离指标字段的表名前缀 → 重合并 → 重渲染 → 重校验"""
+            fields_part = os.path.join(work, "analysis2-fields-part.json")
+            if not _strip_table_prefixes(fields_part):
+                return False
+            run_script(["scripts.merge_analysis2", "--structure",
+                        os.path.join(work, "analysis2-structure-part.json"),
+                        "--fields", fields_part,
+                        "--schema", os.path.join(work, "analysis2-schema-part.json"),
+                        "--chunks", os.path.join(work, "analysis2-chunks-part.json"),
+                        "--name", os.path.basename(work), "--out", a2_path],
+                       cwd=skill, check=False)
+            _post_fix(0)
+            out2 = run_script(["scripts.validate_assets", "--structure", structure,
+                               "--analysis1", a1, "--analysis2", a2_path,
+                               "--chunks-dir", chunks_dir,
+                               "--out", os.path.join(assets, "校验报告.md")],
+                              cwd=skill, check=False)
+            return _error_count(out2) == 0
+
+        await _fix_loop(skill, structure, a2_path, "一致性校验", store, task_id,
+                        validate_cmd=["scripts.validate_assets", "--structure", structure,
+                                      "--analysis1", a1, "--analysis2", a2_path,
+                                      "--chunks-dir", chunks_dir],
+                        report_dir=assets,
+                        extra_prompt_rules=_build_schema_structure_hint(
+                            os.path.join(skill, "templates", "schema_analysis2.json")),
+                        a1_path=a1,
+                        post_fix_hook=_post_fix,
+                        programmatic_fallback=_programmatic_fallback)
 
         # ⑥ 落地
         store.update(task_id, stage="materializing")
@@ -694,9 +761,6 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
                     "--model", settings.embed_model,
                     "--dim", str(settings.embed_dim)], cwd=skill)
 
-        # ⑧ 触发 opencode 审核（异步，失败不阻断）
-        await _trigger_audit(dataset)
-
         elapsed = _time.time() - t_start
         store.update(task_id, stage="done", status="success")
         logger.info("入库成功 task=%s dataset=%s 总耗时%.1fs", task_id, dataset, elapsed)
@@ -708,12 +772,211 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
         store.update(task_id, stage="failed", status="error", error=str(exc))
 
 
-async def _fix_loop(skill, work, structure, target, label, store, task_id, schema_path=None):
-    """对 target json 运行校验（schema + 逻辑）；有 error 则注入修正 prompt 重写，≤3 轮。
+# ── opencode 兜底诊断 ──────────────────────────────────────────────
+_OPENCODE_DIAGNOSE_PROMPT = """## 任务：修正 {label} 的校验错误
 
-    schema_path: 若提供，先用 jsonschema 校验格式；schema 错误与逻辑校验错误合并注入修正 prompt。
+你是一个数据建模专家。以下 JSON 文件在入库流程中未通过校验，所有自动修正轮次均已耗尽。
+请你深度分析问题根因，逐条修正错误，输出完整修正后的 JSON。
+
+### 当前需修正的文件
+{target_path}
+
+### 上下文文件（供参考，只读）
+- 结构描述: {structure_path}
+{a1_line}
+
+### 校验报错
+```
+{error_text}
+```
+
+### 修正要求
+1. 先读取需修正的文件和结构描述，理解数据结构
+2. 逐条分析每个错误的根因
+3. 如果某些错误无法修正（例如数据确实缺失），在输出的 JSON 中用合理的默认值或 null 填充，并在无依据推断说明中注明
+4. 最后输出**完整修正后的 JSON**，纯 JSON 格式，不要 markdown 代码块包裹，不要输出解释文字
+
+注意：后端会在你输出修正 JSON 后自动重新运行校验脚本，你不需要自己执行校验。
+
+### 输出
+输出修正后的完整 JSON（纯 JSON，不要 markdown 代码块包裹，不要输出解释文字）。
+"""
+
+
+def _build_diagnose_prompt(label, target_path, structure_path, error_text, a1_path=None):
+    a1_line = f"- 分析1: {a1_path}" if a1_path else ""
+    return _OPENCODE_DIAGNOSE_PROMPT.format(
+        label=label,
+        target_path=target_path,
+        structure_path=structure_path,
+        a1_line=a1_line,
+        error_text=error_text[:8000],  # 截断防止 prompt 过长
+    )
+
+
+async def _trigger_diagnose(label, target_path, structure_path, error_text,
+                            validate_cmd=None, validate_func=None, a1_path=None, skill=None):
+    """当所有修正轮次和程序化兜底均失败后，请求 opencode 深度诊断修复。
+
+    validate_cmd: list[str] | None  校验脚本命令（script 级校验）
+    validate_func: callable | None  校验函数（直接调用，如 jsonschema 检查），
+                                    优先于 validate_cmd；返回 True 表示通过
+    返回 True 表示修复后校验通过，False 表示仍然失败。
     """
-    for round_no in range(1, _MAX_FIX_ROUNDS + 1):
+    import httpx
+
+    opencode_url = settings.opencode_url
+    if not opencode_url:
+        logger.warning("OPENCODE_URL 未配置，跳过 opencode 兜底")
+        return False
+
+    prompt = _build_diagnose_prompt(label, target_path, structure_path,
+                                     error_text, a1_path)
+
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(300.0)) as client:
+            # ① 创建 opencode session
+            logger.info("opencode 诊断: 创建 session %s", opencode_url)
+            r = await client.post(f"{opencode_url}/session")
+            r.raise_for_status()
+            session = r.json()
+            session_id = session.get("id")
+            if not session_id:
+                logger.error("opencode 诊断: 创建 session 失败，响应 %s", r.text[:500])
+                return False
+            logger.info("opencode 诊断: session=%s，发送诊断 prompt（%d 字符）",
+                        session_id, len(prompt))
+
+            # ② 发送诊断消息（同步等待 opencode 完成多步推理）
+            r = await client.post(
+                f"{opencode_url}/session/{session_id}/message",
+                json={"message": prompt},
+            )
+            r.raise_for_status()
+            result = r.json()
+            logger.info("opencode 诊断: session=%s 完成，响应 %d 字符",
+                        session_id, len(r.text))
+
+            # ③ 从 opencode 响应中提取修正后的 JSON
+            fixed_text = _extract_opencode_result(result)
+            if not fixed_text:
+                logger.error("opencode 诊断: 无法从响应中提取 JSON")
+                return False
+
+            # ④ 写回文件
+            open(target_path, "w", encoding="utf-8").write(fixed_text)
+
+            # ⑤ 程序化补全（与正常流程一致）
+            if "analysis1" in os.path.basename(target_path):
+                _repair_analysis1(target_path)
+
+            # ⑥ 重新校验
+            ok = False
+            if validate_func is not None:
+                # 函数式校验（如 jsonschema 检查，不需要子进程）
+                ok = validate_func()
+            elif validate_cmd is not None:
+                cmd = list(validate_cmd)
+                report_path = os.path.join(os.path.dirname(target_path),
+                                            "诊断修复报告.log")
+                out = run_script(cmd + ["--out", report_path],
+                                 cwd=skill or settings.skill_old, check=False)
+                ok = _error_count(out) == 0
+            else:
+                logger.warning("opencode 诊断: 未提供校验方法，跳过校验")
+                return True  # 无法校验时信任 opencode
+
+            if ok:
+                logger.info("opencode 诊断: 修复后校验通过（session=%s）", session_id)
+                return True
+            logger.warning("opencode 诊断: 修复后校验未通过（session=%s）", session_id)
+            return False
+
+    except Exception as exc:
+        logger.error("opencode 诊断异常: %s", exc)
+        return False
+
+
+def _extract_opencode_result(response) -> str:
+    """从 opencode serve 的 /session/:id/message 响应中提取文本输出。
+
+    opencode serve 响应格式为 {id, role, content: [...]} 或纯文本。
+    尝试多种路径提取。
+    """
+    # 路径 0: 纯字符串
+    if isinstance(response, str):
+        return _strip_markdown_fences(response)
+
+    if not isinstance(response, dict):
+        return ""
+
+    # 路径 1: content 数组中的文本
+    # 优先用最后一个 text block（openode 多步推理的最后一步输出通常是 JSON）
+    content = response.get("content")
+    if isinstance(content, list):
+        texts = []
+        for block in content:
+            if isinstance(block, dict):
+                t = block.get("text") or block.get("content") or ""
+                if isinstance(t, str):
+                    texts.append(t)
+            elif isinstance(block, str):
+                texts.append(block)
+        if texts:
+            # 先试最后一个 block（通常是最终输出），失败则拼接全部
+            last = _strip_markdown_fences(texts[-1])
+            if last and ("{" in last or "[" in last):
+                return last
+            return _strip_markdown_fences("\n".join(texts))
+        return ""
+
+    # 路径 2: 直接的 text/message 字段
+    for key in ("text", "message", "output", "response"):
+        val = response.get(key)
+        if isinstance(val, str) and val.strip():
+            return _strip_markdown_fences(val)
+
+    return ""
+
+
+def _build_fix_prompt(skill, structure, target, error_lines, a1_path=None,
+\                      extra_rules="", schema_path=None):
+    """构建修正 prompt（_fix_loop 与 _run_analysis2 共用）。
+
+    将修正模板、上下文信息、错误清单、当前 JSON、结构化提示合并为完整 prompt。
+    返回可用于直接调用 LLM 的 prompt 文本。
+    """
+    template = open(os.path.join(skill, "prompts", "修正.prompt.md"), encoding="utf-8").read()
+    current = open(target, encoding="utf-8").read()
+    fix_ctx = _build_fix_context(structure, a1_path=a1_path)
+    prompt = template.replace("{上下文信息}", fix_ctx)
+    prompt = prompt.replace("{错误清单}", "\n".join(error_lines))
+    prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
+    if schema_path:
+        prompt += _build_schema_structure_hint(schema_path)
+    if extra_rules:
+        prompt += extra_rules
+    prompt += _PRESERVE_INSTRUCTION + _JSON_INSTRUCTION
+    return prompt
+
+
+async def _fix_loop(skill, structure, target, label, store, task_id,
+                    validate_cmd, report_dir=None, schema_path=None,
+                    extra_prompt_rules="", a1_path=None,
+                    post_fix_hook=None, programmatic_fallback=None):
+    """对 target json 运行校验 + 修正循环（≤settings.fix_max_rounds 轮）。
+
+    validate_cmd: list[str] 校验命令（不含 --round 和 --out，由本函数自动追加）
+    report_dir: str 报告输出目录（默认 os.path.dirname(target)）
+    schema_path: str | None 可选 jsonschema 路径
+    extra_prompt_rules: str 追加到修正 prompt 的额外规则（如 _ANALYSIS1_EXTRA_RULES）
+    a1_path: str | None analysis1.json 路径（用于构建修正上下文）
+    post_fix_hook: callable | None 每轮修正后执行的回调（如重渲染 chunks）
+    programmatic_fallback: callable | None 最后一轮失败后的兜底函数，返回 True 表示通过
+    """
+    if report_dir is None:
+        report_dir = os.path.dirname(target)
+    for round_no in range(1, settings.fix_max_rounds + 1):
         error_lines: list[str] = []
 
         # ① Schema 格式校验（jsonschema）
@@ -722,13 +985,9 @@ async def _fix_loop(skill, work, structure, target, label, store, task_id, schem
             error_lines.extend(schema_errors)
 
         # ② 逻辑校验脚本（--out 写完整报告：stdout 只有汇总行，明细必须读报告文件）
-        report_path = os.path.join(work, f"校验报告-{round_no}.log")
-        if label == "分析1":
-            out = run_script(["scripts.validate_logical", "--structure", structure,
-                              "--analysis", target, "--round", str(round_no),
-                              "--out", report_path], cwd=skill, check=False)
-        else:
-            raise ValueError(f"unknown fix label {label}")
+        report_path = os.path.join(report_dir, f"校验报告-{round_no}.log")
+        cmd = list(validate_cmd) + ["--round", str(round_no), "--out", report_path]
+        out = run_script(cmd, cwd=skill, check=False)
 
         if _error_count(out) > 0:
             # 优先从报告文件读错误明细（含 [ERROR] 行）；文件缺失时回退 stdout
@@ -738,8 +997,8 @@ async def _fix_loop(skill, work, structure, target, label, store, task_id, schem
                 detail_lines = [ln for ln in report_text.splitlines() if "[ERROR]" in ln]
                 if detail_lines:
                     error_lines.extend(detail_lines)
-                elif _error_count(out) > 0:
-                    # Rare: errors exist but no [ERROR]-prefixed lines; fall back to first 50 lines
+                else:
+                    # 无 [ERROR] 前缀行时回退前 50 行（validate_assets 输出 Markdown 格式）
                     error_lines.append("\n".join(report_text.splitlines()[:50]))
             else:
                 error_lines.append(_extract_error_lines(out))
@@ -749,38 +1008,48 @@ async def _fix_loop(skill, work, structure, target, label, store, task_id, schem
             return
 
         logger.warning("%s 第 %s/%s 轮校验失败：%s",
-                       label, round_no, _MAX_FIX_ROUNDS,
+                       label, round_no, settings.fix_max_rounds,
                        " | ".join(error_lines)[:500])
-        template = open(os.path.join(skill, "prompts", "修正.prompt.md"), encoding="utf-8").read()
-        current = open(target, encoding="utf-8").read()
-        # 实际模板占位符为 {错误清单 JSON}，无 {分析结果}，故追加分析结果到 prompt 末尾
-        prompt = template.replace("{错误清单 JSON}", "\n".join(error_lines))
-        prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
-        if schema_path:
-            prompt += _build_schema_structure_hint(schema_path)
-        if label == "分析1":
-            prompt += _ANALYSIS1_EXTRA_RULES
-        prompt += _PRESERVE_INSTRUCTION + _JSON_INSTRUCTION
+        prompt = _build_fix_prompt(skill, structure, target, error_lines,
+                                   a1_path=a1_path, extra_rules=extra_prompt_rules,
+                                   schema_path=schema_path)
         fixed = chat("你是数据建模专家", prompt, json_mode=True)
         open(target, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
         store.update(task_id, meta={"fix_rounds": round_no})
-    raise RuntimeError(f"{label} 修正超限（{_MAX_FIX_ROUNDS} 轮）")
 
+        # 每轮修正后回调（如重渲染 chunks）
+        if post_fix_hook:
+            post_fix_hook(round_no)
 
-async def _trigger_audit(dataset: str):
-    """入库 done 前异步触发 opencode 审核容器，失败不阻断入库流程。"""
-    try:
-        import subprocess
-        subprocess.Popen(
-            ["docker", "exec", "qa-opencode", "/app/audit.sh",
-             dataset, settings.work_dir, settings.assets_dir],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-    except Exception:
-        pass  # 审核失败不阻断入库
+        # 最后一轮失败：程序化兜底
+        if round_no == settings.fix_max_rounds and programmatic_fallback:
+            if programmatic_fallback():
+                logger.info("%s 程序化兜底通过", label)
+                return
+
+    # 所有轮次 + 程序化兜底均失败：opencode 深度诊断兜底
+    last_errors = "\n".join(error_lines) if error_lines else "（校验未返回结构化错误）"
+    ok = await _trigger_diagnose(
+        label, target, structure, last_errors,
+        validate_cmd=validate_cmd, a1_path=a1_path, skill=skill)
+    if ok:
+        logger.info("%s opencode 兜底通过", label)
+        # 兜底通过后执行回调（如重渲染 chunks）
+        if post_fix_hook:
+            post_fix_hook(0)
+        return
+
+    raise RuntimeError(f"{label} 修正超限（{settings.fix_max_rounds} 轮 + opencode 兜底均失败）")
+
 
 
 async def _run_analysis2(skill, work, structure, a1, store, task_id):
+    """分析2 四步流水线（严格串行，每步生成+校验+修正通过后才进入下一步）。
+
+    数据依赖：fields 依赖 structure、schema 依赖 fields、chunks 不依赖前序产出
+    （chunk 只参考原始结构描述和分析1，保证纯净性）。
+    每步通过后将其产出注入下一步的生成 prompt，确保 LLM 有真实上下文。
+    """
     parts = ["structure", "fields", "schema", "chunks"]
     prompts = {
         "structure": "分析2.结构骨架.prompt.md",
@@ -788,46 +1057,77 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
         "schema": "分析2.schema.prompt.md",
         "chunks": "分析2.chunk.prompt.md",
     }
+    # 前序步骤依赖：哪个 part 的输出应注入到哪个后续 part 的 prompt
+    _DEPENDS_ON = {
+        "fields": "structure",   # 字段细节需要结构骨架中的表清单/粒度/关系
+        "schema": "fields",      # schema 需要字段细节中的字段说明/指标规则
+        # chunks 不依赖前序产出——chunk 从原始结构和分析1 直接生成，保持纯净性
+    }
     # 注入 analysis1 候选逻辑模型的字段清单，确保 LLM 使用真实中文字段名
     field_context = build_analysis1_field_context(a1)
+    # 前序 part 的产出（校验通过后填充，供后续步骤注入 prompt）
+    prev_outputs: dict[str, str] = {}
+
+    # chunks part：预构建实体词表（生成 + 修正循环均需注入，防 LLM 编造示例）
+    with open(structure, encoding="utf-8") as _f:
+        _struct_data = json.load(_f)
+    _entity_vocab = build_entity_vocab(_struct_data)
+    _entity_vocab_text = _format_entity_vocab(_entity_vocab) if _entity_vocab else ""
+
     for p in parts:
         part_file = os.path.join(work, f"analysis2-{p}-part.json")
         logger.info("analysis2 part %s: LLM 生成", p)
         template = open(os.path.join(skill, "prompts", prompts[p]), encoding="utf-8").read()
         user_prompt = template + field_context + _ANALYSIS2_TABLE_RULES + _JSON_INSTRUCTION
+
+        # 注入前序步骤的实际产出（确保后续步骤看到的不是幻觉，而是真实数据）
+        dep = _DEPENDS_ON.get(p)
+        if dep and dep in prev_outputs:
+            dep_label = {"structure": "结构骨架", "fields": "字段细节"}.get(dep, dep)
+            user_prompt += (
+                f"\n\n# 上一步「{dep_label}」的已确认产出（必须与此保持完全一致）\n\n"
+                f"```json\n{prev_outputs[dep]}\n```\n"
+            )
+
         # chunks part：注入真实实体词表（防 LLM 编造示例，通用机制）
-        if p == "chunks":
-            with open(structure, encoding="utf-8") as _f:
-                _struct_data = json.load(_f)
-            entity_vocab = build_entity_vocab(_struct_data)
-            if entity_vocab:
-                user_prompt += _format_entity_vocab(entity_vocab)
+        if p == "chunks" and _entity_vocab_text:
+            user_prompt += _entity_vocab_text
+
         text = chat("你是数据知识资产生成专家", user_prompt, json_mode=True)
         open(part_file, "w", encoding="utf-8").write(_strip_markdown_fences(text))
-        # 校验 + 修正（复用 _fix_loop 的循环模式，label 按 part 区分）
-        for round_no in range(1, _MAX_FIX_ROUNDS + 1):
+
+        # 校验 + 修正循环（本 part 通过后才进入下一个 part）
+        for round_no in range(1, settings.fix_max_rounds + 1):
             out = run_script(["scripts.validate_analysis2_parts", "--part", p,
                               "--data", part_file, "--structure", structure,
                               "--analysis1", a1], cwd=skill, check=False)
             if _error_count(out) == 0:
                 logger.info("analysis2 part %s 校验通过（第 %s 轮）", p, round_no)
+                # 通过后：读取并缓存本次产出，供后续 part 使用
+                with open(part_file, encoding="utf-8") as _f:
+                    prev_outputs[p] = _f.read()
                 break
             logger.warning("analysis2 part %s 第 %s/%s 轮校验失败：%s",
-                           p, round_no, _MAX_FIX_ROUNDS, _extract_error_lines(out)[:500])
-            fix = open(os.path.join(skill, "prompts", "修正.prompt.md"), encoding="utf-8").read()
-            current = open(part_file, encoding="utf-8").read()
-            # 实际模板占位符为 {错误清单 JSON}，无 {分析结果}，故追加分析结果到 prompt 末尾
-            fix_prompt = fix.replace("{错误清单 JSON}", _extract_error_lines(out))
-            fix_prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
+                           p, round_no, settings.fix_max_rounds, _extract_error_lines(out)[:500])
+            err_lines = [_extract_error_lines(out)]
+            fix_prompt = _build_fix_prompt(skill, structure, part_file, err_lines, a1_path=a1)
             fix_prompt += field_context  # 修正时也注入字段清单防止再次编造
+            # 注入前序产出（修正时也需要保持与前序步骤一致）
+            if dep and dep in prev_outputs:
+                dep_label = {"structure": "结构骨架", "fields": "字段细节"}.get(dep, dep)
+                fix_prompt += (
+                    f"\n\n# 上一步「{dep_label}」的已确认产出（本 step 必须与此一致）\n\n"
+                    f"```json\n{prev_outputs[dep]}\n```\n"
+                )
             # 注意：不能用 schema_analysis2.json（那是 merge 后完整结构），
             # 会误导 LLM 输出合并结构而非 part 结构。改用对应 part 的
             # 输出要求（prompt 模板中的 JSON 结构定义）作为结构指引。
             fix_prompt += f"\n\n# 本 part 的输出结构要求（必须严格遵循）\n{template}\n"
             if p == "chunks":
                 fix_prompt += _CHUNKS_PURITY_INSTRUCTION
+                if _entity_vocab_text:
+                    fix_prompt += _entity_vocab_text
             fix_prompt += _ANALYSIS2_TABLE_RULES
-            fix_prompt += _PRESERVE_INSTRUCTION + _JSON_INSTRUCTION
             fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
             open(part_file, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
         else:
@@ -838,6 +1138,8 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
                                   "--analysis1", a1], cwd=skill, check=False)
                 if _error_count(out) == 0:
                     logger.info("analysis2 part chunks 程序化纯净性修复后通过")
+                    with open(part_file, encoding="utf-8") as _f:
+                        prev_outputs[p] = _f.read()
                     break
             # fields 超限兜底：LLM 简化/改写的字段名映射回 analysis1 真实字段名
             if p == "fields" and _repair_fields_unknown(part_file, a1):
@@ -846,13 +1148,31 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
                                   "--analysis1", a1], cwd=skill, check=False)
                 if _error_count(out) == 0:
                     logger.info("analysis2 part fields 程序化字段名映射后通过")
+                    with open(part_file, encoding="utf-8") as _f:
+                        prev_outputs[p] = _f.read()
                     break
-            raise RuntimeError(f"analysis2 part {p} 修正超限")
+
+            # opencode 兜底
+            last_out = run_script(["scripts.validate_analysis2_parts", "--part", p,
+                                   "--data", part_file, "--structure", structure,
+                                   "--analysis1", a1], cwd=skill, check=False)
+            part_ok = await _trigger_diagnose(
+                f"分析2.{p} part", part_file, structure,
+                _extract_error_lines(last_out),
+                validate_cmd=["scripts.validate_analysis2_parts", "--part", p,
+                              "--data", part_file, "--structure", structure,
+                              "--analysis1", a1],
+                a1_path=a1, skill=skill)
+            if part_ok:
+                with open(part_file, encoding="utf-8") as _f:
+                    prev_outputs[p] = _f.read()
+                break
+            raise RuntimeError(f"analysis2 part {p} 修正超限（含 opencode 兜底均失败）")
     # merge（带 jsonschema 校验）；失败时带错误重写 fields part，≤3 轮
     a2_path = os.path.join(work, "analysis2.json")
     a2_schema_path = os.path.join(skill, "templates", "schema_analysis2.json")
     merge_ok = False
-    for m_round in range(1, _MAX_FIX_ROUNDS + 1):
+    for m_round in range(1, settings.fix_max_rounds + 1):
         out = run_script(["scripts.merge_analysis2", "--structure",
                           os.path.join(work, "analysis2-structure-part.json"),
                           "--fields", os.path.join(work, "analysis2-fields-part.json"),
@@ -866,36 +1186,53 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
             break
         # merge 失败（stderr 含 jsonschema 错误）→ 重写 fields part
         logger.warning("analysis2 merge 第 %s/%s 轮失败：%s",
-                       m_round, _MAX_FIX_ROUNDS, out[:500])
+                       m_round, settings.fix_max_rounds, out[:500])
         fields_part_file = os.path.join(work, "analysis2-fields-part.json")
-        fix = open(os.path.join(skill, "prompts", "修正.prompt.md"), encoding="utf-8").read()
-        current = open(fields_part_file, encoding="utf-8").read()
-        fix_prompt = fix.replace("{错误清单 JSON}", out)
-        fix_prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
-        fix_prompt += field_context
-        fix_prompt += _build_schema_structure_hint(a2_schema_path)
-        fix_prompt += _PRESERVE_INSTRUCTION + _JSON_INSTRUCTION
+        fix_prompt = _build_fix_prompt(skill, structure, fields_part_file,
+                                       [out], a1_path=a1,
+                                       extra_rules=(field_context +
+                                                    _build_schema_structure_hint(a2_schema_path)))
         fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
         open(fields_part_file, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
     else:
-        raise RuntimeError(f"analysis2 merge 修正超限（{_MAX_FIX_ROUNDS} 轮）")
+        # opencode 兜底：诊断 merge 失败根因，修正 fields part 后重试 merge
+        # 注意: target 必须是 part 文件而非 a2_path，否则 validate_cmd 的
+        # merge_analysis2 会读取 4 个 part 覆盖 opencode 对 a2_path 的修复。
+        fields_part_file = os.path.join(work, "analysis2-fields-part.json")
+        merge_ok2 = await _trigger_diagnose(
+            "分析2 merge", fields_part_file, structure, out,
+            validate_cmd=["scripts.merge_analysis2", "--structure",
+                          os.path.join(work, "analysis2-structure-part.json"),
+                          "--fields", fields_part_file,
+                          "--schema", os.path.join(work, "analysis2-schema-part.json"),
+                          "--chunks", os.path.join(work, "analysis2-chunks-part.json"),
+                          "--name", os.path.basename(work), "--out", a2_path],
+            a1_path=a1, skill=skill)
+        if not merge_ok2:
+            raise RuntimeError(f"analysis2 merge 修正超限（{settings.fix_max_rounds} 轮 + opencode 兜底均失败）")
+        logger.info("analysis2 merge opencode 兜底通过")
 
     # ⑦ merge 后 jsonschema 格式校验 + 修正循环（防英文键/缺字段假通过）
     a2_schema = os.path.join(skill, "templates", "schema_analysis2.json")
-    for round_no in range(1, _MAX_FIX_ROUNDS + 1):
+    for round_no in range(1, settings.fix_max_rounds + 1):
         schema_errors = _validate_json_schema(a2_path, a2_schema)
         if not schema_errors:
             break
-        fix = open(os.path.join(skill, "prompts", "修正.prompt.md"), encoding="utf-8").read()
-        current = open(a2_path, encoding="utf-8").read()
-        fix_prompt = fix.replace("{错误清单 JSON}", "\n".join(schema_errors))
-        fix_prompt += f"\n\n# 当前分析结果（需修正）\n\n```json\n{current}\n```"
-        fix_prompt += _build_schema_structure_hint(a2_schema)
-        fix_prompt += _PRESERVE_INSTRUCTION + _JSON_INSTRUCTION
+        fix_prompt = _build_fix_prompt(skill, structure, a2_path, schema_errors,
+                                       a1_path=a1, schema_path=a2_schema)
         fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
         open(a2_path, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
     else:
-        raise RuntimeError(f"analysis2 schema 修正超限（{_MAX_FIX_ROUNDS} 轮）")
+        # opencode 兜底：深度诊断 jsonschema 结构问题
+        # 用 jsonschema 函数直接校验 a2_path，不重跑 merge（避免覆盖 opencode 修复）
+        schema_errors_str = "\n".join(schema_errors) if schema_errors else "（jsonschema 校验失败）"
+        schema_ok = await _trigger_diagnose(
+            "分析2 jsonschema", a2_path, structure, schema_errors_str,
+            validate_func=lambda: len(_validate_json_schema(a2_path, a2_schema)) == 0,
+            a1_path=a1, skill=skill)
+        if not schema_ok:
+            raise RuntimeError(f"analysis2 schema 修正超限（{settings.fix_max_rounds} 轮 + opencode 兜底均失败）")
+        logger.info("analysis2 schema opencode 兜底通过")
 
     run_script(["scripts.render_assets", "--structure", structure, "--analysis1", a1,
                 "--analysis2", a2_path,

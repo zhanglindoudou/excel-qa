@@ -154,6 +154,160 @@ def _validate_column_constraints(analysis2, errors):
                 ))
 
 
+def _validate_enum_consistency(structure, analysis2, errors):
+    """说明书列的枚举值文档化：若结构描述中有枚举值（≤50 个）但说明中未提及，warning。"""
+    # 构建 (Sheet名, 列名) → 枚举值 的快速查找表
+    struct_fields: dict[str, list] = {}  # key: "Sheet.列名"
+    for sheet in structure.get("sheets", []):
+        sname = sheet.get("name", "")
+        fields = sheet.get("fields", {})
+        for col in sheet.get("columns", []):
+            cname = col.get("name", "")
+            enum_vals = fields.get(cname, {}).get("枚举值", [])
+            if enum_vals and len(enum_vals) <= 50:
+                struct_fields[f"{sname}.{cname}"] = [str(v) for v in enum_vals]
+
+    for t in analysis2.get("数据库schema与入库材料", {}).get("tables", []):
+        for c in t.get("columns", []):
+            src_sheet = c.get("来源Sheet", "")
+            src_col = c.get("源列", "")
+            if not src_col:
+                continue
+            # 先按 "Sheet.列名" 精确匹配，再按纯列名匹配
+            key = f"{src_sheet}.{src_col}"
+            actual_enums = struct_fields.get(key)
+            if actual_enums is None:
+                # 尝试纯列名匹配（兼容部分列名写法不一致）
+                for k, v in struct_fields.items():
+                    if k.endswith(f".{src_col}"):
+                        actual_enums = v
+                        break
+            if not actual_enums:
+                continue
+
+            col_desc = c.get("说明", "")
+            # 检查至少一半枚举值是否出现在说明中（容忍列名隐含语义）
+            mentioned = sum(1 for v in actual_enums if v in col_desc)
+            threshold = max(1, len(actual_enums) // 2)
+            if mentioned < threshold:
+                sample = "、".join(actual_enums[:6])
+                errors.append(_warning(
+                    "ENUM_NOT_DOCUMENTED",
+                    f"列「{src_col}」有 {len(actual_enums)} 个枚举值未在说明中充分体现"
+                    f"（提及 {mentioned}/{len(actual_enums)}），示例: {sample}",
+                    f"schema.columns[{c.get('字段名')}]",
+                ))
+
+
+def _extract_domain_hints(structure):
+    """从结构描述的列名中提取该数据集的领域线索（单位/时间/范围维度）。
+
+    不硬编码具体领域词 —— 每个 Excel 的列名括号后缀（如 "金额(万元)"、"输气量(万方)"）
+    就是该数据集自己的"词典"。校验时用这些线索判断指标的统计口径是否说清楚了。
+    通用模式（数字+年月日、同比/环比 等）作为补充，不依赖领域假设。
+    """
+    import re
+
+    unit_hints: set[str] = set()   # 从列名括号提取的单位候选
+    time_hints: set[str] = set()   # 从列名提取的时间粒度候选
+    scope_cols: list[str] = []     # 看起来像维度/范围的列名
+
+    for sheet in structure.get("sheets", []):
+        for col in sheet.get("columns", []):
+            name = col.get("name", "").strip()
+            if not name:
+                continue
+
+            # ① 括号内内容 → 单位 / 时间粒度
+            for m in re.finditer(r'[（(]([^)）]+)[)）]', name):
+                hint = m.group(1)
+                if re.search(r'[年月日季期]', hint):
+                    time_hints.add(hint)
+                else:
+                    unit_hints.add(hint)
+
+            # ② 列名本身的模式
+            # 金额/费用/收入类列 → 单位通常是"元"系
+            if re.search(r'(金额|费用|收入|成本|支出|价格|售价|单价|总价|利润|亏损|预算|目标|额度|授信)', name):
+                unit_hints.add("元")  # 通用计量基准
+
+            # 日期/时间类列名 → 时间粒度线索
+            if re.search(r'(日期|时间|年月|年份|月份|季度|年度|上报|统计)', name):
+                time_hints.add(name)
+
+            # 维度列 → 统计范围线索
+            if re.search(r'(省份|城市|区域|地区|行业|部门|渠道|类型|品类|状态|等级|类别)', name):
+                scope_cols.append(name)
+
+    return unit_hints, time_hints, scope_cols
+
+
+def _validate_statistical_clarity(structure, analysis2, errors):
+    """指标统计口径应有时间/范围/单位说明（warning 级启发式检查）。
+
+    从 Excel 列名自适应提取领域关键词（括号后缀如 "金额(万元)"），
+    不依赖硬编码的领域词表，适配任意业务数据集。
+    """
+    import re
+
+    unit_hints, time_hints, scope_cols = _extract_domain_hints(structure)
+
+    # ── 通用模式（不依赖领域假设） ──
+    # 时间：数字+年月日（如 2023年/12月）、同比/环比/截止/统计周期
+    _TIME_GENERIC_RX = re.compile(r'\d{2,4}[年月日]')
+    _TIME_GENERIC_KW = ("同比", "环比", "截止", "统计周期", "时间段", "起止", "YTD", "本期", "同期")
+    # 范围：统计口径/覆盖/汇总/所有/全部/不含/合计
+    _SCOPE_GENERIC_KW = ("统计口径", "统计范围", "覆盖", "不含", "合计", "汇总", "所有", "全部")
+
+    metrics = analysis2.get("数据库说明书", {}).get("指标计算规则", [])
+    for m in metrics:
+        name = m.get("指标名", "")
+        formula = m.get("计算公式", "") or ""
+        desc = m.get("说明", "") or ""
+        combined = f"{name} {formula} {desc}"
+
+        # ── 时间 ──
+        # 数据集提取的时间词 + 通用时间词 + 数字年月日模式
+        time_kw_match = any(kw in combined for kw in time_hints | set(_TIME_GENERIC_KW))
+        has_time = time_kw_match or bool(_TIME_GENERIC_RX.search(combined))
+
+        # ── 范围 ──
+        # 数据集提取的维度列名 + 通用范围词
+        scope_kw = set(_SCOPE_GENERIC_KW) | set(scope_cols)
+        # 指标名含"按"+"维度"（如 "按区域统计"）也认为有范围，但单字"按"不单独算
+        has_scope = any(kw in combined for kw in scope_kw) or bool(re.search(r'按[^\s，,。.]{2,}', combined))
+
+        # ── 单位 ──
+        # 数据集提取的单位词（列名括号内）+ "元"作为货币基准
+        # 指标名本身含 率/比/度/数/量/额/值 则默认有隐含单位语义，放宽要求
+        unit_kw = unit_hints | {"元", "%", "个", "条", "笔", "次", "家", "户", "件"}
+        has_unit = any(kw in combined for kw in unit_kw)
+        # 率/比/指数类指标天然不需要显式单位（增长率=%、比率=无量纲）
+        unit_needed = not re.search(r'(率|比|指数|系数|倍数|占比|百分比)', name)
+        # 额/值/量/收入/成本/利润 类指标应有单位
+        unit_important = bool(re.search(r'(额|收入|成本|利润|费用|值|量|金额)', name))
+
+        checks = [
+            ("STAT_TIME_MISSING", has_time,
+             f"缺乏统计时间范围（如 {'/'.join(sorted(time_hints)[:3]) if time_hints else '2023年/月度/同期'} 等）"),
+            ("STAT_SCOPE_MISSING", has_scope,
+             f"缺乏统计口径范围（如 全国/分区域/按{'/'.join(sorted(scope_cols)[:2]) if scope_cols else '行业'} 等）"),
+        ]
+        for code, ok, msg in checks:
+            if not ok:
+                errors.append(_warning(code, f"指标「{name}」{msg}", f"说明书.指标[{name}]"))
+
+        # 单位检查单独处理：率/比/指数类不要求单位，额/值/量类必须有
+        if not has_unit and unit_needed:
+            level = "error" if unit_important else "warning"
+            hint = "、".join(sorted(unit_hints)[:3]) if unit_hints else "万元/吨/公里"
+            errors.append({
+                "severity": level, "code": "STAT_UNIT_MISSING",
+                "message": f"指标「{name}」缺乏计量单位（如 {hint} 等）",
+                "path": f"说明书.指标[{name}]",
+            })
+
+
 def validate(structure, analysis1, analysis2, chunks=None):
     errors = []
     _validate_spec_fields(structure, analysis1, analysis2, errors)
@@ -162,6 +316,8 @@ def validate(structure, analysis1, analysis2, chunks=None):
     _validate_chunks(analysis2, chunks, errors)
     _validate_chunk_purity(analysis2, errors)
     _validate_column_constraints(analysis2, errors)
+    _validate_enum_consistency(structure, analysis2, errors)
+    _validate_statistical_clarity(structure, analysis2, errors)
     return errors
 
 
@@ -190,6 +346,7 @@ def main(argv=None):
     ap.add_argument("--structure", required=True)
     ap.add_argument("--analysis1", required=True)
     ap.add_argument("--analysis2", required=True)
+    ap.add_argument("--round", type=int, default=1, help="修正轮次（用于报告标题）")
     ap.add_argument("--chunks-dir", help="chunks 根目录（可选，读取 chunk.json 集合）")
     ap.add_argument("--out", help="最终校验报告输出路径（可选）")
     args = ap.parse_args(argv)
@@ -207,7 +364,7 @@ def main(argv=None):
                     chunks.append(common.load_json(os.path.join(root, fn)))
 
     errors = validate(structure, analysis1, analysis2, chunks)
-    report = render_final_report(structure, analysis2, errors)
+    report = render_final_report(structure, analysis2, errors, args.round)
 
     if args.out:
         os.makedirs(os.path.dirname(args.out), exist_ok=True)

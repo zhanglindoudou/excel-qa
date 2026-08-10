@@ -450,7 +450,7 @@ def test_preserve_instruction_contains_required_phrases():
     """修正策略指令必须包含'只修改错误指出的位置'和'原样保留'。"""
     assert "只修改错误指出的位置" in _PRESERVE_INSTRUCTION
     assert "原样保留" in _PRESERVE_INSTRUCTION
-    assert "不要重写整个文件" in _PRESERVE_INSTRUCTION
+    # "不要重写整个文件" 已移除——LLM 无法做部分编辑，后端必须返回完整 JSON
     assert "只在对应对象中补充缺失键" in _PRESERVE_INSTRUCTION
     assert "不应出现" in _PRESERVE_INSTRUCTION
     assert "上一轮没有的错误" in _PRESERVE_INSTRUCTION
