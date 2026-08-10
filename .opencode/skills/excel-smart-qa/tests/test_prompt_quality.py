@@ -82,10 +82,21 @@ class TestPromptFiles:
     def test_fix_prompt_has_error_type_guidance(self):
         """修正 prompt 必须包含按错误类型的修复策略。"""
         content = _load_prompt("修正.prompt.md")
-        error_types = ["REFERENCE_BROKEN", "INVALID_CLEANING_RULE",
-                       "TYPE_MISMATCH", "CHUNK_SCHEMA_DETAIL"]
+        error_types = [
+            "REFERENCE_BROKEN",       # 引用类
+            "INVALID_CLEANING_RULE",   # 清洗规则
+            "TYPE_MISMATCH",           # 类型不一致
+            "CHUNK_SCHEMA_DETAIL",     # Chunk 纯净性
+            "PK_NOT_UNIQUE",           # 主键约束
+            "SCHEMA_VIOLATION",        # JSON 格式错误
+            "RELATION_INCONSISTENT",   # 表关系错误
+            "SPEC_FIELD_UNKNOWN",      # 说明书字段错误
+            "CHUNK_TOPIC_MISMATCH",    # Chunk 一致性
+            "MISSING_SECTION",         # 章节/结构缺失
+            "CONSTRAINT_NULL",         # 约束配置错误
+        ]
         found = sum(1 for et in error_types if et in content)
-        assert found >= 3, f"修正 prompt 错误类型指引不足（命中 {found}/4）"
+        assert found >= 8, f"修正 prompt 错误类型指引不足（命中 {found}/{len(error_types)}）"
 
     def test_analysis1_prompt_structure_sections(self):
         """分析1 prompt 必须包含所有必要章节。"""

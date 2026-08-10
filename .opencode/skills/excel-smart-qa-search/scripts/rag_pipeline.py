@@ -392,14 +392,16 @@ def _locate_spec_from(candidates, task_id, minio_cfg, _skill_root):
     return ""
 
 
-# SQL 黑名单关键字（负向断言，非单词边界匹配）
+# SQL 黑名单关键字（负向断言，ASCII-only 单词边界）
+# 注意：不能用 \w——Python 3 下 \w 匹配中文字符（如「需」「表」），
+# 会导致 SQL 注释中的中文后紧跟 DROP/INSERT 等关键字时被漏检。
 _SQL_BLACKLIST = re.compile(
-    r"(?<!\w)(?:DROP|INSERT|UPDATE|DELETE|ALTER|TRUNCATE|CREATE|GRANT|COPY|VACUUM)(?!\w)",
+    r"(?<![a-zA-Z0-9_])(?:DROP|INSERT|UPDATE|DELETE|ALTER|TRUNCATE|CREATE|GRANT|COPY|VACUUM)(?![a-zA-Z0-9_])",
     re.IGNORECASE,
 )
-# SQL 注入敏感模式（负向断言）
+# SQL 注入敏感模式（负向断言，同上）
 _SQL_INJECTION = re.compile(
-    r"(?<!\w)(?:INTO\s+OUTFILE|pg_sleep|information_schema)(?!\w)",
+    r"(?<![a-zA-Z0-9_])(?:INTO\s+OUTFILE|pg_sleep|information_schema)(?![a-zA-Z0-9_])",
     re.IGNORECASE,
 )
 

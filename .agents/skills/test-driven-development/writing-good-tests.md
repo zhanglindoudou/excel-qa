@@ -196,3 +196,79 @@ test as tautological.
 - A method is called only from test files
 - Mock setup is more than half the test, or you can't explain why the mock is needed
 - Mocking "just to be safe"
+
+## Python / pytest Equivalents
+
+This appendix translates the patterns above into Python with pytest.
+
+### Name the Break (Python)
+
+```python
+# ❌ Mirror assertion: same function computes both sides — always true
+def test_build_search_query():
+    expected = build_search_query(tag="urgent")
+    assert build_search_query(tag="urgent") == expected
+
+# ✅ Hand-derived literal
+def test_build_search_query():
+    assert build_search_query(tag="urgent") == 'tag:"urgent"'
+```
+
+### Real Behavior, Not Mock Existence (Python)
+
+```python
+# ❌ Asserting on mock behavior — proves only that the mock exists
+def test_fetch(mocker):
+    mock_get = mocker.patch("requests.get")
+    service.fetch("url")
+    mock_get.assert_called_once()
+
+# ✅ Assert on real outcome
+def test_fetch():
+    result = service.fetch("url")
+    assert result.status == "ok"
+    assert len(result.items) > 0
+```
+
+### Mock at the Right Level (Python)
+
+```python
+# ❌ Mock swallows the side effect the test depends on
+def test_analyze(mocker):
+    mocker.patch("app.agent.load_structure")
+    result = analyze("data.xlsx")
+    #  load_structure's config-write side effect is silently gone
+
+# ✅ Mock only the slow/external layer
+def test_analyze(mocker):
+    mocker.patch("app.agent.call_llm")  # slow network call
+    result = analyze("data.xlsx")
+    assert "candidate_logical_model" in result
+    #  local file I/O and data transforms stay real
+```
+
+### Table-Driven Tests (Python)
+
+```python
+@pytest.mark.parametrize("input_val,expected", [
+    ("", False),
+    ("   ", False),
+    ("你好", True),
+    (None, False),
+])
+def test_is_nonempty(input_val, expected):
+    assert is_nonempty(input_val) == expected
+```
+
+### The Mutation Check (Python)
+
+```python
+def test_normalize_column_names():
+    """Before finishing, mutate mentally:
+    - strip() removed → test fails on " 酒店ID "
+    - lower() removed → test fails on "HotelID"
+    - " " → "_" reversed → test fails on "酒店 名称"
+    """
+    result = normalize_column_names([" 酒店ID ", "Hotel Name"])
+    assert result == ["酒店id", "hotel_name"]
+```

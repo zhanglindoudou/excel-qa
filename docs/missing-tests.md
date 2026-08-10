@@ -82,6 +82,24 @@
 
 ---
 
+## 已修复（本次审查）
+
+### ✅ 修正 prompt 错误类型指引测试强化
+- **原状态**: `test_fix_prompt_has_error_type_guidance` 仅检查 4 种错误类型
+- **修复**: 扩展到 11 种错误类型（REFERENCE_BROKEN / INVALID_CLEANING_RULE / TYPE_MISMATCH / CHUNK_SCHEMA_DETAIL / PK_NOT_UNIQUE / SCHEMA_VIOLATION / RELATION_INCONSISTENT / SPEC_FIELD_UNKNOWN / CHUNK_TOPIC_MISMATCH / MISSING_SECTION / CONSTRAINT_NULL），阈值从 3 提升到 8
+
+### ✅ Prompt ↔ Schema 一致性对齐
+- `来源Sheet` 已加入 `schema_analysis2.json` 的 `表清单与粒度`
+- `可加性` 已加入 `schema_analysis2.json` 的 `指标计算规则`
+
+### ✅ Chunk 纯净性 risk 降低
+- `_run_analysis2` 中 chunks part 不再注入 `field_context`（防 schema 泄漏）
+
+### ✅ OpenCode 启动检查
+- `main.py` 添加了 startup 事件：`OPENCODE_URL` 未配置时 WARNING 级别日志
+
+---
+
 ## 运行说明
 
 ```bash

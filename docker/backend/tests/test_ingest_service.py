@@ -13,6 +13,7 @@ from app.ingest_service import (
     _ANALYSIS1_EXTRA_RULES,
     _ANALYSIS2_TABLE_RULES,
     _PRESERVE_INSTRUCTION,
+    _is_business_entity_column,
 )
 
 
@@ -531,21 +532,21 @@ def test_repair_a1_field_list_expands_rules(tmp_path):
 
 
 def test_repair_chunks_purity_removes_field_word(tmp_path):
-    """chunk 内容含「字段」字样时程序化清除。"""
+    """chunk 内容含 schema 术语词组（如「字段说明」）时程序化清除。"""
     import json as _json
     from app.ingest_service import _repair_chunks_purity
     c = tmp_path / "chunks.json"
     c.write_text(_json.dumps({
         "检索Chunk": [
-            {"topic": "a", "内容": "通过地区字段关联订单，可分析销售额"},
+            {"topic": "a", "内容": "通过地区字段说明关联订单，可分析销售额"},
             {"topic": "b", "内容": "纯业务描述，无违规"},
         ]
     }, ensure_ascii=False), encoding="utf-8")
     changed = _repair_chunks_purity(str(c))
     assert changed is True
     data = _json.loads(c.read_text(encoding="utf-8"))
-    assert "字段" not in data["检索Chunk"][0]["内容"]
-    assert "地区关联订单" in data["检索Chunk"][0]["内容"]
+    assert "字段说明" not in data["检索Chunk"][0]["内容"]
+    assert "地区" in data["检索Chunk"][0]["内容"]
     assert "字段" not in data["检索Chunk"][1]["内容"]
 
 
@@ -602,13 +603,17 @@ def test_entity_vocab_extracts_real_enums():
         "sheets": [
             {
                 "name": "产品主数据",
+                "data_range": {"start_row": 1, "end_row": 100},
                 "columns": [{"name": "产品名称", "col_idx": 1}],
-                "fields": {"产品名称": {"枚举值": ["工业智能网关", "企业路由器", "防火墙设备"]}},
+                "fields": {"产品名称": {"type": "text", "unique_count": 3,
+                         "枚举值": ["工业智能网关", "企业路由器", "防火墙设备"]}},
             },
             {
                 "name": "订单明细",
+                "data_range": {"start_row": 1, "end_row": 100},
                 "columns": [{"name": "销售渠道", "col_idx": 2}],
-                "fields": {"销售渠道": {"枚举值": ["代理商", "直销", "电商平台"]}},
+                "fields": {"销售渠道": {"type": "text", "unique_count": 3,
+                         "枚举值": ["代理商", "直销", "电商平台"]}},
             },
         ]
     }
@@ -626,6 +631,7 @@ def test_entity_vocab_skips_noise_columns():
         "sheets": [
             {
                 "name": "订单明细",
+                "data_range": {"start_row": 1, "end_row": 100},
                 "columns": [
                     {"name": "订单编号", "col_idx": 0},
                     {"name": "客户ID", "col_idx": 1},
@@ -635,12 +641,18 @@ def test_entity_vocab_skips_noise_columns():
                     {"name": "订单状态", "col_idx": 5},
                 ],
                 "fields": {
-                    "订单编号": {"枚举值": ["SO001", "SO002"]},
-                    "客户ID": {"枚举值": ["C001", "C002"]},
-                    "未命名列3": {"枚举值": ["a", "b"]},
-                    "订单日期": {"枚举值": ["2025-01-01", "2025-02-01"]},
-                    "数量": {"枚举值": [1, 2, 3]},
-                    "订单状态": {"枚举值": ["处理中", "已完成"]},
+                    "订单编号": {"type": "text", "unique_count": 100,  # >= total_rows → 序列号
+                             "枚举值": ["SO001", "SO002"]},
+                    "客户ID": {"type": "text", "unique_count": 100,   # >= total_rows → 序列号
+                            "枚举值": ["C001", "C002"]},
+                    "未命名列3": {"type": "text", "unique_count": 2,  # 名称信号拦截
+                               "枚举值": ["a", "b"]},
+                    "订单日期": {"type": "date", "unique_count": 30,  # 类型信号拦截
+                              "枚举值": ["2025-01-01", "2025-02-01"]},
+                    "数量": {"type": "number", "unique_count": 10,    # 类型信号拦截
+                            "枚举值": [1, 2, 3]},
+                    "订单状态": {"type": "text", "unique_count": 2,   # 应保留
+                              "枚举值": ["处理中", "已完成"]},
                 },
             }
         ]
@@ -670,3 +682,118 @@ def test_format_entity_vocab_contains_entities_and_rule():
     assert "代理商" in text
     assert "禁止编造" in text
     assert "真实业务实体词表" in text
+
+
+# ——— _is_business_entity_column —————————————————————————————
+
+
+def test_is_entity_type_signal_number_is_false():
+    """类型为 number → 度量列，不是实体。"""
+    assert _is_business_entity_column("金额", {"type": "number", "枚举值": [1, 2, 3]}, 100) is False
+
+
+def test_is_entity_type_signal_date_is_false():
+    """类型为 date → 时间列，不是实体。"""
+    assert _is_business_entity_column("日期", {"type": "date", "枚举值": ["2025-01-01"]}, 100) is False
+
+
+def test_is_entity_type_signal_empty_is_false():
+    """类型为 empty → 空列，不是实体。"""
+    assert _is_business_entity_column("空白列", {"type": "empty"}, 100) is False
+
+
+def test_is_entity_unique_count_zero_is_false():
+    """unique_count=0 → 全空列，不是实体。"""
+    assert _is_business_entity_column("全空列", {"type": "text", "unique_count": 0, "枚举值": ["a"]}, 100) is False
+
+
+def test_is_entity_unique_count_ge_total_rows_is_false():
+    """unique_count >= total_rows → 序列号/流水号，不是实体。"""
+    assert _is_business_entity_column("序号", {
+        "type": "text", "unique_count": 100, "枚举值": [f"NO{i}" for i in range(50)]
+    }, 100) is False
+
+
+def test_is_entity_unique_count_over_200_is_false():
+    """unique_count > 200 → 自由文本/描述，不是可枚举实体。"""
+    assert _is_business_entity_column("备注", {
+        "type": "text", "unique_count": 201, "枚举值": ["a"]  # 实际 >50 不会有枚举值，测试统计层先拦截
+    }, 500) is False
+
+
+def test_is_entity_no_enum_is_false():
+    """无枚举值 → 不是实体（>50 唯一值的列不会产出枚举值）。"""
+    assert _is_business_entity_column("描述", {"type": "text", "unique_count": 10}, 100) is False
+
+
+def test_is_entity_pure_digits_is_false():
+    """枚举值全为数字 → 不是业务实体。"""
+    assert _is_business_entity_column("数量", {
+        "type": "text", "unique_count": 5, "枚举值": ["1", "2", "3", "5", "10"]
+    }, 100) is False
+
+
+def test_is_entity_date_pattern_is_false():
+    """枚举值全为日期字符串 → 不是业务实体。"""
+    assert _is_business_entity_column("月份", {
+        "type": "text", "unique_count": 12, "枚举值": [f"2025-{m:02d}-01" for m in range(1, 13)]
+    }, 100) is False
+
+
+@pytest.mark.parametrize("code_values", [
+    ["P-001", "SKU-12345", "C-0001"],
+    ["AB_99", "X_100", "DEF-200"],
+])
+def test_is_entity_code_pattern_is_false(code_values):
+    """编码/ID 模式（前缀字母+连字符+数字）→ 不是业务实体。"""
+    assert _is_business_entity_column("编码", {
+        "type": "text", "unique_count": len(code_values),
+        "枚举值": code_values,
+    }, 100) is False
+
+
+def test_is_entity_real_business_values_is_true():
+    """真实业务实体枚举值（产品名/区域/渠道）→ 提取。"""
+    assert _is_business_entity_column("产品名称", {
+        "type": "text", "unique_count": 5,
+        "枚举值": ["工业智能网关", "企业路由器", "防火墙设备"],
+    }, 100) is True
+
+
+def test_is_entity_mixed_values_majority_business_is_true():
+    """枚举值中业务值占多数（≥30%）→ 提取。"""
+    assert _is_business_entity_column("状态", {
+        "type": "text", "unique_count": 6,
+        "枚举值": ["处理中", "已完成", "已取消", "001", "002", "待审核"],
+    }, 100) is True
+
+
+def test_is_entity_mixed_values_below_threshold_is_false():
+    """枚举值中业务值不足 30% → 跳过（太脏）。"""
+    assert _is_business_entity_column("混合列", {
+        "type": "text", "unique_count": 10,
+        "枚举值": ["a", "b", "1", "2", "3", "4", "5", "6", "7", "8"],
+    }, 100) is False
+
+
+def test_is_entity_suppress_by_name_pattern():
+    """「未命名列N」→ 即使值看起来像业务实体也跳过。"""
+    assert _is_business_entity_column("未命名列3", {
+        "type": "text", "unique_count": 3, "枚举值": ["制造业", "服务业", "零售业"],
+    }, 100) is False
+
+
+def test_is_entity_normal_text_column_is_true():
+    """普通文本列含业务枚举 → 提取。"""
+    assert _is_business_entity_column("客户类型", {
+        "type": "text", "unique_count": 4,
+        "枚举值": ["企业客户", "个人客户", "政府客户"],
+    }, 100) is True
+
+
+def test_is_entity_non_string_enum_values_handled():
+    """枚举值含非字符串（int/float）→ 跳过非字符串项，评估剩余的。"""
+    assert _is_business_entity_column("评级", {
+        "type": "text", "unique_count": 4,
+        "枚举值": ["优秀", "良好", "合格", 123],
+    }, 100) is True

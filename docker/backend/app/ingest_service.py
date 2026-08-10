@@ -589,23 +589,87 @@ def build_analysis1_field_context(a1_path: str) -> str:
     return "\n".join(lines)
 
 
-# 实体词表提取：跳过无业务语义的列（ID/编号/日期/纯数字/未命名列/备注）
-_NOISE_COLUMN_PATTERNS = ("ID", "编号", "日期", "未命名列", "备注", "时间", "数量", "价格", "金额", "成本", "额度", "目标")
-# 辅助 Sheet：不注入实体
+# 实体词表提取：类型驱动 + 统计驱动过滤（通用，不依赖列名关键词）
+# 只保留「业务实体枚举列」（产品名/客户名/区域/渠道/状态等），供 chunk 生成 prompt 注入。
+
+# 辅助 Sheet（全局适用，按名称匹配——Sheet 名通常没有类型/统计信号）
 _NOISE_SHEETS = ("数据说明", "汇总看板", "校验看板", "测试问题", "字段说明")
+
+# 名称模式作为兜底补充（罕见的非标准列名，类型/统计无法区分时用）
+_SUPPRESS_COLUMN_PATTERNS = ("未命名列",)
+
+
+def _is_business_entity_column(col_name: str, field_profile: dict,
+                               total_rows: int) -> bool:
+    """类型驱动 + 统计驱动：判断一列是否为「业务实体枚举列」。
+
+    返回 True 表示该列是业务实体（如产品名/区域/渠道），应提取枚举值。
+    返回 False 表示应跳过（ID/日期/数字度量/流水号/纯文本描述等）。
+
+    信号优先级（高→低）：
+    1. 类型信号：number/date → False（度量/时间，不是实体）
+    2. 统计信号：枚举值为空 / 唯一值太多 → False
+    3. 值信号：枚举值全是数字/日期 → False
+    4. 名称信号：「未命名列N」→ False（兜底）
+    """
+    # ── 1. 类型信号 ──
+    ftype = field_profile.get("type", "")
+    if ftype in ("number", "date", "empty"):
+        return False  # 度量列/日期列/空列 → 不是实体
+
+    # ── 2. 统计信号 ──
+    unique_count = field_profile.get("unique_count", 0)
+    if unique_count == 0:
+        return False  # 全空列
+    # 每行都不同的列 → 流水号/主键/序列号（不是业务实体枚举）
+    if total_rows > 0 and unique_count >= total_rows:
+        return False
+    # unique_count 太大（>200）→ 不是枚举类实体，是自由文本/描述
+    if unique_count > 200:
+        return False
+
+    # ── 3. 值信号 ──
+    enum = field_profile.get("枚举值")
+    if not enum:
+        return False  # >50 唯一值 → parse_excel 不会产出枚举值
+
+    business_vals = 0
+    for v in enum:
+        if not isinstance(v, str):
+            continue
+        s = v.strip()
+        if not s:
+            continue
+        if s.isdigit():
+            continue
+        # 日期/年份/时间戳模式：纯数字开头且≥4位
+        if len(s) >= 4 and s[0:4].isdigit():
+            continue
+        # 看起来像编码/ID模式（如 "P001", "SKU-12345", "C0001"）
+        # 前缀1-3个字母 + 连字符/下划线 + 多位数字 → 编码，不是业务实体
+        if re.match(r'^[A-Za-z]{1,3}[-_]\d{2,}$', s):
+            continue
+        business_vals += 1
+
+    # 超过一半的枚举值是数字/日期/编码 → 整列视为非实体
+    if business_vals == 0:
+        return False
+    if business_vals < len(enum) * 0.3:
+        return False  # 不到 30% 是业务值 → 太脏
+
+    # ── 4. 名称信号（兜底，仅排除明确的解析占位符）──
+    if any(p in col_name for p in _SUPPRESS_COLUMN_PATTERNS):
+        return False
+
+    return True
 
 
 def build_entity_vocab(structure: dict) -> dict[str, list]:
-    """从结构描述提取真实实体词表（通用，不针对任何表）。
+    """从结构描述提取真实实体词表（类型驱动+统计驱动，领域无关）。
 
     返回 { "Sheet.列名": [枚举值...] }，供 chunk 生成 prompt 注入，
     让 LLM 写示例时使用真实业务实体（产品名/客户名/区域/渠道等），
     避免编造不存在的示例（如把 工业智能网关 写成 笔记本电脑）。
-
-    过滤规则（通用）：
-    - 跳过辅助 Sheet（数据说明/汇总看板/测试问题/字段说明）
-    - 跳过噪音列（ID/编号/日期/未命名列/备注/纯数字度量列）
-    - 枚举值需为业务语义字符串（非纯数字/日期）
     """
     vocab: dict[str, list] = {}
     for sheet in structure.get("sheets", []):
@@ -613,24 +677,29 @@ def build_entity_vocab(structure: dict) -> dict[str, list]:
         if sname in _NOISE_SHEETS:
             continue
         fields = sheet.get("fields", {})
+        # 计算该 Sheet 的数据行数
+        dr = sheet.get("data_range", {})
+        total_rows = max(0, dr.get("end_row", 0) - dr.get("start_row", 0) + 1)
         for col in sheet.get("columns", []):
             cname = col.get("name", "")
-            if any(p in cname for p in _NOISE_COLUMN_PATTERNS):
+            profile = fields.get(cname, {})
+            if not _is_business_entity_column(cname, profile, total_rows):
                 continue
-            enum = fields.get(cname, {}).get("枚举值")
+            enum = profile.get("枚举值")
             if not enum:
                 continue
-            # 只保留业务语义字符串（过滤纯数字/日期）
+            # 提取业务语义值（复用 _is_business_entity_column 的过滤逻辑，
+            # 此处再做一次清晰的字符串值提取）
             business_vals = []
             for v in enum:
                 if not isinstance(v, str):
                     continue
                 s = v.strip()
-                if not s:
+                if not s or s.isdigit():
                     continue
-                if s.isdigit():
+                if len(s) >= 4 and s[0:4].isdigit():
                     continue
-                if len(s) >= 4 and s[0:4].isdigit():  # 日期/年份开头
+                if re.match(r'^[A-Za-z]{1,3}[-_]\d{2,}$', s):
                     continue
                 business_vals.append(s)
             if business_vals:
@@ -940,7 +1009,7 @@ def _extract_opencode_result(response) -> str:
 
 
 def _build_fix_prompt(skill, structure, target, error_lines, a1_path=None,
-\                      extra_rules="", schema_path=None):
+                      extra_rules="", schema_path=None):
     """构建修正 prompt（_fix_loop 与 _run_analysis2 共用）。
 
     将修正模板、上下文信息、错误清单、当前 JSON、结构化提示合并为完整 prompt。
@@ -1078,7 +1147,12 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
         part_file = os.path.join(work, f"analysis2-{p}-part.json")
         logger.info("analysis2 part %s: LLM 生成", p)
         template = open(os.path.join(skill, "prompts", prompts[p]), encoding="utf-8").read()
-        user_prompt = template + field_context + _ANALYSIS2_TABLE_RULES + _JSON_INSTRUCTION
+        # chunks part 不注入 field_context（全部表名/字段名清单）——
+        # 与 chunk 纯净性约束冲突。chunks 只需要实体词表（_entity_vocab_text）
+        if p == "chunks":
+            user_prompt = template + _ANALYSIS2_TABLE_RULES + _JSON_INSTRUCTION
+        else:
+            user_prompt = template + field_context + _ANALYSIS2_TABLE_RULES + _JSON_INSTRUCTION
 
         # 注入前序步骤的实际产出（确保后续步骤看到的不是幻觉，而是真实数据）
         dep = _DEPENDS_ON.get(p)
@@ -1111,7 +1185,9 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
                            p, round_no, settings.fix_max_rounds, _extract_error_lines(out)[:500])
             err_lines = [_extract_error_lines(out)]
             fix_prompt = _build_fix_prompt(skill, structure, part_file, err_lines, a1_path=a1)
-            fix_prompt += field_context  # 修正时也注入字段清单防止再次编造
+            # chunks part 不注入 field_context（与纯净性约束冲突）
+            if p != "chunks":
+                fix_prompt += field_context  # 修正时也注入字段清单防止再次编造
             # 注入前序产出（修正时也需要保持与前序步骤一致）
             if dep and dep in prev_outputs:
                 dep_label = {"structure": "结构骨架", "fields": "字段细节"}.get(dep, dep)

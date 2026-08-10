@@ -20,7 +20,8 @@
             "properties": {
               "表名": { "type": "string" },
               "表说明": { "type": "string" },
-              "粒度": { "type": "string" }
+              "粒度": { "type": "string" },
+              "来源Sheet": { "type": "string", "description": "字段来源的 Sheet 名" }
             }
           }
         },
@@ -59,7 +60,8 @@
             "properties": {
               "指标名": { "type": "string" },
               "计算规则": { "type": "string" },
-              "涉及字段": { "type": "array", "items": { "type": "string" } }
+              "涉及字段": { "type": "array", "items": { "type": "string" } },
+              "可加性": { "enum": ["可直接SUM", "不可直接SUM（需重算）"], "description": "指标是否可直接 SUM 聚合" }
             }
           }
         },
