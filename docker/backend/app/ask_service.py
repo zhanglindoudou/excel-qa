@@ -122,10 +122,13 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
 
     try:
         logger.info("问答开始 task=%s dataset=%r query=%s", task_id, dataset, question[:100])
+        store.update(task_id, stage="rewriting")
         rewritten = rag_pipeline.rewrite_query(question, task_id, llm_cfg)
         logger.debug("rewrite: %s", rewritten[:200])
+        store.update(task_id, stage="retrieving")
         candidates = rag_pipeline.retrieve_top5(rewritten, dataset, task_id, pg_params, embed_cfg)
         logger.info("检索命中 %s 条（dataset=%r）", len(candidates), dataset)
+        store.update(task_id, stage="reranking")
 
         # ── 多数据集检测 ──
         detected = rag_pipeline.detect_datasets(candidates)
@@ -144,10 +147,12 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                 if not best:
                     continue
                 try:
+                    store.update(task_id, stage="generating_sql")
                     spec = rag_pipeline.locate_spec(candidates, task_id, minio_cfg, schema=schema)
                     tables = rag_pipeline.filter_tables_for_schema(candidates, schema)
                     sql = rag_pipeline.generate_sql(rewritten, spec, task_id, llm_cfg,
                                                     schema=schema, tables=tables)
+                    store.update(task_id, stage="executing_sql")
                     cols, rows = rag_pipeline.execute_query(sql, task_id, pg_params,
                                                            tables=tables, schema=schema,
                                                            max_rows=settings.max_query_rows)
@@ -168,6 +173,7 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                                         "source_excel": "", "topic": "", "dataset_id": ""})
                 return
 
+            store.update(task_id, stage="summarizing")
             answer = rag_pipeline.summarize_multi(all_results, question, task_id, llm_cfg)
             # 合并 artifacts（用第一个结果的主SQL和best）
             first = all_results[0]
@@ -189,10 +195,12 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
             logger.info("rerank best topic=%s -> schema=%s", best.get("topic"), schema)
             spec = rag_pipeline.locate_spec(candidates, task_id, minio_cfg, schema=schema)
             all_tables = rag_pipeline.filter_tables_for_schema(candidates, schema)
+            store.update(task_id, stage="generating_sql")
             sql = rag_pipeline.generate_sql(rewritten, spec, task_id, llm_cfg,
                                             schema=schema, tables=all_tables)
             logger.info("SQL 生成: %s", sql[:300].replace("\n", " "))
             try:
+                store.update(task_id, stage="executing_sql")
                 columns, rows = rag_pipeline.execute_query(sql, task_id, pg_params,
                                                            tables=all_tables, schema=schema,
                                                            max_rows=settings.max_query_rows)
@@ -215,6 +223,7 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                                         "source_excel": best.get("source_excel"),
                                         "topic": best.get("topic"), "dataset_id": schema})
                 return
+            store.update(task_id, stage="summarizing")
             answer = rag_pipeline.summarize_answer(rewritten, best, columns, rows, sql, task_id, llm_cfg)
             logger.info("问答完成 task=%s answer=%s", task_id, answer[:100].replace("\n", " "))
             store.update(task_id, stage="done", status="success",

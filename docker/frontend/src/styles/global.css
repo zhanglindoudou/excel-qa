@@ -1,0 +1,313 @@
+/* ═══════════════════════════════════════════════════
+   Data Atelier — Global Styles
+   ═══════════════════════════════════════════════════ */
+
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;550;600;650;700&family=JetBrains+Mono:wght@400;500&display=swap');
+
+/* ── Reset & Base ──────────────────────────────── */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html {
+  font-size: 16px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: var(--leading-normal);
+  color: var(--ink);
+  background: var(--stone);
+  letter-spacing: var(--tracking-normal);
+  overflow: hidden;
+}
+
+#app {
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+}
+
+/* ── Scrollbar ─────────────────────────────────── */
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: var(--radius-full);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--muted-light);
+}
+
+/* ── Selection ─────────────────────────────────── */
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* ── Focus ─────────────────────────────────────── */
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+
+/* ── Reduced motion ───────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ── Transitions (Vue) ────────────────────────── */
+
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity var(--duration-normal) var(--ease-out);
+}
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+
+.slide-up-enter-active {
+  transition: all var(--duration-slow) var(--ease-spring);
+}
+.slide-up-leave-active {
+  transition: all var(--duration-fast) var(--ease-in-out);
+}
+.slide-up-enter-from {
+  opacity: 0;
+  transform: translateY(16px);
+}
+.slide-up-leave-to {
+  opacity: 0;
+  transform: translateY(-8px);
+}
+
+/* ── Page layout utilities ────────────────────── */
+
+.page-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+
+.page-header {
+  padding: var(--sp-8) var(--sp-10) var(--sp-6);
+  flex-shrink: 0;
+}
+
+.page-title {
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-bold);
+  color: var(--ink);
+  letter-spacing: var(--tracking-tight);
+  line-height: var(--leading-tight);
+}
+
+.page-subtitle {
+  font-size: var(--text-sm);
+  color: var(--muted);
+  margin-top: var(--sp-1);
+}
+
+.page-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 var(--sp-10) var(--sp-10);
+}
+
+/* ── Card ──────────────────────────────────────── */
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-xs);
+  transition: box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.card:hover {
+  box-shadow: var(--shadow-sm);
+}
+
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--sp-5) var(--sp-6);
+  border-bottom: 1px solid var(--border-light);
+  font-weight: var(--weight-semibold);
+  font-size: var(--text-sm);
+  color: var(--ink-soft);
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+}
+
+.card-body {
+  padding: var(--sp-6);
+}
+
+/* ── SQL code block ───────────────────────────── */
+
+.code-block {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--ink);
+  color: #E0DCF0;
+  border-radius: var(--radius-sm);
+  padding: var(--sp-4) var(--sp-5);
+  max-height: 260px;
+  overflow-y: auto;
+  position: relative;
+}
+
+.code-block::before {
+  content: 'SQL';
+  position: absolute;
+  top: var(--sp-2);
+  right: var(--sp-3);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  background: rgba(91, 79, 207, 0.15);
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
+}
+
+/* ── Empty state ──────────────────────────────── */
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-12) var(--sp-6);
+  color: var(--muted);
+  text-align: center;
+  gap: var(--sp-3);
+}
+
+.empty-state-icon {
+  font-size: 2.5rem;
+  opacity: 0.4;
+  margin-bottom: var(--sp-2);
+}
+
+.empty-state-title {
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+  color: var(--muted);
+}
+
+.empty-state-desc {
+  font-size: var(--text-sm);
+  color: var(--muted-light);
+  max-width: 280px;
+  line-height: var(--leading-relaxed);
+}
+
+/* ── Tag pills ────────────────────────────────── */
+
+.tag-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  padding: 3px 10px;
+  border-radius: var(--radius-full);
+  letter-spacing: var(--tracking-normal);
+}
+
+.tag-pill--active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.tag-pill--done {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.tag-pill--wait {
+  background: var(--border-light);
+  color: var(--muted-light);
+}
+
+.tag-pill--error {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* ── Pulsing dot ──────────────────────────────── */
+
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.5; transform: scale(0.75); }
+}
+
+.pulse-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulse-dot 1.8s ease-in-out infinite;
+  margin-right: var(--sp-2);
+}
+
+.pulse-dot--success { background: var(--success); }
+.pulse-dot--warning { background: var(--warning); }
+.pulse-dot--danger  { background: var(--danger); }
+
+/* ── Shimmer (skeleton loading) ──────────────── */
+
+@keyframes shimmer {
+  0%   { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--border-light) 25%,
+    var(--stone) 50%,
+    var(--border-light) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.6s ease-in-out infinite;
+  border-radius: var(--radius-sm);
+}

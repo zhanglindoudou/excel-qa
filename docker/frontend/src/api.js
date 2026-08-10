@@ -23,4 +23,7 @@ export const askApi = {
 
 export const datasetApi = {
   list: () => http.get('/datasets'),
+  tables: (dataset) => http.get(`/datasets/${encodeURIComponent(dataset)}/tables`),
+  rows: (dataset, table, limit = 500) =>
+    http.get(`/datasets/${encodeURIComponent(dataset)}/tables/${encodeURIComponent(table)}/rows`, { params: { limit } }),
 }

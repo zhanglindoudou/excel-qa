@@ -1,0 +1,173 @@
+/* ═══════════════════════════════════════════════════
+   Data Atelier — Design Tokens
+   A workshop for data: precision meets warmth.
+   ═══════════════════════════════════════════════════ */
+
+:root {
+  /* ── Palette ─────────────────────────────── */
+  --ink: #1A1523;
+  --ink-soft: #3D3850;
+
+  --stone: #FAF9F7;
+  --stone-warm: #F5F3EF;
+
+  --surface: #FFFFFF;
+  --surface-raised: #FCFBFA;
+  --surface-overlay: #FFFFFF;
+
+  --muted: #6E6B7B;
+  --muted-light: #9B98A8;
+
+  --border: #E4E1EC;
+  --border-light: #F0EDF5;
+
+  /* Brand accent — rich indigo-violet, not default blue */
+  --accent: #5B4FCF;
+  --accent-hover: #4A3CB8;
+  --accent-pressed: #3D30A3;
+  --accent-soft: #F3F1FC;
+  --accent-glow: rgba(91, 79, 207, 0.15);
+
+  /* Semantic */
+  --success: #00856A;
+  --success-soft: #E6F5F0;
+  --warning: #E67E22;
+  --warning-soft: #FEF5EC;
+  --danger: #E0314B;
+  --danger-soft: #FFEEF1;
+
+  /* Data viz accents */
+  --data-sapphire: #4A90D9;
+  --data-teal: #00A896;
+  --data-amber: #F0A500;
+  --data-rose: #E06C75;
+
+  /* ── Surfaces & Elevation ─────────────────── */
+  --shadow-xs: 0 1px 2px rgba(26, 21, 35, 0.03);
+  --shadow-sm: 0 2px 8px rgba(26, 21, 35, 0.05);
+  --shadow-md: 0 4px 20px rgba(26, 21, 35, 0.07);
+  --shadow-lg: 0 12px 40px rgba(26, 21, 35, 0.10);
+  --shadow-glow: 0 0 0 3px var(--accent-glow);
+
+  /* ── Radius ──────────────────────────────── */
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --radius-xl: 26px;
+  --radius-full: 9999px;
+
+  /* ── Typography ──────────────────────────── */
+  --font-sans: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace;
+
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.9375rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.75rem;
+  --text-3xl: 2.25rem;
+
+  --leading-tight: 1.2;
+  --leading-normal: 1.55;
+  --leading-relaxed: 1.7;
+
+  --weight-normal: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+
+  --tracking-tight: -0.02em;
+  --tracking-normal: -0.01em;
+  --tracking-wide: 0.02em;
+
+  /* ── Spacing ─────────────────────────────── */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  --sp-10: 40px;
+  --sp-12: 48px;
+  --sp-16: 64px;
+
+  /* ── Motion ──────────────────────────────── */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --duration-instant: 100ms;
+  --duration-fast: 180ms;
+  --duration-normal: 280ms;
+  --duration-slow: 450ms;
+}
+
+/* ═══════════════════════════════════════════════════
+   Element Plus Theme Override
+   ═══════════════════════════════════════════════════ */
+
+:root {
+  /* Primary — our indigo-violet */
+  --el-color-primary: var(--accent);
+  --el-color-primary-light-3: #7E75D9;
+  --el-color-primary-light-5: #A19AE4;
+  --el-color-primary-light-7: #C4C0EF;
+  --el-color-primary-light-8: #D8D5F4;
+  --el-color-primary-light-9: #ECEBFA;
+  --el-color-primary-dark-2: var(--accent-hover);
+
+  --el-color-success: var(--success);
+  --el-color-warning: var(--warning);
+  --el-color-danger: var(--danger);
+  --el-color-info: #6E6B7B;
+
+  /* Backgrounds */
+  --el-bg-color: var(--stone);
+  --el-bg-color-overlay: var(--surface-overlay);
+  --el-bg-color-page: var(--stone);
+
+  /* Text */
+  --el-text-color-primary: var(--ink);
+  --el-text-color-regular: var(--ink-soft);
+  --el-text-color-secondary: var(--muted);
+  --el-text-color-placeholder: var(--muted-light);
+  --el-text-color-disabled: #C4C1CF;
+
+  /* Borders */
+  --el-border-color: var(--border);
+  --el-border-color-light: var(--border-light);
+  --el-border-color-lighter: #F5F3F8;
+  --el-border-color-extra-light: #FAF9FC;
+
+  /* Fill */
+  --el-fill-color: #F5F3F0;
+  --el-fill-color-light: #FAF9F6;
+  --el-fill-color-lighter: #FCFBFA;
+  --el-fill-color-blank: #FFFFFF;
+
+  /* Radius */
+  --el-border-radius-base: var(--radius-sm);
+  --el-border-radius-small: var(--radius-xs);
+  --el-border-radius-round: var(--radius-full);
+
+  /* Font */
+  --el-font-family: var(--font-sans);
+  --el-font-size-base: var(--text-base);
+
+  /* Box shadow */
+  --el-box-shadow-light: var(--shadow-sm);
+  --el-box-shadow: var(--shadow-md);
+  --el-box-shadow-dark: var(--shadow-lg);
+
+  /* Disabled */
+  --el-disabled-bg-color: var(--el-fill-color-light);
+  --el-disabled-text-color: var(--el-text-color-disabled);
+  --el-disabled-border-color: var(--el-border-color-lighter);
+
+  /* Transition */
+  --el-transition-duration: var(--duration-fast);
+  --el-transition-duration-fast: var(--duration-instant);
+  --el-transition-duration-slow: var(--duration-slow);
+}
