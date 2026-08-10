@@ -43,6 +43,9 @@ docs/openspec/changes/archive/**/.comet/artifacts.json
 docs/openspec/changes/archive/**/.comet/context.md
 docs/openspec/changes/archive/**/.comet/skill-snapshots/
 
+# Docker 环境变量（含 API key，不入库；按 .env.example 模板填写）
+docker/.env
+
 # 操作系统
 .DS_Store
 Thumbs.db

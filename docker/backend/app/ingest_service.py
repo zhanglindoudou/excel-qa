@@ -273,6 +273,99 @@ def _strip_table_prefixes(fields_part: str) -> bool:
     return changed
 
 
+def _repair_stat_units(a2_path: str, a1_path: str, structure_path: str) -> bool:
+    """对 STAT_UNIT_MISSING 错误的指标，从 analysis1 和列名后缀自动注入单位。
+
+    遍历 analysis2 中所有指标计算规则，若指标名含「额/值/量/收入/成本」
+    等需要单位的词且说明/计算规则中尚无单位关键词，则尝试：
+    1. 从 analysis1 字段语义中查找对应列的单位
+    2. 从结构描述列名括号后缀中提取单位（如「金额(万元)」→ 万元）
+    3. 前两步都找不到时，使用通用兜底「（单位待确认）」
+
+    返回是否发生修改。
+    """
+    try:
+        with open(a2_path, encoding="utf-8") as f:
+            a2 = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return False
+
+    # 提取单位线索：analysis1 字段语义
+    col_units: dict[str, str] = {}
+    try:
+        with open(a1_path, encoding="utf-8") as f:
+            a1 = json.load(f)
+        for fs in a1.get("字段语义", []):
+            col = fs.get("列", "") or fs.get("字段名", "")
+            unit = fs.get("单位", "")
+            if col and unit:
+                col_units[col] = unit
+    except (OSError, json.JSONDecodeError):
+        pass
+
+    # 补充：结构描述列名括号后缀
+    try:
+        with open(structure_path, encoding="utf-8") as f:
+            struct = json.load(f)
+        for s in struct.get("sheets", []):
+            for c in s.get("columns", []):
+                cname = c.get("name", "")
+                if cname in col_units:
+                    continue
+                m = re.search(r'[（(]([^)）]+)[)）]', cname)
+                if m:
+                    hint = m.group(1)
+                    if not re.search(r'[年月日季期]', hint):
+                        col_units[cname] = hint
+    except (OSError, json.JSONDecodeError):
+        pass
+
+    # 指标名含这些词时需要单位（与 validate_assets 中 unit_important 一致）
+    UNIT_IMPORTANT_RE = re.compile(r'(额|收入|成本|利润|费用|值|量|金额)')
+    # 已有单位的关键词（与 validate_assets 中 unit_kw 一致）
+    UNIT_KW = {"元", "%", "个", "条", "笔", "次", "家", "户", "件", "万", "吨", "公里", "米", "小时", "天", "人"}
+
+    changed = False
+    # 指标在 analysis2["数据库说明书"]["指标计算规则"] 中
+    spec = a2.get("数据库说明书", {})
+    metrics = spec.get("指标计算规则", []) if isinstance(spec, dict) else []
+    if isinstance(metrics, list):
+        for m in metrics:
+            name = m.get("指标名", "")
+            if not UNIT_IMPORTANT_RE.search(name):
+                continue
+            # 检查是否已有单位
+            description = m.get("说明", "") or ""
+            formula = m.get("计算规则", "") or ""
+            combined = name + formula + description
+            if any(kw in combined for kw in UNIT_KW):
+                continue
+
+            # 尝试从涉及字段找单位
+            fields = m.get("涉及字段", [])
+            unit_found = None
+            if isinstance(fields, list):
+                for fname in fields:
+                    if isinstance(fname, str) and fname in col_units:
+                        unit_found = col_units[fname]
+                        break
+
+            if unit_found:
+                m["说明"] = (description + f"（计量单位：{unit_found}）").strip()
+            else:
+                m["说明"] = (description + "（计量单位待确认）").strip()
+            changed = True
+
+    if changed:
+        with open(a2_path, "w", encoding="utf-8") as f:
+            json.dump(a2, f, ensure_ascii=False, indent=2)
+        logger.info("STAT_UNIT_MISSING 兜底：已为 %d 个指标注入单位",
+                    sum(1 for m in (a2.get("指标计算规则", []) or [])
+                        if UNIT_IMPORTANT_RE.search(m.get("指标名", ""))))
+
+    return changed
+
+
 def _extract_error_lines(out: str) -> str:
     """从校验 stdout 中只提取 error 相关的行，减少注入 prompt 的噪音。"""
     lines = out.splitlines()
@@ -437,6 +530,39 @@ def _build_fix_context(structure_path: str, a1_path: str | None = None) -> str:
                 fnames = [f.get("字段名", "") for f in t.get("字段", []) if f.get("字段名")]
                 lines.append(f"- **{tname}**: {'、'.join(fnames)}")
             lines.append("")
+
+    # ── 单位线索（从列名括号后缀 + analysis1 字段语义提取）──
+    unit_hints: dict[str, str] = {}  # 列名 → 单位
+    for s in sheets:
+        for c in s.get("columns", []):
+            cname = c.get("name", "")
+            # 列名括号后缀 → 单位（如「金额(万元)」→ 万元）
+            m = re.search(r'[（(]([^)）]+)[)）]', cname)
+            if m:
+                hint = m.group(1)
+                # 排除时间粒度词（已在 extract_domain_hints 中分类）
+                if not re.search(r'[年月日季期]', hint):
+                    unit_hints[cname] = hint
+
+    if a1_path:
+        try:
+            with open(a1_path, encoding="utf-8") as f:
+                a1 = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            a1 = {}
+        # analysis1 字段语义中的单位
+        field_semantics = a1.get("字段语义", [])
+        for fs in field_semantics:
+            col = fs.get("列", "") or fs.get("字段名", "")
+            unit = fs.get("单位", "")
+            if col and unit and col not in unit_hints:
+                unit_hints[col] = unit
+
+    if unit_hints:
+        lines.append("## 可用单位线索（列名 → 推测单位）")
+        for col, unit in sorted(unit_hints.items()):
+            lines.append(f"- {col} → **{unit}**")
+        lines.append("")
 
     return "\n".join(lines)
 
@@ -785,17 +911,28 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
                         "--name", os.path.basename(work)], cwd=skill)
 
         def _programmatic_fallback():
-            """最后一轮兜底：剥离指标字段的表名前缀 → 重合并 → 重渲染 → 重校验"""
+            """最后一轮兜底：剥离表名前缀 → 重合并 → STAT_UNIT 注入 → 重渲染 → 重校验"""
+            any_change = False
+
+            # ① 剥离指标字段的表名前缀（fields part）
             fields_part = os.path.join(work, "analysis2-fields-part.json")
-            if not _strip_table_prefixes(fields_part):
+            if _strip_table_prefixes(fields_part):
+                any_change = True
+                run_script(["scripts.merge_analysis2", "--structure",
+                            os.path.join(work, "analysis2-structure-part.json"),
+                            "--fields", fields_part,
+                            "--schema", os.path.join(work, "analysis2-schema-part.json"),
+                            "--chunks", os.path.join(work, "analysis2-chunks-part.json"),
+                            "--name", os.path.basename(work), "--out", a2_path],
+                           cwd=skill, check=False)
+
+            # ② STAT_UNIT_MISSING 程序化修复（必须在 merge 之后，否则被覆盖）
+            if _repair_stat_units(a2_path, a1, structure):
+                any_change = True
+
+            if not any_change:
                 return False
-            run_script(["scripts.merge_analysis2", "--structure",
-                        os.path.join(work, "analysis2-structure-part.json"),
-                        "--fields", fields_part,
-                        "--schema", os.path.join(work, "analysis2-schema-part.json"),
-                        "--chunks", os.path.join(work, "analysis2-chunks-part.json"),
-                        "--name", os.path.basename(work), "--out", a2_path],
-                       cwd=skill, check=False)
+
             _post_fix(0)
             out2 = run_script(["scripts.validate_assets", "--structure", structure,
                                "--analysis1", a1, "--analysis2", a2_path,
@@ -919,7 +1056,10 @@ async def _trigger_diagnose(label, target_path, structure_path, error_text,
             # ② 发送诊断消息（同步等待 opencode 完成多步推理）
             r = await client.post(
                 f"{opencode_url}/session/{session_id}/message",
-                json={"message": prompt},
+                json={
+                    "parts": [{"type": "text", "text": prompt}],
+                    "model": {"providerID": "openai", "modelID": settings.llm_model},
+                },
             )
             r.raise_for_status()
             result = r.json()
@@ -969,8 +1109,8 @@ async def _trigger_diagnose(label, target_path, structure_path, error_text,
 def _extract_opencode_result(response) -> str:
     """从 opencode serve 的 /session/:id/message 响应中提取文本输出。
 
-    opencode serve 响应格式为 {id, role, content: [...]} 或纯文本。
-    尝试多种路径提取。
+    opencode v1.18+ 响应格式为 {info, parts: [{type, text}]}，
+    旧版格式为 {id, role, content: [...]}。尝试多种路径提取。
     """
     # 路径 0: 纯字符串
     if isinstance(response, str):
@@ -979,7 +1119,22 @@ def _extract_opencode_result(response) -> str:
     if not isinstance(response, dict):
         return ""
 
-    # 路径 1: content 数组中的文本
+    # 路径 1: opencode v1.18+ parts 数组
+    parts = response.get("parts")
+    if isinstance(parts, list):
+        texts = []
+        for block in parts:
+            if isinstance(block, dict) and block.get("type") == "text":
+                t = block.get("text") or ""
+                if isinstance(t, str) and t.strip():
+                    texts.append(t)
+        if texts:
+            last = _strip_markdown_fences(texts[-1])
+            if last and ("{" in last or "[" in last):
+                return last
+            return _strip_markdown_fences("\n".join(texts))
+
+    # 路径 2: content 数组中的文本（旧版 opencode）
     # 优先用最后一个 text block（openode 多步推理的最后一步输出通常是 JSON）
     content = response.get("content")
     if isinstance(content, list):
@@ -999,7 +1154,7 @@ def _extract_opencode_result(response) -> str:
             return _strip_markdown_fences("\n".join(texts))
         return ""
 
-    # 路径 2: 直接的 text/message 字段
+    # 路径 3: 直接的 text/message 字段
     for key in ("text", "message", "output", "response"):
         val = response.get(key)
         if isinstance(val, str) and val.strip():

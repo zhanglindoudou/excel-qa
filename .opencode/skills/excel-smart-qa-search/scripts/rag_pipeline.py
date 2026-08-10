@@ -299,6 +299,107 @@ def rerank_top1(candidates, query, task_id, rerank_cfg):
         return best
 
 
+def detect_datasets(candidates):
+    """从 top-5 候选中提取涉及的数据集列表。
+
+    规则：从 candidates 中提取所有唯一的 dataset_id，按候选顺序排列。
+    如果 top-2 分别属于不同数据集，且问题含并列连接词（和/与/及/各），
+    则返回多个数据集。否则只返回 top-1 的数据集（保持单数据集行为）。
+
+    Args:
+        candidates: retrieve_top5 返回的候选列表
+
+    Returns:
+        list[str]: 数据集 ID 列表（至少1个）
+    """
+    seen = []
+    for c in candidates:
+        ds = c.get("dataset_id", "")
+        if ds and ds not in seen:
+            seen.append(ds)
+    if not seen:
+        return []
+    # 目前策略：如果 top-5 候选来自多个不同数据集，返回全部
+    # 后续由 question 分析决定是否需要多数据集查询
+    return seen
+
+
+def get_best_for_schema(candidates, schema):
+    """从候选中取出属于给定 schema 的最佳 chunk。
+
+    Args:
+        candidates: retrieve_top5 返回的候选列表
+        schema: 目标数据集 ID
+
+    Returns:
+        dict | None: 最佳匹配 chunk
+    """
+    for c in candidates:
+        if c.get("dataset_id") == schema:
+            return c
+    return None
+
+
+def summarize_multi(all_results, question, task_id, llm_cfg):
+    """汇总多个数据集的查询结果。
+
+    Args:
+        all_results: list of dict，每项含 {schema, best, sql, cols, rows}
+        question: 用户原始问题
+        task_id: 任务 ID
+        llm_cfg: LLM 配置
+
+    Returns:
+        str: 汇总后的自然语言答案
+    """
+    update_task(task_id, stage="summarizing")
+    parts = []
+    for i, r in enumerate(all_results):
+        schema_name = r.get("schema", f"数据集{i+1}")
+        sql = r.get("sql", "")
+        cols = r.get("cols", [])
+        rows = r.get("rows", [])
+        tmp = f"## {schema_name}\n"
+        if cols and rows:
+            tmp += f"列: {', '.join(str(c) for c in cols)}\n"
+            tmp += f"行数: {len(rows)}\n"
+            # 截断：每个数据集最多展示20行
+            display_rows = rows[:20]
+            for row in display_rows:
+                tmp += "| " + " | ".join(str(v) for v in row) + " |\n"
+            if len(rows) > 20:
+                tmp += f"... (共 {len(rows)} 行，仅展示前20行)\n"
+        else:
+            tmp += "（无数据）\n"
+        parts.append(tmp)
+
+    data_text = "\n".join(parts)
+    prompt = (
+        f"用户问题：{question}\n\n"
+        f"以下是从不同数据源查询的结果，请汇总成一个连贯的业务回答。"
+        f"直接回答用户问题即可，不要标注「数据集」「数据来源」「SQL」等技术细节，"
+        f"也不要用 Markdown 标题区分不同数据源。\n\n"
+        f"{data_text}"
+    )
+
+    try:
+        answer = db_utils.call_chat(
+            messages=[
+                {"role": "system", "content": SUMMARY_SYSTEM_PROMPT},
+                {"role": "user", "content": prompt},
+            ],
+            url=llm_cfg["url"],
+            model=llm_cfg["model"],
+            temperature=0.7,
+            max_tokens=llm_cfg.get("max_tokens", 1000),
+            timeout=llm_cfg.get("timeout", 60),
+        )
+        return answer.strip()
+    except Exception:
+        # 降级：拼接原始数据
+        return f"查询结果如下：\n\n{data_text}"
+
+
 def locate_spec(candidates, task_id, minio_cfg=None, schema=None):
     """阶段 4：按命中 chunk 的 dataset_id 定位数据库说明书（Design Doc §5.5）。
 
@@ -509,11 +610,23 @@ SQL_SYSTEM_PROMPT = (
     "3. 使用 COALESCE/SUM/AVG/COUNT 等聚合函数时写好 GROUP BY\n"
     "4. 必要时用 LIMIT 控制返回行数\n"
     "5. 不得包含 DROP/INSERT/UPDATE/DELETE/ALTER/TRUNCATE/CREATE 等写操作\n"
-    "6. 排序/过滤字段必须与用户问题的指标口径一致：问哪个指标最高/最多/占比，"
-    "就用该指标字段做 ORDER BY/WHERE（如问「确认收入最高」则 ORDER BY 确认收入，"
-    "不得改用折后销售额/销售额等近似字段）\n"
+    "6. **WHERE/ORDER BY 的列名必须与问题中的指标严格一致**。对照说明书的「字段说明」表，"
+    "找到问题指标对应的确切字段名——例如用户问某个子类指标（如某类型管道里程、某产品线收入），"
+    "就用该子类对应的列做过滤/排序，不要偷懒用总计/汇总列（如 total_xxx、总金额、总里程）替代。"
+    "字段名与指标的对应关系以说明书的「字段说明与用户说法映射」为准。\n"
     "7. 禁止 CROSS JOIN 不同维度：多维度分析（如先定位 Top 实体再分别下钻其渠道、"
-    "会员画像）应分别 GROUP BY 查询，不得用 CROSS JOIN 产生笛卡尔积"
+    "会员画像）应分别 GROUP BY 查询，不得用 CROSS JOIN 产生笛卡尔积\n"
+    "8. WHERE 条件中的字符串值必须与说明书中的枚举值逐字一致，禁止自行加前缀或改写。"
+    "如说明书写「产品状态：停产/在售」，则写 WHERE product_status = '停产'，"
+    "不要写成 '已停产'；说明书写「订单状态：已取消」，则写 '已取消'，"
+    "不要写成 '取消'。不确定确切值时优先用 LIKE 模糊匹配。\n"
+    "9. **先判断用户意图再决定 SQL 结构**：\n"
+    "   用户问「是多少」「共有多少」「总计」「合计」→ 只做 SUM/COUNT 聚合，"
+    "不加 GROUP BY，不加 ORDER BY，不加 LIMIT，直接返回一个总数。\n"
+    "   用户问「排名」「前N」「最高/最低」「趋势」「对比」「按XX分组」→ 才加 GROUP BY + ORDER BY + LIMIT。\n"
+    "10. 金额和百分比在 SQL 中用 ROUND(x, 2) 保留2位小数（如 ROUND(SUM(amount), 2)、ROUND(ratio * 100, 2)）。\n"
+    "11. 做「前N排名」查询时必须处理并列：用 RANK() OVER (ORDER BY xxx DESC) 替代 LIMIT N。"
+    "外层 WHERE rank <= N 取出所有并列者，不要用 LIMIT 截断导致遗漏并列数据。"
 )
 
 
@@ -777,14 +890,14 @@ def execute_query(sql, task_id, pg_params, tables=None, schema=None, max_rows=50
 
 
 SUMMARY_SYSTEM_PROMPT = (
-    "你是一个数据分析回答助手。根据用户问题、检索到的数据源信息和 SQL 查询结果，"
+    "你是一个数据分析回答助手。根据用户问题、数据信息和查询结果，"
     "用自然语言简洁回答用户问题。\n"
     "规则：\n"
-    "1. 直接回答用户问题，不要复述 SQL\n"
-    "2. 如涉及数值，保留原始精度不要四舍五入\n"
-    "3. 附注数据来源（ topic / 来源 Excel ）和使用的 SQL\n"
-    "4. 不要编造数据，只根据查询结果回答\n"
-    "5. 如果查询结果为空，如实告知未找到相关数据"
+    "1. 只输出对用户问题的业务回答，不要输出 SQL、数据来源、topic、Excel 文件名等任何技术细节\n"
+    "2. 金额保留2位小数（如 763,808.75元），百分比保留2位小数（如 18.21%）\n"
+    "3. 不要编造数据，只根据查询结果回答\n"
+    "4. 如果查询结果为空，直接说「未找到相关数据」\n"
+    "5. 回答中不要出现「根据查询结果」「数据来源」「topic」「SQL」等字样"
 )
 
 

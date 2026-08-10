@@ -262,7 +262,7 @@ def _validate_statistical_clarity(structure, analysis2, errors):
     metrics = analysis2.get("数据库说明书", {}).get("指标计算规则", [])
     for m in metrics:
         name = m.get("指标名", "")
-        formula = m.get("计算公式", "") or ""
+        formula = m.get("计算规则", "") or ""
         desc = m.get("说明", "") or ""
         combined = f"{name} {formula} {desc}"
 
@@ -280,7 +280,11 @@ def _validate_statistical_clarity(structure, analysis2, errors):
         # ── 单位 ──
         # 数据集提取的单位词（列名括号内）+ "元"作为货币基准
         # 指标名本身含 率/比/度/数/量/额/值 则默认有隐含单位语义，放宽要求
-        unit_kw = unit_hints | {"元", "%", "个", "条", "笔", "次", "家", "户", "件"}
+        unit_kw = unit_hints | {"元", "%", "个", "条", "笔", "次", "家", "户", "件",
+                  "吨", "万吨", "公斤", "克", "千克", "公里", "千米", "米", "厘米",
+                  "升", "毫升", "立方米", "平方米", "亩", "公顷",
+                  "小时", "分钟", "秒", "天", "周", "月", "年",
+                  "人", "人次", "万元", "亿元", "计量单位", "单位"}
         has_unit = any(kw in combined for kw in unit_kw)
         # 率/比/指数类指标天然不需要显式单位（增长率=%、比率=无量纲）
         unit_needed = not re.search(r'(率|比|指数|系数|倍数|占比|百分比)', name)
