@@ -81,6 +81,8 @@ function nodeState(s) {
   const cur = order[props.stage]
   if (props.stage === 'failed') return 'wait'
   if (order[s.key] < cur) return 'success'
+  // When stage is 'done', the done node should show success (not spinner)
+  if (order[s.key] === cur && s.key === 'done') return 'success'
   if (order[s.key] === cur) return 'process'
   return 'wait'
 }

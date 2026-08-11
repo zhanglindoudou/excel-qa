@@ -1,5 +1,10 @@
 # -*- coding: utf-8 -*-
-"""PostgreSQL/MinIO 落地公共工具：dataset_id 规范化、SQL schema 限定、连接参数解析。"""
+"""PostgreSQL/MinIO 落地公共工具：dataset_id 规范化、SQL schema 限定、连接参数解析。
+
+配置优先级（统一）：CLI 参数 > 环境变量 > config.json > 内置默认值
+空串视为未配置，自动 fallback 到下一优先级。
+config.json 不存在/坏 JSON/无对应段 → 返回 {}，继续 fallback。
+"""
 
 import json
 import os
@@ -14,9 +19,19 @@ _CONFIG_PATH = os.path.join(
 )
 _config_cache = None
 
+# datasets-mapping.json 路径（data/ 目录）
+_MAPPING_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
+    "data", "datasets-mapping.json",
+)
+_mapping_cache = None
+
 
 def load_config():
-    """读取 skill 根目录 config.json（连接凭据集中配置，换机只改此文件）。"""
+    """读取 skill 根目录 config.json（连接凭据集中配置）。
+
+    安全：文件不存在/坏 JSON → 返回 {}，不抛异常。
+    """
     global _config_cache
     if _config_cache is None:
         _config_cache = {}
@@ -29,18 +44,59 @@ def load_config():
     return _config_cache
 
 
+def load_dataset_mapping():
+    """读取 data/datasets-mapping.json（中文名 → 英文名映射）。
+
+    查找路径（按优先级）：
+    1. 环境变量 ASSETS_DIR/datasets-mapping.json（容器内 /assets/）
+    2. 相对路径 data/datasets-mapping.json（从 skill 根推导 repo 根）
+
+    安全：文件不存在/坏 JSON → 返回 {}。
+    """
+    global _mapping_cache
+    if _mapping_cache is None:
+        _mapping_cache = {}
+        paths = [_MAPPING_PATH]
+        assets_dir = os.environ.get("ASSETS_DIR", "")
+        if assets_dir:
+            paths.insert(0, os.path.join(assets_dir, "datasets-mapping.json"))
+        for p in paths:
+            if os.path.exists(p):
+                try:
+                    with open(p, encoding="utf-8") as f:
+                        _mapping_cache = json.load(f)
+                    break
+                except (OSError, ValueError):
+                    pass
+    return _mapping_cache
+
+
+def dataset_name_en(cn_name: str) -> str:
+    """中文数据集名 → 英文名（从映射表读取）。
+    无映射时返回 None，调用方自行 fallback。
+    """
+    m = load_dataset_mapping().get(cn_name)
+    if m and m.get("en"):
+        return m["en"]
+    return None
+
+
 def normalize_dataset_id(name):
     """数据集名 → PostgreSQL schema 标识符。
 
-    小写；非字母数字字符转下划线；UTF-8 截断到 63 字节；
-    以数字或下划线开头时加 ds_ 前缀。
+    优先使用 datasets-mapping.json 中的英文名；
+    无映射时回退到原有逻辑（小写+下划线规范化，保留 CJK）。
     """
-    s = name.lower()
-    # 在 Latin/数字与 CJK 之间插入下划线（controller 预检修正: lng_接收站 期望）
-    s = re.sub(r"([0-9a-zA-Z])([\u4e00-\u9fff])", r"\1_\2", s)
-    s = re.sub(r"([\u4e00-\u9fff])([0-9a-zA-Z])", r"\1_\2", s)
-    s = re.sub(r"[^0-9a-zA-Z\u4e00-\u9fff]", "_", s)
-    # 中文按 UTF-8 字节数截断，避免截断半个字符
+    en = dataset_name_en(name)
+    if en:
+        s = en.lower()
+    else:
+        s = name.lower()
+        # 在 Latin/数字与 CJK 之间插入下划线
+        s = re.sub(r"([0-9a-zA-Z])([一-鿿])", r"\1_\2", s)
+        s = re.sub(r"([一-鿿])([0-9a-zA-Z])", r"\1_\2", s)
+    s = re.sub(r"[^0-9a-zA-Z一-鿿]", "_", s)
+    # UTF-8 字节截断到 63 字节
     while len(s.encode("utf-8")) > MAX_IDENTIFIER_BYTES:
         s = s[:-1]
     if s[:1].isdigit() or s[:1] == "_":
@@ -54,10 +110,7 @@ def _quoted(parts):
 
 
 def qualify_create_sql(create_sql, schema):
-    """把 CREATE TABLE IF NOT EXISTS <表名> 重写为 <schema>.<表名>，并对列名加双引号。
-
-    表名为第一个 CREATE TABLE 语句后的裸标识符（不跨行）。
-    """
+    """把 CREATE TABLE IF NOT EXISTS <表名> 重写为 <schema>.<表名>，并对列名加双引号。"""
     m = re.search(r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([^\s(]+)", create_sql, re.IGNORECASE)
     if not m:
         raise ValueError(f"无法解析 create_sql 表名: {create_sql[:80]}")
@@ -65,7 +118,6 @@ def qualify_create_sql(create_sql, schema):
     qualified = _quoted([schema, table])
     sql = create_sql.replace(m.group(0), f"CREATE TABLE IF NOT EXISTS {qualified}", 1)
 
-    # Quote column names inside the CREATE TABLE body parens (skip nested type parens)
     paren_start = sql.index("(")
     depth = 0
     paren_end = None
@@ -78,9 +130,8 @@ def qualify_create_sql(create_sql, schema):
                 paren_end = i
                 break
     if paren_end is None:
-        return sql  # malformed, return as-is
+        return sql
     body = sql[paren_start + 1 : paren_end]
-    # Quote unquoted column-name tokens: first token on each line after optional indent
     quoted_body = re.sub(
         r"^(\s*)([^\s\"]\S*)(\s+\w)", r'\1"\2"\3', body, flags=re.MULTILINE
     )
@@ -95,7 +146,6 @@ def qualify_index_sql(stmt, schema):
     table = m.group(1)
     stmt = stmt.replace(m.group(0), f"ON {_quoted([schema, table])}", 1)
 
-    # Quote unquoted column names inside the trailing parenthesized list
     col_m = re.search(r"\(([^()]*)\)\s*;?\s*$", stmt)
     if col_m:
         inner = col_m.group(1)
@@ -117,39 +167,55 @@ def _get(args, name, default):
     return getattr(args, name, None) or default
 
 
+def _env_str(key: str, default: str = "") -> str:
+    """读环境变量，空串返回 default。"""
+    v = os.environ.get(key, "").strip()
+    return v if v else default
+
+
 def postgres_params(args, env=None):
-    """CLI 参数优先，环境变量次之，config.json 再次，内置默认兜底。args 为 argparse.Namespace 或 dict。"""
+    """CLI 参数优先，环境变量次之，config.json 再次，内置默认兜底。
+
+    环境变量：PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE, PGMAINTENANCE_DB
+    """
     env = env or os.environ
     cfg = load_config().get("postgres", {})
     return {
-        "database": _get(args, "database", None) or cfg.get("database") or "excel_qa",
-        "maintenance_db": _get(args, "maintenance_db", None) or cfg.get("maintenance_db") or "postgres",
-        "host": _get(args, "host", None) or env.get("PGHOST") or cfg.get("host") or "localhost",
-        "port": _get(args, "port", None) or env.get("PGPORT") or cfg.get("port") or "5432",
-        "user": _get(args, "user", None) or env.get("PGUSER") or cfg.get("user") or "postgres",
-        "password": _get(args, "password", None) or env.get("PGPASSWORD") or cfg.get("password") or "",
+        "database": _get(args, "database", None) or _env_str("PGDATABASE") or cfg.get("database") or "excel_qa",
+        "maintenance_db": _get(args, "maintenance_db", None) or _env_str("PGMAINTENANCE_DB") or cfg.get("maintenance_db") or "postgres",
+        "host": _get(args, "host", None) or _env_str("PGHOST") or cfg.get("host") or "localhost",
+        "port": _get(args, "port", None) or _env_str("PGPORT") or cfg.get("port") or "5432",
+        "user": _get(args, "user", None) or _env_str("PGUSER") or cfg.get("user") or "postgres",
+        "password": _get(args, "password", None) or _env_str("PGPASSWORD") or cfg.get("password") or "",
     }
 
 
 def minio_params(args, env=None):
+    """CLI 参数优先，环境变量次之，config.json 再次，内置默认兜底。
+
+    环境变量：MINIO_ENDPOINT, MINIO_ACCESS_KEY, MINIO_SECRET_KEY, MINIO_BUCKET
+    """
     env = env or os.environ
     cfg = load_config().get("minio", {})
     return {
-        "endpoint": _get(args, "endpoint", None) or env.get("MINIO_ENDPOINT") or cfg.get("endpoint") or "localhost:9000",
-        "access_key": _get(args, "access_key", None) or env.get("MINIO_ACCESS_KEY") or cfg.get("access_key") or "",
-        "secret_key": _get(args, "secret_key", None) or env.get("MINIO_SECRET_KEY") or cfg.get("secret_key") or "",
-        "bucket": _get(args, "bucket", None) or env.get("MINIO_BUCKET") or cfg.get("bucket") or "excel-assets",
+        "endpoint": _get(args, "endpoint", None) or _env_str("MINIO_ENDPOINT") or cfg.get("endpoint") or "localhost:9000",
+        "access_key": _get(args, "access_key", None) or _env_str("MINIO_ACCESS_KEY") or cfg.get("access_key") or "",
+        "secret_key": _get(args, "secret_key", None) or _env_str("MINIO_SECRET_KEY") or cfg.get("secret_key") or "",
+        "bucket": _get(args, "bucket", None) or _env_str("MINIO_BUCKET") or cfg.get("bucket") or "excel-assets",
     }
 
 
 def embedding_params(args, env=None):
-    """embedding 服务参数：CLI 优先，config.json 次之，内置默认兜底。"""
+    """embedding 服务参数：CLI 优先，环境变量次之，config.json 再次，内置默认兜底。
+
+    环境变量：EMBED_URL, EMBED_MODEL, EMBED_DIM
+    """
     env = env or os.environ
     cfg = load_config().get("embedding", {})
     return {
-        "url": _get(args, "embed_url", None) or env.get("EMBED_URL") or cfg.get("url") or "http://localhost:8006",
-        "model": _get(args, "model", None) or env.get("EMBED_MODEL") or cfg.get("model") or "bge-m3",
-        "dim": _get(args, "dim", None) or cfg.get("dim") or 768,
+        "url": _get(args, "embed_url", None) or _env_str("EMBED_URL") or cfg.get("url") or "http://localhost:8006",
+        "model": _get(args, "model", None) or _env_str("EMBED_MODEL") or cfg.get("model") or "bge-m3",
+        "dim": int(_get(args, "dim", None) or _env_str("EMBED_DIM") or cfg.get("dim") or 768),
     }
 
 

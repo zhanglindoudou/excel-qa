@@ -37,19 +37,19 @@ _CHUNKS_PURITY_INSTRUCTION = """
 
 _ANALYSIS2_TABLE_RULES = """
 ## 分析2 全 part 表名/字段名硬性要求
-1. 表名必须与 analysis1 候选逻辑模型的表名**完全一致**（英文小写下划线，如 dim_hotel/fact_reservation），禁止翻译成中文或自造表名
+1. 表名必须与 analysis1 候选逻辑模型的表名**完全一致**（英文小写下划线，如 hotel_daily_ops），禁止翻译成中文或自造表名。**不要用 dim_/fact_ 前缀，单 Sheet 数据集只建一张表。**
 2. 字段名必须与 analysis1 候选逻辑模型的字段名**完全一致**（英文小写下划线，如 hotel_id/confirm_revenue），禁止中文或自造字段名
 3. 「主键」只能有 0 或 1 个列为 true（所有 part 均适用）；联合主键场景（如 month+region）两列都标 false，并在表说明中注明「联合主键，物理层实现」
 4. 表关系（如 structure part 的表关系定义或 schema part 的关联表引用）中引用的表名也必须与 analysis1 表名完全一致（英文）
 5. schema part 的 columns[].「源列」必须是**纯 Excel 列名**（中文，如「酒店ID」「确认收入」），禁止带 Sheet 前缀（如「酒店主数据.酒店ID」）——「来源Sheet」与「源列」是独立字段，来源 Sheet 名填在 columns[].来源Sheet 字段
-6. 所有**字段引用**（fields part 指标计算规则的「涉及字段」、业务词映射等）必须是**纯字段名**（如 confirmed_revenue），禁止带表名前缀（如 fact_reservation.confirmed_revenue）
+6. 所有**字段引用**（fields part 指标计算规则的「涉及字段」、业务词映射等）必须是**纯字段名**（如 confirmed_revenue），禁止带表名前缀
 """
 
 _ANALYSIS1_EXTRA_RULES = """
 ## 输出格式硬性要求（jsonschema 校验会拒绝以下写法）
 1. 「表头确认」的「表头行号」必须是单个整数或 null——即使多个 Sheet 表头行号不同，也输出 null，并在「无依据推断说明」中记录各 Sheet 表头行号
 2. 「字段语义」每个元素的「枚举取值」必须是字符串数组：数字枚举也要写成字符串（如 20260801 写成 "20260801"，24 写成 "24"）
-3. 「候选逻辑模型」的表名必须用英文小写下划线（如 dim_hotel/fact_reservation/monthly_target），维度表 dim_ 前缀、事实表 fact_ 前缀；**禁止中文表名**
+3. 「候选逻辑模型」的表名必须用英文小写下划线（如 hotel_daily_ops），**单 Sheet 只建一张表**；禁止中文表名
 4. 「候选逻辑模型」每个表的「字段」字段名必须用英文小写下划线（如 hotel_id/confirm_revenue），**禁止中文字段名**；「来源列」保持 Excel 中文列名（如「酒店ID」）
 5. 每个业务 Sheet 都应建模：所有含数据的 Sheet 都要有对应的候选逻辑表（不要遗漏月度目标/支付流水等）
 6. 「字段语义」只包含有真实业务含义的列；列名为「未命名列N」的（解析器对无表头列的占位命名）**不要写入字段语义**——它们是辅助说明区，无业务语义
@@ -665,6 +665,42 @@ def build_analysis_prompt(template: str, structure: dict) -> str:
     return template.replace("{结构描述 JSON}", json.dumps(structure, ensure_ascii=False))
 
 
+def build_chunk_business_context(structure_path: str, a1_path: str) -> str:
+    """从结构描述和分析1提取纯业务上下文，供 chunks 生成 prompt 注入。
+
+    chunks 只做语义匹配，不能含表名/字段名（纯净性约束）。但 LLM 必须知道
+    数据域才能生成正确的业务描述——否则会凭实体词表瞎猜（如把用气需求数据
+    当成酒店经营数据）。
+
+    注入内容：分析1的"业务理解" + 结构描述的 Sheet 名和中文列名。
+    不注入：英文表名、英文字段名、字段类型、主键——保持 chunk 纯净性。
+    """
+    with open(a1_path, encoding="utf-8") as f:
+        a1 = json.load(f)
+    biz = a1.get("业务理解", "")
+    if isinstance(biz, dict):
+        biz = "；".join(str(v) for v in biz.values())
+
+    with open(structure_path, encoding="utf-8") as f:
+        structure = json.load(f)
+
+    lines = [
+        "\n\n# 数据业务上下文（以下是该数据集的真实业务信息，Chunk 必须基于这些事实来写，禁止编造不存在的业务）",
+        "",
+        f"**业务理解**：{biz}",
+        "",
+        "**Excel 结构**（写 Chunk 时围绕以下列的业务含义展开，但 Chunk 内容中禁止出现列名本身）：",
+    ]
+    for sheet in structure.get("sheets", []):
+        sname = sheet.get("name", "")
+        cols = [c.get("name", "") for c in sheet.get("columns", []) if c.get("name")]
+        if sname and cols:
+            lines.append(f"- Sheet「{sname}」的列：{'、'.join(cols[:30])}")
+            if len(cols) > 30:
+                lines.append(f"  （共 {len(cols)} 列，仅展示前 30 列）")
+    return "\n".join(lines)
+
+
 def build_analysis1_field_context(a1_path: str) -> str:
     """从 analysis1.json 提取候选逻辑模型的字段清单，构造注入 prompt 的文本。
 
@@ -1237,7 +1273,8 @@ async def _fix_loop(skill, structure, target, label, store, task_id,
         prompt = _build_fix_prompt(skill, structure, target, error_lines,
                                    a1_path=a1_path, extra_rules=extra_prompt_rules,
                                    schema_path=schema_path)
-        fixed = chat("你是数据建模专家", prompt, json_mode=True)
+        # 大文件（如完整的 analysis2.json 可超 60KB）需要足够 max_tokens
+        fixed = chat("你是数据建模专家", prompt, json_mode=True, max_tokens=32000)
         open(target, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
         store.update(task_id, meta={"fix_rounds": round_no})
 
@@ -1292,20 +1329,20 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
     # 前序 part 的产出（校验通过后填充，供后续步骤注入 prompt）
     prev_outputs: dict[str, str] = {}
 
-    # chunks part：预构建实体词表（生成 + 修正循环均需注入，防 LLM 编造示例）
+    # chunks part：预构建实体词表 + 业务上下文（生成 + 修正循环均需注入）
     with open(structure, encoding="utf-8") as _f:
         _struct_data = json.load(_f)
     _entity_vocab = build_entity_vocab(_struct_data)
     _entity_vocab_text = _format_entity_vocab(_entity_vocab) if _entity_vocab else ""
+    _chunk_biz_ctx = build_chunk_business_context(structure, a1)
 
     for p in parts:
         part_file = os.path.join(work, f"analysis2-{p}-part.json")
         logger.info("analysis2 part %s: LLM 生成", p)
         template = open(os.path.join(skill, "prompts", prompts[p]), encoding="utf-8").read()
-        # chunks part 不注入 field_context（全部表名/字段名清单）——
-        # 与 chunk 纯净性约束冲突。chunks 只需要实体词表（_entity_vocab_text）
+        # chunks part：注入业务上下文 + 实体词表（不含表名/字段名，保持纯净性）
         if p == "chunks":
-            user_prompt = template + _ANALYSIS2_TABLE_RULES + _JSON_INSTRUCTION
+            user_prompt = template + _ANALYSIS2_TABLE_RULES + _chunk_biz_ctx + _JSON_INSTRUCTION
         else:
             user_prompt = template + field_context + _ANALYSIS2_TABLE_RULES + _JSON_INSTRUCTION
 
@@ -1340,9 +1377,9 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
                            p, round_no, settings.fix_max_rounds, _extract_error_lines(out)[:500])
             err_lines = [_extract_error_lines(out)]
             fix_prompt = _build_fix_prompt(skill, structure, part_file, err_lines, a1_path=a1)
-            # chunks part 不注入 field_context（与纯净性约束冲突）
+            # chunks part：注入业务上下文（不含表名/字段名，保持纯净性）
             if p != "chunks":
-                fix_prompt += field_context  # 修正时也注入字段清单防止再次编造
+                fix_prompt += field_context  # 其他 part 注入字段清单防止再次编造
             # 注入前序产出（修正时也需要保持与前序步骤一致）
             if dep and dep in prev_outputs:
                 dep_label = {"structure": "结构骨架", "fields": "字段细节"}.get(dep, dep)
@@ -1356,6 +1393,7 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
             fix_prompt += f"\n\n# 本 part 的输出结构要求（必须严格遵循）\n{template}\n"
             if p == "chunks":
                 fix_prompt += _CHUNKS_PURITY_INSTRUCTION
+                fix_prompt += _chunk_biz_ctx
                 if _entity_vocab_text:
                     fix_prompt += _entity_vocab_text
             fix_prompt += _ANALYSIS2_TABLE_RULES

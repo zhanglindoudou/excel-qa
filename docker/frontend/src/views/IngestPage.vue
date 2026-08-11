@@ -36,10 +36,10 @@
           </el-upload>
 
           <el-form label-position="top" style="margin-top: var(--sp-5)">
-            <el-form-item label="数据集名称">
+            <el-form-item label="数据集名称（中文或英文均可）">
               <el-input
                 v-model="dataset"
-                placeholder="英文小写 + 下划线，如 pipeline_mileage"
+                placeholder="如：计算机周边设备销售 或 computer_peripherals_sales"
                 size="large"
                 class="custom-input"
               />

@@ -42,6 +42,9 @@ def patch_skill_llm():
     Bearer 头）。通过 monkeypatch 注入，不改 skill 任何文件。
     惰性：仅当 skill 目录可导入时执行（测试环境无 skill 时不报错）。
     幂等：多次调用只替换一次。
+
+    注意：透传 no_think 参数以关闭 thinking 模式。
+    透传认证 key 以支持公网 API。
     """
     global _skill_llm_patched
     if _skill_llm_patched:
@@ -52,12 +55,13 @@ def patch_skill_llm():
         return
 
     def _chat(messages, url=None, model=None, temperature=0.3,
-              max_tokens=16000, timeout=120):
+              max_tokens=16000, timeout=120, no_think=True):
         system = next((m["content"] for m in messages if m["role"] == "system"), "")
         user = "\n".join(m["content"] for m in messages if m["role"] == "user")
         return chat(system, user, url=url, model=model,
+                    api_key=settings.llm_api_key,
                     temperature=temperature, max_tokens=max_tokens,
-                    timeout=timeout)
+                    no_think=no_think, timeout=timeout)
 
     db_utils.call_chat = _chat
     _skill_llm_patched = True

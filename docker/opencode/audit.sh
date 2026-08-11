@@ -1,9 +1,15 @@
 #!/bin/sh
-# docker/opencode/audit.sh — 入库后审核（由后端 docker exec 调用）
+# docker/opencode/audit.sh — 入库后审核
+# ⚠ 已迁移到后端 HTTP API（ingest_service.py:_trigger_audit），
+#    本脚本保留作为手动调试用途，不再由 docker exec 自动调用。
 # 用法: audit.sh <dataset> <work_dir> <assets_dir>
-# 无参数时保持容器存活（等待 docker exec 调用）
+# 无参数时保持容器存活
 if [ $# -eq 0 ]; then
-    echo "audit.sh: waiting for docker exec calls..."
+    echo "audit.sh: HTTP API mode available at http://qa-opencode:4096"
+    echo "  Health:  GET /global/health"
+    echo "  Session: POST /session"
+    echo "  Message: POST /session/:id/message"
+    echo "  Docs:    GET /doc"
     exec tail -f /dev/null
 fi
 set -e

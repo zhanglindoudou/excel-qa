@@ -364,7 +364,14 @@ function copySQL() {
 
 async function loadDatasets() {
   const { data } = await datasetApi.list()
-  datasets.value = data
+  // 兼容新旧格式：新格式 [{name, name_en, ...}]，旧格式 ["name1", "name2"]
+  if (Array.isArray(data)) {
+    if (data.length > 0 && typeof data[0] === 'object') {
+      datasets.value = data.map(d => d.name)
+    } else {
+      datasets.value = data
+    }
+  }
 }
 async function loadHistory() {
   const { data } = await askApi.list()

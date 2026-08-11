@@ -15,20 +15,39 @@ router = APIRouter(prefix="/api/datasets")
 sys.path.insert(0, settings.skill_search)
 
 
+def _load_mapping():
+    """加载 datasets-mapping.json，返回 {中文名: {en, description_cn, description_en}}。"""
+    try:
+        from scripts.db_utils import load_dataset_mapping
+        return load_dataset_mapping()
+    except Exception:
+        return {}
+
+
 @router.get("")
 def list_datasets():
-    """扫描 assets_dir 下的数据集目录（含 database-spec.md 判定）。"""
+    """扫描 assets_dir 下的数据集目录，返回双语名称列表。"""
+    mapping = _load_mapping()
     out = []
     if os.path.isdir(settings.assets_dir):
         for name in sorted(os.listdir(settings.assets_dir)):
             if os.path.isfile(os.path.join(settings.assets_dir, name, "database-spec.md")):
-                out.append(name)
+                m = mapping.get(name, {})
+                out.append({
+                    "name": name,
+                    "name_en": m.get("en", ""),
+                    "description_cn": m.get("description_cn", ""),
+                    "description_en": m.get("description_en", ""),
+                })
     return out
 
 
 @router.get("/{dataset}/tables")
 def list_tables(dataset: str):
-    """列出某个数据集下的所有表名（从 PostgreSQL schema 查询）。"""
+    """列出某个数据集下的所有表名（从 PostgreSQL schema 查询）。
+
+    dataset 可以是中文名（自动映射英文 schema）或直接传英文 schema 名。
+    """
     try:
         from scripts.db_utils import normalize_dataset_id, postgres_params, connect
     except ImportError:
@@ -52,7 +71,15 @@ def list_tables(dataset: str):
         logger.warning("查询数据集 %s (schema=%s) 的表列表失败: %s", dataset, schema, e)
         return {"dataset": dataset, "schema": schema, "tables": [], "error": str(e)}
 
-    return {"dataset": dataset, "schema": schema, "tables": tables}
+    # 获取双语信息
+    mapping = _load_mapping()
+    m = mapping.get(dataset, {})
+    return {
+        "dataset": dataset,
+        "name_en": m.get("en", ""),
+        "schema": schema,
+        "tables": tables,
+    }
 
 
 @router.get("/{dataset}/tables/{table}/rows")
@@ -62,7 +89,10 @@ def get_table_rows(
     limit: int = Query(default=500, ge=1, le=5000),
     offset: int = Query(default=0, ge=0),
 ):
-    """获取某个数据集的某张表的全部数据行。"""
+    """获取某个数据集的某张表的全部数据行。
+
+    dataset 可以是中文名或英文 schema 名。
+    """
     try:
         from scripts.db_utils import normalize_dataset_id, postgres_params, connect
     except ImportError:
@@ -88,7 +118,7 @@ def get_table_rows(
             return {"dataset": dataset, "schema": schema, "table": table,
                     "columns": [], "rows": [], "total": 0}
 
-        # 安全构建查询（schema + table 来自 normalize_dataset_id 清洗，column 来自 information_schema）
+        # 安全构建查询
         quoted_schema = f'"{schema}"'
         quoted_table = f'"{table}"'
         quoted_cols = ", ".join(f'"{c}"' for c in columns)

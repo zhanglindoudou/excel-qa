@@ -1,4 +1,5 @@
 # docker/docker-compose.yml
+# 部署前请先执行 build.sh 构建本地镜像，然后: docker compose up -d
 networks:
   default:
     external: true
@@ -6,7 +7,7 @@ networks:
 
 services:
   qa-backend:
-    build: ./backend
+    image: qa-backend:latest
     container_name: qa-backend
     restart: unless-stopped
     volumes:
@@ -14,30 +15,53 @@ services:
       - qa_work:/work
       - /opt/excel-smart-qa/data:/assets
     environment:
+      # 路径
       - WORK_DIR=/work
       - ASSETS_DIR=/assets
-      - REDIS_URL=redis://wenshu-redis:6379/1
       - SKILL_OLD=/skills/excel-smart-qa
       - SKILL_SEARCH=/skills/excel-smart-qa-search
-      - LLM_URL=${LLM_URL:-http://llama-router:8081/v1}
-      - LLM_MODEL=${LLM_MODEL:-Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-Q4_K_M}
-      - LLM_API_KEY=${LLM_API_KEY:-not-needed}
-      - RERANK_URL=${RERANK_URL:-http://llama-router:8081}
+      # PostgreSQL（env 优先，覆盖 skill config.json）
+      - PGHOST=${PGHOST:-wenshu-postgres}
+      - PGPORT=${PGPORT:-5432}
+      - PGUSER=${PGUSER:-wenshu}
+      - PGPASSWORD=${PGPASSWORD:-wenshu123}
+      - PGDATABASE=${PGDATABASE:-excel_qa}
+      - PGMAINTENANCE_DB=${PGMAINTENANCE_DB:-postgres}
+      # Redis
+      - REDIS_URL=${REDIS_URL:-redis://wenshu-redis:6379/1}
+      # MinIO（env 优先，覆盖 skill config.json）
+      - MINIO_ENDPOINT=${MINIO_ENDPOINT:-wenshu-minio:9000}
+      - MINIO_ACCESS_KEY=${MINIO_ACCESS_KEY:-admin}
+      - MINIO_SECRET_KEY=${MINIO_SECRET_KEY:-Minio@Admin2026}
+      - MINIO_BUCKET=${MINIO_BUCKET:-excel-assets}
+      # LLM
+      - LLM_URL=${LLM_URL:-https://api.deepseek.com}
+      - LLM_MODEL=${LLM_MODEL:-deepseek-chat}
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - LLM_TEMPERATURE=${LLM_TEMPERATURE:-0.2}
+      - LLM_MAX_TOKENS=${LLM_MAX_TOKENS:-16000}
+      - LLM_TIMEOUT=${LLM_TIMEOUT:-180}
+      - LLM_NO_THINK=${LLM_NO_THINK:-true}
+      # Embedding
       - EMBED_URL=${EMBED_URL:-http://llama_embed:8006}
       - EMBED_MODEL=${EMBED_MODEL:-Qwen3-Embedding-0.6B-Q8_0}
       - EMBED_DIM=${EMBED_DIM:-1024}
-      - LOG_LEVEL=${LOG_LEVEL:-info}   # debug/info/error
-      - FIX_MAX_ROUNDS=${FIX_MAX_ROUNDS:-3}   # 校验修正最大轮次
-      - MAX_QUERY_ROWS=${MAX_QUERY_ROWS:-500} # SQL 查询最大返回行数
-      # PG/MinIO 连接地址覆盖（凭据仍从 skill config.json 读取，避免入库）
-      - PGHOST=wenshu-postgres
-      - PGPORT=5432
-      - MINIO_ENDPOINT=wenshu-minio:9000
+      # Rerank
+      - RERANK_URL=${RERANK_URL:-http://llama-router:8081}
+      - RERANK_MODEL=${RERANK_MODEL:-bge-reranker-v2-m3-q8_0}
+      - RERANK_TOP_K=${RERANK_TOP_K:-1}
+      # OpenCode
+      - OPENCODE_URL=${OPENCODE_URL:-http://qa-opencode:4096}
+      - OPENCODE_SERVER_PASSWORD=${OPENCODE_SERVER_PASSWORD:-}
+      # 应用行为
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+      - FIX_MAX_ROUNDS=${FIX_MAX_ROUNDS:-3}
+      - MAX_QUERY_ROWS=${MAX_QUERY_ROWS:-500}
     ports:
       - "8082:8000"
 
   qa-frontend:
-    build: ./frontend
+    image: qa-frontend:latest
     container_name: qa-frontend
     restart: unless-stopped
     ports:
@@ -46,7 +70,7 @@ services:
       - qa-backend
 
   qa-opencode:
-    build: ./opencode
+    image: qa-opencode:latest
     container_name: qa-opencode
     restart: unless-stopped
     ports:
@@ -58,6 +82,7 @@ services:
     environment:
       - OPENAI_API_KEY=${LLM_API_KEY:-}
       - OPENAI_BASE_URL=${LLM_URL:-https://api.deepseek.com}
+      - OPENCODE_SERVER_PASSWORD=${OPENCODE_SERVER_PASSWORD:-}
 
 volumes:
   qa_work:

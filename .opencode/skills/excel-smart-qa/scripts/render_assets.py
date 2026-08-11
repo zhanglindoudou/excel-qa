@@ -20,7 +20,7 @@ import shutil
 import sys
 from datetime import datetime
 
-from scripts import common
+from scripts import common, db_utils
 from scripts.validate_logical import corrected_total_rows
 
 # 输出资产清单（断点续跑判定）
@@ -95,33 +95,67 @@ def _build_enum_map(structure, analysis2):
     return field_enums
 
 
-def _render_database_spec_md(analysis2, enum_map=None):
-    """说明书人读版 Markdown。
+def _render_database_spec_md(analysis2, enum_map=None, dataset_name=None):
+    """说明书人读版 Markdown（双语：中文 + English）。
 
     enum_map: {字段名: [枚举值...]}——附加到字段说明，让 LLM 生成 SQL 时
     能看到真实取值（如产品类别=网络设备/软件产品），避免用错枚举值。
+    dataset_name: 中文数据集名，用于从 datasets-mapping.json 获取英文映射。
     """
     enum_map = enum_map or {}
     spec = analysis2["数据库说明书"]
-    lines = ["# 数据库说明书", "", f"## 整体说明", "", spec["整体说明"], ""]
 
-    lines.append("## 表清单与粒度")
-    lines.append("")
+    # 获取双语映射
+    en_name = ""
+    desc_en = ""
+    if dataset_name:
+        mapping = db_utils.load_dataset_mapping().get(dataset_name, {})
+        en_name = mapping.get("en", db_utils.dataset_name_en(dataset_name) or "")
+        desc_en = mapping.get("description_en", "")
+
+    lines = [
+        "# 数据库说明书 / Database Specification",
+        "",
+        "## 数据集 / Dataset",
+        "",
+        f"- 中文名：{dataset_name or spec.get('数据集', '')}",
+    ]
+    if en_name:
+        lines.append(f"- English: {en_name}")
+    if desc_en:
+        lines.append(f"- Description: {desc_en}")
+    lines += ["", "## 整体说明 / Overview", "", spec["整体说明"], ""]
+    if desc_en:
+        lines += [desc_en, ""]
+
+    lines += ["## 表清单与粒度 / Table Inventory", ""]
     for t in spec["表清单与粒度"]:
-        lines.append(f"- {t['表名']}：{t['表说明']}（粒度：{t['粒度']}）")
+        t_desc_en = t.get("表说明_en", "")
+        desc_line = f"- {t['表名']}：{t['表说明']}"
+        if t_desc_en:
+            desc_line += f" / {t_desc_en}"
+        desc_line += f"（粒度：{t['粒度']}）"
+        lines.append(desc_line)
     lines.append("")
 
-    lines.append("## 字段说明与用户说法映射")
-    lines.append("")
-    lines.append("| 表名 | 字段名 | 字段说明 | 用户说法 | 单位 |")
-    lines.append("|------|--------|----------|----------|------|")
+    lines += [
+        "## 字段说明与用户说法映射 / Field Descriptions & User Terminology",
+        "",
+        "| 表名 Table | 字段名 Field | 字段说明 Description | 用户说法 User Terms | 单位 Unit |",
+        "|------------|-------------|----------------------|---------------------|-----------|",
+    ]
     for f in spec["字段说明与用户说法映射"]:
         unit = f.get("单位") or "—"
         desc = f["字段说明"]
+        desc_en = f.get("字段说明_en", "")
+        if desc_en:
+            desc += f" / {desc_en}"
         enums = enum_map.get(f["字段名"])
         if enums:
             desc += f"（取值：{'、'.join(enums)}）"
-        lines.append(f"| {f['表名']} | {f['字段名']} | {desc} | {'、'.join(f['用户说法'])} | {unit} |")
+        lines.append(
+            f"| {f['表名']} | {f['字段名']} | {desc} | {'、'.join(f['用户说法'])} | {unit} |"
+        )
     lines.append("")
 
     lines.append("## 表关系")
@@ -329,7 +363,7 @@ def render(structure, analysis1, analysis2, output_dir, dataset_name):
     source_excel = structure["file"]["name"]
     # 构建 字段名 → 枚举值 映射（通用：按 Excel 列名匹配字段，供说明书注入）
     enum_map = _build_enum_map(structure, analysis2)
-    spec_md = _render_database_spec_md(analysis2, enum_map)
+    spec_md = _render_database_spec_md(analysis2, enum_map, dataset_name)
     metadata = analysis2["数据库说明书"]
     cleaning_rules = _cleaning_rules_map(analysis2)
     schema = _render_database_schema(analysis2, dataset_name, cleaning_rules)

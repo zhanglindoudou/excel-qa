@@ -34,6 +34,7 @@ def chat(system: str, user: str, *, url: str | None = None,
          temperature: float | None = None,
          max_tokens: int = 16000,
          json_mode: bool = False,
+         no_think: bool | None = None,
          timeout: int = 180) -> str:
     """调用 OpenAI 兼容 chat completions，返回去空白后的 assistant 文本。
 
@@ -44,6 +45,9 @@ def chat(system: str, user: str, *, url: str | None = None,
 
     json_mode=True 时开启 response_format: {"type": "json_object"}，
     并自动剥离返回文本中可能残留的 markdown 代码围栏。
+
+    no_think=True 时关闭 LLM thinking 模式（DeepSeek v3/r1 等支持思考的模型），
+    节省 token 和响应时间。默认从 LLM_NO_THINK 环境变量读取。
     """
     base = (url or settings.llm_url).rstrip("/")
     if not base.endswith("/v1"):
@@ -57,6 +61,11 @@ def chat(system: str, user: str, *, url: str | None = None,
         "temperature": settings.llm_temperature if temperature is None else temperature,
         "max_tokens": max_tokens,
     }
+    # 关闭 thinking 模式（默认开启，省 token）
+    _no_think = settings.llm_no_think if no_think is None else no_think
+    if _no_think:
+        body["thinking"] = {"type": "disabled"}
+
     if json_mode:
         body["response_format"] = {"type": "json_object"}
     headers = {}
@@ -65,7 +74,8 @@ def chat(system: str, user: str, *, url: str | None = None,
         headers["Authorization"] = f"Bearer {key}"
     import time as _time
     t0 = _time.time()
-    logger.debug("LLM 调用 model=%s json_mode=%s 输入%sb", model or settings.llm_model, json_mode, len(user))
+    logger.debug("LLM 调用 model=%s json_mode=%s no_think=%s 输入%sb",
+                 model or settings.llm_model, json_mode, _no_think, len(user))
     # 瞬时网络/DNS 故障重试：最多 3 次，退避 2s/4s（解析失败等偶发错误自动恢复）
     max_attempts = 3
     last_exc = None

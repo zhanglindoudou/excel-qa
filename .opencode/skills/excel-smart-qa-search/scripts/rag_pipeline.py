@@ -626,7 +626,9 @@ SQL_SYSTEM_PROMPT = (
     "   用户问「排名」「前N」「最高/最低」「趋势」「对比」「按XX分组」→ 才加 GROUP BY + ORDER BY + LIMIT。\n"
     "10. 金额和百分比在 SQL 中用 ROUND(x, 2) 保留2位小数（如 ROUND(SUM(amount), 2)、ROUND(ratio * 100, 2)）。\n"
     "11. 做「前N排名」查询时必须处理并列：用 RANK() OVER (ORDER BY xxx DESC) 替代 LIMIT N。"
-    "外层 WHERE rank <= N 取出所有并列者，不要用 LIMIT 截断导致遗漏并列数据。"
+    "外层 WHERE rank <= N 取出所有并列者，不要用 LIMIT 截断导致遗漏并列数据。\n"
+"12. **表名必须与说明书完全一致，禁止添加任何前缀**（如说明书表名是 lng_import_forecast，"
+"禁止写成 fact_lng_import_forecast 或 dim_lng_import_forecast）。"
 )
 
 
@@ -821,6 +823,9 @@ def generate_sql(question, spec_content, task_id, llm_cfg, schema=None, tables=N
 def qualify_table_names(sql, tables, schema):
     """把 SQL 中出现的裸表名限定为 "schema"."表名"（已限定的跳过）。
 
+    同时修复 LLM 常见的表名前缀幻觉（fact_/dim_），将 SQL 中不匹配已知
+    表名的 fact_xxx/dim_xxx 引用替换为 xxx（仅当 xxx 是已知表名时）。
+
     Args:
         sql: 原始 SQL
         tables: 候选表名列表（来自检索 chunk 的 tables 字段）
@@ -830,17 +835,33 @@ def qualify_table_names(sql, tables, schema):
         str: 表名已限定的 SQL
     """
     qualified = sql
+
+    # 1. 修复 LLM 表名前缀幻觉（fact_/dim_）
+    for prefix in ("fact_", "dim_"):
+        for t in (tables or []):
+            prefixed = prefix + t
+            esc_schema = re.escape(schema)
+            esc_prefixed = re.escape(prefixed)
+            # 匹配已限定的 "schema"."fact_xxx" 形式
+            qualified = re.sub(
+                r'"' + esc_schema + r'"\s*\.\s*"' + esc_prefixed + r'"',
+                '"' + schema + '"."' + t + '"', qualified)
+            # 匹配裸的 fact_xxx 表名（词边界）
+            qualified = re.sub(
+                r'(?<![A-Za-z0-9_])' + esc_prefixed + r'(?![A-Za-z0-9_])',
+                t, qualified)
+
+    # 2. 正常限定裸表名
     for t in tables or []:
         if not t:
             continue
         esc = re.escape(t)
-        # 匹配裸表名：前后不是标识符字符、引号或点号（避免误替换列名/字符串/已限定名）
         pattern = re.compile(
-            r"(?<![A-Za-z0-9_\"'\u4e00-\u9fff.])" + esc + r"(?![A-Za-z0-9_\"'\u4e00-\u9fff])"
+            r'(?<![A-Za-z0-9_\"\'\u4e00-\u9fff.])' + esc
+            + r'(?![A-Za-z0-9_\"\'\u4e00-\u9fff])'
         )
-        qualified = pattern.sub(f'"{schema}"."{t}"', qualified)
+        qualified = pattern.sub('"' + schema + '"."' + t + '"', qualified)
     return qualified
-
 
 def execute_query(sql, task_id, pg_params, tables=None, schema=None, max_rows=500):
     """阶段 6：在 excel_qa 库执行 SELECT（Design Doc §5.3 + §6 降级）。

@@ -13,6 +13,7 @@ import argparse
 import os
 import sqlite3
 import sys
+from collections import Counter
 from datetime import datetime
 
 import openpyxl
@@ -212,8 +213,223 @@ def load(schema_path, excel_path, db_path):
     return db_path
 
 
+def _auto_detect_unpivot(table_def, excel_path):
+    """自动检测透视表：当多个 columns 指向同一源列 + Excel 表头含年份列时，
+    自动生成 unpivot 指令（LLM 未生成时的兜底）。
+
+    返回 unpivot dict 或 None。
+    """
+    # 1. 检查是否存在重复的源列映射（多个字段指向同一 Excel 列）
+    source_cols = [c.get("源列", "") for c in table_def.get("columns", [])]
+    dupes = {s for s, cnt in Counter(source_cols).items() if cnt >= 2 and s}
+    if not dupes:
+        return None
+
+    # 2. 这个重复源列的值应该看起来像年份
+    dup_src = list(dupes)[0]
+    try:
+        int(dup_src)
+    except ValueError:
+        return None  # 不是年份列头，不做自动展开
+
+    # 3. 读 Excel 找年份列
+    year_columns = _detect_year_columns(excel_path)
+    if not year_columns or len(year_columns) < 2:
+        return None
+
+    # 4. 找出哪些 column 是 key（非年份/非数值字段）
+    dup_fields = {c["字段名"] for c in table_def["columns"] if c.get("源列") == dup_src}
+    key_cols = []
+    for c in table_def["columns"]:
+        if c["字段名"] not in dup_fields:
+            key_cols.append({"源列": c["源列"], "字段名": c["字段名"]})
+
+    if not key_cols:
+        return None
+
+    # year_field 和 value_field — 从重复字段中区分
+    year_field = None
+    value_field = None
+    for fname in dup_fields:
+        col_def = next((c for c in table_def["columns"] if c["字段名"] == fname), {})
+        ftype = col_def.get("字段类型", "VARCHAR")
+        if ftype == "INT":
+            year_field = fname
+        elif ftype in ("DECIMAL", "NUMERIC", "FLOAT", "DOUBLE"):
+            value_field = fname
+
+    if not year_field:
+        year_field = next((f for f in dup_fields if "year" in f.lower()), None)
+    if not value_field:
+        value_field = next((f for f in dup_fields if f != year_field), None)
+
+    if not year_field or not value_field:
+        return None
+
+    return {
+        "year_columns": year_columns,
+        "year_field": year_field,
+        "value_field": value_field,
+        "key_columns": key_cols,
+    }
+
+
+def _detect_year_columns(excel_path):
+    """从 Excel 第一行检测年份列（1900-2100 的整数列头）。"""
+    try:
+        wb = openpyxl.load_workbook(excel_path, data_only=True, read_only=True)
+    except Exception:
+        try:
+            wb = openpyxl.load_workbook(excel_path, data_only=True)
+        except Exception:
+            return []
+
+    # 在所有 sheet 中搜索年份列头
+    for name in wb.sheetnames:
+        ws = wb[name]
+        for row in ws.iter_rows(min_row=1, max_row=min(5, ws.max_row or 1), values_only=True):
+            years = []
+            for v in row:
+                if v is not None:
+                    try:
+                        y = int(str(v))
+                        if 1900 <= y <= 2100:
+                            years.append(str(v))
+                    except (ValueError, TypeError):
+                        pass
+            if len(years) >= 2:
+                return years
+    return []
+
+
+def _unpivot_rows(excel_path, table_name, table_def):
+    """透视表展开：将宽表（年份列头）展开为长表（一行一年）。
+
+    table_def 中需包含 unpivot 指令：
+    {
+      "unpivot": {
+        "year_columns": ["2023","2024",...],
+        "year_field": "year",
+        "value_field": "demand_value",
+        "key_columns": [{"源列": "序号", "字段名": "region_id"}, ...]
+      },
+      "columns": [...]
+    }
+
+    返回 (rows, field_order, field_map)
+    """
+    unpivot = table_def["unpivot"]
+    year_columns = [str(y) for y in unpivot["year_columns"]]
+    year_field = unpivot["year_field"]
+    value_field = unpivot["value_field"]
+    key_cols = unpivot["key_columns"]  # [{"源列": "...", "字段名": "..."}, ...]
+
+    # columns 中获取字段类型
+    col_defs = {c["字段名"]: c for c in table_def.get("columns", [])}
+
+    # 最终字段顺序：key 列 + year + value
+    field_order = [k["字段名"] for k in key_cols] + [year_field, value_field]
+
+    # 读 Excel
+    try:
+        wb = openpyxl.load_workbook(excel_path, data_only=True)
+    except Exception:
+        wb = openpyxl.load_workbook(excel_path, data_only=True, read_only=True)
+
+    # 找到包含年份列头的 Sheet 和表头行
+    year_set = set(year_columns)
+    target_ws = None
+    header_row_idx = None
+    for name in wb.sheetnames:
+        ws = wb[name]
+        for row_idx, row in enumerate(
+            ws.iter_rows(min_row=1, max_row=min(10, ws.max_row or 1), values_only=True), start=1
+        ):
+            row_vals = {str(v) for v in row if v is not None}
+            if len(row_vals & year_set) >= 2:
+                target_ws = ws
+                header_row_idx = row_idx
+                break
+        if target_ws:
+            break
+
+    if target_ws is None:
+        target_ws = wb.active
+        all_key_src = [k["源列"] for k in key_cols]
+        header_row_idx = _find_header_row(target_ws, all_key_src + year_columns) or 1
+
+    # 构建 header → col_index 映射
+    header_row = list(next(
+        target_ws.iter_rows(min_row=header_row_idx, max_row=header_row_idx, values_only=True),
+        (),
+    ))
+    col_index = {}
+    for i, v in enumerate(header_row):
+        if v is not None:
+            col_index[str(v)] = i
+
+    # 检查是否找到年份列
+    found_years = [y for y in year_columns if y in col_index]
+    if not found_years:
+        raise ValueError(
+            f"表「{table_name}」需要 unpivot 展开，但在 Excel 中未找到年份列 {year_columns[:5]}..."
+        )
+
+    # 逐行展开
+    data_start = header_row_idx + 1
+    rows = []
+    for row in target_ws.iter_rows(min_row=data_start, values_only=True):
+        if not any(v is not None for v in row):
+            continue
+        # 跳过汇总行
+        if any(isinstance(v, str) and ("合计" in v or "总计" in v) for v in row):
+            continue
+
+        # 提取 key 列的值
+        key_vals = []
+        skip = False
+        for k in key_cols:
+            idx = col_index.get(k["源列"])
+            if idx is None or idx >= len(row):
+                skip = True
+                break
+            key_vals.append(row[idx])
+        if skip:
+            continue
+
+        # 每个年份展开一行
+        for year_col in found_years:
+            yidx = col_index[year_col]
+            if yidx >= len(row):
+                continue
+            val = row[yidx]
+            if val is None:
+                continue
+            # 年份值
+            try:
+                year_val = int(year_col)
+            except ValueError:
+                year_val = year_col
+
+            # 适配类型组装一行
+            adapted = []
+            for i, k in enumerate(key_cols):
+                fname = k["字段名"]
+                ftype = col_defs.get(fname, {}).get("字段类型", "VARCHAR")
+                adapted.append(_adapt_value(key_vals[i], fname, ftype))
+            adapted.append(_adapt_value(year_val, year_field, "INT"))
+            adapted.append(_adapt_value(val, value_field,
+                          col_defs.get(value_field, {}).get("字段类型", "DECIMAL")))
+            rows.append(adapted)
+
+    return rows, field_order, None
+
+
 def load_postgres(schema_path, excel_path, dataset, params):
-    """多表入库 PostgreSQL：DROP→CREATE→索引→INSERT→回读统计。返回统计 dict。"""
+    """多表入库 PostgreSQL：DROP→CREATE→索引→INSERT→回读统计。返回统计 dict。
+
+    支持 unpivot：当 table 定义中包含 unpivot 指令时，自动将宽表展开为长表。
+    """
     schema = common.load_json(schema_path)
     schema_name = db_utils.normalize_dataset_id(dataset)
     db_utils.ensure_database(params)
@@ -228,17 +444,29 @@ def load_postgres(schema_path, excel_path, dataset, params):
             cur.execute(f'DROP TABLE IF EXISTS "{schema_name}"."{table_name}"')
             cur.execute(create_sql)
 
-            source_cols = [c["源列"] for c in table["columns"]]
-            field_order = [c["字段名"] for c in table["columns"]]
-            field_map = {c["源列"]: (c["字段名"], c["字段类型"]) for c in table["columns"]}
-            rows = _read_table_rows(excel_path, table_name, source_cols)
-            batches = []
-            for r in rows:
-                adapted = []
-                for src, field, val in zip(source_cols, field_order, r):
-                    fname, ftype = field_map[src]
-                    adapted.append(_adapt_value(val, fname, ftype))
-                batches.append(adapted)
+            # ── 透视表展开路径（仅当 schema 显式指定 unpivot 时触发）──
+            unpivot = table.get("unpivot")
+            if unpivot:
+                print(f"  表: {table_name}  按 unpivot 指令展开中...")
+                table["unpivot"] = unpivot
+                rows, field_order, _ = _unpivot_rows(
+                    excel_path, table_name, table
+                )
+                batches = rows
+            else:
+                # ── 普通表路径（原有逻辑）──
+                source_cols = [c["源列"] for c in table["columns"]]
+                field_order = [c["字段名"] for c in table["columns"]]
+                field_map = {c["源列"]: (c["字段名"], c["字段类型"]) for c in table["columns"]}
+                rows = _read_table_rows(excel_path, table_name, source_cols)
+                batches = []
+                for r in rows:
+                    adapted = []
+                    for src, field, val in zip(source_cols, field_order, r):
+                        fname, ftype = field_map[src]
+                        adapted.append(_adapt_value(val, fname, ftype))
+                    batches.append(adapted)
+
             if batches:
                 placeholders = ",".join(["%s"] * len(batches[0]))
                 quoted_fields = ",".join(
