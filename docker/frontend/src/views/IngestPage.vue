@@ -101,6 +101,7 @@
             empty-text=" "
             @expand-change="onExpand"
             row-key="task_id"
+            :row-class-name="rowClass"
           >
             <el-table-column type="expand">
               <template #default="{ row }">
@@ -143,6 +144,12 @@
               </template>
             </el-table-column>
             <el-table-column prop="filename" label="源文件" min-width="160" />
+            <el-table-column label="阶段" width="110">
+              <template #default="{ row }">
+                <span v-if="row.status === 'running' && row.stage" class="stage-pill">{{ STAGE_LABELS[row.stage] || row.stage }}</span>
+                <span v-else class="stage-idle">—</span>
+              </template>
+            </el-table-column>
             <el-table-column label="状态" width="110">
               <template #default="{ row }">
                 <span
@@ -161,6 +168,20 @@
             </el-table-column>
             <el-table-column label="时间" width="170">
               <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="80">
+              <template #default="{ row }">
+                <el-popconfirm
+                  title="删除该数据集全部数据（PG 向量、MinIO、文件）？"
+                  confirm-button-text="删除"
+                  cancel-button-text="取消"
+                  @confirm="removeTask(row)"
+                >
+                  <template #reference>
+                    <el-button text type="danger" size="small" :disabled="row.status === 'running'">删除</el-button>
+                  </template>
+                </el-popconfirm>
+              </template>
             </el-table-column>
           </el-table>
           <div v-if="history.length === 0" class="empty-state">
@@ -219,10 +240,21 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { datasetApi, ingestApi } from '../api'
+import { useTaskListLive } from '../composables/useTaskListLive'
+import { STAGE_LABELS } from '../stages'
 import IngestProgress from '../components/IngestProgress.vue'
+
+// SSE 实时刷新：listFn 复用 loadHistory（其 _tables 缓存逻辑保持不变）。
+// 注意：组件已有 `async function start()`（上传流程，绑定 @click="start"），
+// 故此处将 composable 返回的 start 重命名为 startLive，避免同名遮蔽/声明冲突。
+const { refresh, start: startLive, stop } = useTaskListLive(loadHistory, ingestApi.listEvents)
+
+function onVisibility() {
+  if (document.visibilityState === 'visible') refresh()
+}
 
 const fileList = ref([])
 const file = ref(null)
@@ -339,6 +371,20 @@ async function loadHistory() {
   })
 }
 
+async function removeTask(row) {
+  try {
+    await ingestApi.remove(row.task_id)
+    ElMessage.success(`已删除数据集「${row.dataset}」`)
+    refresh()
+  } catch (e) {
+    ElMessage.error('删除失败: ' + (e.response?.data?.detail || e.message))
+  }
+}
+
+function rowClass({ row }) {
+  return row.status === 'running' ? 'row--running' : ''
+}
+
 async function onExpand(row, expandedRows) {
   // 判断是展开还是收起
   if (!expandedRows.some(r => r.task_id === row.task_id)) return
@@ -383,7 +429,14 @@ async function viewTableData(row, tableName) {
   }
 }
 
-onMounted(loadHistory)
+onMounted(() => {
+  startLive()  // start() 内部已调用 refresh()（即 loadHistory），不要重复调用
+  document.addEventListener('visibilitychange', onVisibility)
+})
+onUnmounted(() => {
+  stop()  // composable 内 onUnmounted 已调 stop，此处幂等可留可不留；组件负责移除 visibility 监听
+  document.removeEventListener('visibilitychange', onVisibility)
+})
 </script>
 
 <style scoped>
@@ -633,5 +686,27 @@ onMounted(loadHistory)
 
 .data-dialog :deep(.el-dialog__body) {
   padding: var(--sp-5) var(--sp-6);
+}
+
+/* ── Running row highlight & stage pill ─────── */
+
+/* row-class-name 加在 el-table 内部渲染的 <tr> 上（无本组件 data-v 属性），须用 :deep；
+   同时覆盖 td，避免 stripe 的行底色盖住高亮 */
+:deep(.row--running),
+:deep(.row--running td.el-table__cell) {
+  background: var(--accent-soft) !important;
+}
+
+.stage-pill {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
+}
+
+.stage-idle {
+  color: var(--muted-light);
 }
 </style>

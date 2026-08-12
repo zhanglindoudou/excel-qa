@@ -8,6 +8,13 @@ venv/
 .mypy_cache/
 .ruff_cache/
 
+# Node 依赖与构建产物
+node_modules/
+dist/
+
+# 本地测试依赖（pip --target 安装，不入库）
+.pylib/
+
 # Skill 运行产物（运行时生成，不入版本控制）
 .opencode/skills/excel-smart-qa/work/
 .opencode/skills/excel-smart-qa/output/
@@ -26,7 +33,7 @@ venv/
 # Superpowers SDD 工作区（临时台账/简报，不入版本控制）
 .superpowers/
 
-# Comet Classic 机器运行态（change 级 runtime，不入版本控制；handoff/ 与 .comet.yaml 保留提交）
+# Comet Classic 机器运行态
 .comet/current-change.json
 docs/openspec/changes/*/.comet/trajectory.jsonl
 docs/openspec/changes/*/.comet/checkpoint.json
@@ -49,6 +56,7 @@ docker/.env
 # 操作系统
 .DS_Store
 Thumbs.db
+
 # 知识资产输出（运行时生成，不入版本控制）
 data/
 data/knowledge-assets/

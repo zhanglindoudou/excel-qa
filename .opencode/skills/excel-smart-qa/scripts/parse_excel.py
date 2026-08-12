@@ -218,14 +218,14 @@ def _build_sheet(name, matrix, merged_ranges):
     }
 
 
-def _parse_xlsx(path):
+def _parse_xlsx(path, file_name=None):
     """.xlsx：openpyxl 读取。优先默认模式；含图表/条件格式导致读取失败时降级 read_only 模式。"""
     try:
         wb = openpyxl.load_workbook(path, data_only=True)
     except Exception:
         # 降级：read_only 跳过图表/扩展对象解析（部分含图表的 xlsx 默认模式会崩）
         wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
-    result = {"file": {"path": path, "name": os.path.basename(path)}, "sheets": [], "total_rows": 0}
+    result = {"file": {"path": path, "name": file_name or os.path.basename(path)}, "sheets": [], "total_rows": 0}
     for ws in wb.worksheets:
         matrix = [list(r) for r in ws.iter_rows(values_only=True)]
         if not matrix or not any(not _is_empty(c) for row in matrix for c in row):
@@ -241,9 +241,9 @@ def _parse_xlsx(path):
     return result
 
 
-def _parse_xls(path):
+def _parse_xls(path, file_name=None):
     """.xls：pandas + xlrd 读取（xlrd 2.x 无格式信息，merged_cells 留空）。"""
-    result = {"file": {"path": path, "name": os.path.basename(path)}, "sheets": [], "total_rows": 0}
+    result = {"file": {"path": path, "name": file_name or os.path.basename(path)}, "sheets": [], "total_rows": 0}
     sheets = pd.read_excel(path, sheet_name=None, header=None, engine="xlrd")
     for name, df in sheets.items():
         matrix = df.fillna("").values.tolist()
@@ -257,15 +257,19 @@ def _parse_xls(path):
     return result
 
 
-def parse(path):
-    """入口：校验文件并按扩展名分发。"""
+def parse(path, original_name=None):
+    """入口：校验文件并按扩展名分发。
+
+    original_name：上传时的原始文件名（中文原名）；缺省用路径 basename。
+    用于「来源Excel」等展示字段，避免暴露 task_id 内部文件名。
+    """
     if not os.path.exists(path):
         raise FileNotFoundError(f"文件不存在: {path}")
     ext = os.path.splitext(path)[1].lower()
     if ext == ".xlsx":
-        return _parse_xlsx(path)
+        return _parse_xlsx(path, original_name)
     if ext == ".xls":
-        return _parse_xls(path)
+        return _parse_xls(path, original_name)
     raise ValueError(f"不支持的格式: {ext or '无扩展名'}（仅支持 .xlsx / .xls）")
 
 
@@ -274,9 +278,11 @@ def main(argv=None):
     ap.add_argument("--input", required=True, help="Excel 文件路径")
     ap.add_argument("--outdir", required=True, help="work 根目录")
     ap.add_argument("--name", required=True, help="数据集名")
+    ap.add_argument("--original-name", default=None,
+                    help="上传时的原始文件名（中文原名），缺省用输入路径 basename")
     args = ap.parse_args(argv)
 
-    structure = parse(args.input)
+    structure = parse(args.input, args.original_name)
     dd = common.DatasetDir(args.outdir, args.name)
     out = dd.work_path("结构描述.json")
     common.save_json(structure, out)

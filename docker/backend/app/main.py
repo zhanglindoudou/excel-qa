@@ -3,7 +3,7 @@ import logging
 import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.routers import ask, datasets, ingest, qa
+from app.routers import ask, datasets, ingest, qa, stats
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +18,7 @@ app.include_router(ingest.router)
 app.include_router(ask.router)
 app.include_router(qa.router)
 app.include_router(datasets.router)
+app.include_router(stats.router)
 
 
 @app.get("/api/health")

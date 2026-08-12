@@ -40,9 +40,53 @@ def _adapt_value(v, field_name, field_type):
     return v
 
 
+class _XlsSheet:
+    """xlrd 读取 .xls 的 sheet 视图，模拟 openpyxl Worksheet 的少量接口。"""
+
+    def __init__(self, sheet):
+        self._sheet = sheet
+        self.max_row = sheet.nrows
+        self.title = sheet.name
+
+    def iter_rows(self, min_row=1, max_row=None, values_only=False):
+        end = self.max_row
+        if max_row is not None:
+            end = min(max_row, end)
+        for i in range(max(min_row, 1) - 1, end):
+            yield tuple(self._sheet.row_values(i))
+
+
+class _XlsWorkbook:
+    """xlrd 读取 .xls 的 workbook 视图，模拟 openpyxl 的少量接口。"""
+
+    def __init__(self, path):
+        import xlrd
+        self._book = xlrd.open_workbook(path)
+        self._sheets = [_XlsSheet(self._book.sheet_by_index(i))
+                        for i in range(self._book.nsheets)]
+        self.sheetnames = [s.title for s in self._sheets]
+        self.active = self._sheets[0]
+
+    def __getitem__(self, name):
+        for s in self._sheets:
+            if s.title == name:
+                return s
+        raise KeyError(name)
+
+
+def _load_workbook(excel_path):
+    """.xlsx 用 openpyxl（含 read_only 降级）；.xls 旧格式用 xlrd 兼容视图。"""
+    if excel_path.lower().endswith(".xls") and not excel_path.lower().endswith(".xlsx"):
+        return _XlsWorkbook(excel_path)
+    try:
+        return openpyxl.load_workbook(excel_path, data_only=True)
+    except Exception:
+        return openpyxl.load_workbook(excel_path, data_only=True, read_only=True)
+
+
 def _read_excel_rows(excel_path):
     """读 Excel 数据行（表头在第 4 行，数据从第 5 行起）。"""
-    wb = openpyxl.load_workbook(excel_path, data_only=True)
+    wb = _load_workbook(excel_path)
     ws = wb.active
     return [r for r in ws.iter_rows(min_row=DATA_START_ROW, values_only=True)
             if any(v is not None for v in r)]
@@ -91,17 +135,13 @@ def _read_table_rows(excel_path, sheet_name, source_cols):
     汇总行剔除：单元格文本含「合计/总计/Grand Total」或为「—」的行视为展示性
     汇总行，跳过不入库（明细表不应混入汇总行，避免分省/分组查询被污染）。
     """
-    try:
-        wb = openpyxl.load_workbook(excel_path, data_only=True)
-    except Exception:
-        # 降级：read_only 跳过图表/扩展对象解析（部分含图表的 xlsx 默认模式会崩）
-        wb = openpyxl.load_workbook(excel_path, data_only=True, read_only=True)
+    wb = _load_workbook(excel_path)
 
     def _is_summary_row(row):
         for v in row:
             if isinstance(v, str):
                 s = v.strip()
-                if s in ("—", "-") or "合计" in s or "总计" in s or "Grand Total" in s:
+                if s in ("—", "-") or any(k in s for k in ("合计", "总计", "小计", "Grand Total")):
                     return True
         return False
 
@@ -121,15 +161,30 @@ def _read_table_rows(excel_path, sheet_name, source_cols):
         data_start = header_row_idx + 1
         all_rows = []
         data_row_count = 0
+        last_vals = {}  # 合并单元格向下填充：空值沿用上一行同源列的值
         for row in ws.iter_rows(min_row=data_start, values_only=True):
-            if any(v is not None for v in row):
-                data_row_count += 1
-                if not _is_summary_row(row):
-                    adapted_row = [
-                        row[col_map[str(src)]] if str(src) in col_map else None
-                        for src in source_cols
-                    ]
-                    all_rows.append(adapted_row)
+            # 原始行（填充前）有效值数 < 2 → 装饰/注释行（如"注：…"说明行），跳过
+            # 真实数据行至少有"分组列+数值列"多个值；合并单元格行也有省份+数值
+            raw_nonempty = sum(
+                1 for key in (str(s) for s in source_cols)
+                if key in col_map
+                and row[col_map[key]] is not None
+                and not (isinstance(row[col_map[key]], str) and not row[col_map[key]].strip())
+            )
+            if raw_nonempty < 2:
+                continue
+            data_row_count += 1
+            if not _is_summary_row(row):
+                adapted_row = []
+                for src in source_cols:
+                    key = str(src)
+                    v = row[col_map[key]] if key in col_map else None
+                    if v is None or (isinstance(v, str) and v.strip() == ""):
+                        v = last_vals.get(key)  # 继承上方分组值（如合并单元格地区列）
+                    else:
+                        last_vals[key] = v
+                    adapted_row.append(v)
+                all_rows.append(adapted_row)
         return (all_rows, len(col_map), data_row_count)
 
     # 1. 优先同名 Sheet

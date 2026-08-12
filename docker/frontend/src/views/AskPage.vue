@@ -7,7 +7,7 @@
 
     <div class="qa-layout">
       <!-- Left: Datasets + History -->
-      <aside class="qa-sidebar">
+      <aside class="qa-sidebar" :style="{ width: historyResize.width + 'px' }">
         <div class="card">
           <div class="card-body" style="padding: var(--sp-4)">
             <label class="field-label">数据集</label>
@@ -46,6 +46,8 @@
         </div>
       </aside>
 
+      <div class="pane-resizer" @mousedown="historyResize.startDrag"></div>
+
       <!-- Center: Chat -->
       <section class="qa-chat">
         <div class="card" style="flex:1; display:flex; flex-direction:column; overflow:hidden;">
@@ -83,25 +85,8 @@
                 </template>
               </div>
               <div class="msg-bubble">
-                <div class="msg-text">{{ m.text }}</div>
-                <div v-if="m.sql" class="msg-sql code-block">{{ m.sql }}</div>
-                <div v-if="m.table" class="msg-table-wrap">
-                  <el-table
-                    :data="m.table"
-                    size="small"
-                    max-height="240"
-                    class="inline-table"
-                    empty-text=" "
-                  >
-                    <el-table-column
-                      v-for="c in m.columns"
-                      :key="c"
-                      :prop="c"
-                      :label="c"
-                      show-overflow-tooltip
-                    />
-                  </el-table>
-                </div>
+                <!-- 中间窗口只展示 LLM 回复（Markdown），SQL/查询结果在右侧栏 -->
+                <MarkdownText v-if="m.text" :text="m.text" />
               </div>
             </div>
 
@@ -148,8 +133,10 @@
         </div>
       </section>
 
+      <div class="pane-resizer" @mousedown="detailResize.startDrag"></div>
+
       <!-- Right: Status / SQL / Results / Sources -->
-      <aside class="qa-detail">
+      <aside class="qa-detail" :style="{ width: detailResize.width + 'px' }">
         <!-- Stage pipeline -->
         <div class="card">
           <div class="card-header">处理流水线</div>
@@ -246,6 +233,9 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { askApi, datasetApi } from '../api'
+import { rowsToObjects } from '../tableRows'
+import MarkdownText from '../components/MarkdownText.vue'
+import { useResizable } from '../composables/useResizable'
 
 const datasets = ref([])
 const dataset = ref('')
@@ -256,6 +246,19 @@ const history = ref([])
 const current = ref({})
 const stage = ref('')
 const chatRef = ref(null)
+
+const historyResize = useResizable({
+  initial: Number(localStorage.getItem('qa.pane.history')) || 240,
+  min: 180,
+  max: 380,
+  onPersist: (w) => localStorage.setItem('qa.pane.history', String(w)),
+})
+const detailResize = useResizable({
+  initial: Number(localStorage.getItem('qa.pane.detail')) || 310,
+  min: 260,
+  max: 480,
+  onPersist: (w) => localStorage.setItem('qa.pane.detail', String(w)),
+})
 
 function scrollToBottom() {
   nextTick(() => {
@@ -326,17 +329,12 @@ async function send() {
     }, 5000)
     function finish(d) {
       stage.value = d.stage
-      current.value = d.artifacts || {}
-      const ans = (d.artifacts && d.artifacts.answer) || (d.error ? '错误：' + d.error : '（无结果）')
+      const arts = { ...(d.artifacts || {}) }
+      // 后端 rows 是数组的数组，转为对象数组供右侧查询结果表格渲染
+      if (arts.columns && arts.rows) arts.rows = rowsToObjects(arts.columns, arts.rows)
+      current.value = arts
+      const ans = arts.answer || (d.error ? '错误：' + d.error : '（无结果）')
       const msg = { role: 'assistant', text: ans }
-      // Attach SQL + table if present for inline display
-      if (d.artifacts) {
-        if (d.artifacts.sql) msg.sql = d.artifacts.sql
-        if (d.artifacts.columns && d.artifacts.rows) {
-          msg.columns = d.artifacts.columns
-          msg.table = d.artifacts.rows
-        }
-      }
       messages.value.push(msg)
       if (d.meta && d.meta.no_data) {
         ElMessage.info('未找到相关数据')
@@ -378,15 +376,15 @@ async function loadHistory() {
   history.value = data
 }
 function viewHistory(h) {
-  current.value = h.artifacts || {}
+  const arts = { ...(h.artifacts || {}) }
+  // 历史记录 rows 同样转为对象数组（右侧查询结果表格用）
+  if (arts.columns && arts.rows) arts.rows = rowsToObjects(arts.columns, arts.rows)
+  current.value = arts
   messages.value = [
     { role: 'user', text: h.question },
     {
       role: 'assistant',
-      text: (h.artifacts && h.artifacts.answer) || '',
-      sql: h.artifacts?.sql,
-      columns: h.artifacts?.columns,
-      table: h.artifacts?.rows,
+      text: arts.answer || '',
     },
   ]
 }
@@ -407,8 +405,6 @@ onMounted(() => { loadDatasets(); loadHistory() })
 }
 
 .qa-sidebar {
-  width: 230px;
-  min-width: 230px;
   display: flex;
   flex-direction: column;
   gap: var(--sp-4);
@@ -423,12 +419,21 @@ onMounted(() => { loadDatasets(); loadHistory() })
 }
 
 .qa-detail {
-  width: 310px;
-  min-width: 310px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 0;
+}
+
+.pane-resizer {
+  width: 6px;
+  cursor: col-resize;
+  flex-shrink: 0;
+  transition: background var(--duration-instant) var(--ease-out);
+}
+.pane-resizer:hover,
+.pane-resizer:active {
+  background: var(--accent-soft);
 }
 
 /* ── Field label ────────────────────────────── */
@@ -552,19 +557,6 @@ onMounted(() => { loadDatasets(); loadHistory() })
   border: 1px solid var(--border-light);
   color: var(--ink);
   border-bottom-left-radius: var(--radius-xs);
-}
-
-.msg-sql {
-  margin-top: var(--sp-3);
-  font-size: 11px;
-  max-height: 180px;
-}
-
-.msg-table-wrap {
-  margin-top: var(--sp-3);
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-sm);
-  overflow: hidden;
 }
 
 /* Typing indicator */
@@ -726,24 +718,6 @@ onMounted(() => { loadDatasets(); loadHistory() })
   font-size: var(--text-xs);
   font-family: var(--font-mono);
   color: var(--muted-light);
-}
-
-/* ── Inline table ───────────────────────────── */
-
-.inline-table {
-  --el-table-border-color: transparent;
-  --el-table-header-bg-color: var(--border-light);
-  --el-table-tr-bg-color: transparent;
-}
-
-.inline-table :deep(th.el-table__cell) {
-  font-size: 11px;
-  font-weight: var(--weight-semibold);
-  color: var(--muted);
-}
-
-.inline-table :deep(td.el-table__cell) {
-  font-size: var(--text-xs);
 }
 
 /* ── Select overrides ───────────────────────── */

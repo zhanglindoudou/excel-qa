@@ -2,16 +2,23 @@
 import asyncio
 import os
 import re
+import shutil
 import threading
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import StreamingResponse
+
+import psycopg
+import redis.asyncio as redis_async
+from minio import Minio
+from psycopg.sql import Identifier
 
 from app.config import settings
 from app.ingest_service import run_ingest
 from app.logging_config import get_logger
 from app.sse import sse_stream
-from app.task_store import TaskStore
+from app.task_store import TASK_EVENT_CHANNEL, TaskStore
+from scripts.db_utils import normalize_dataset_id, postgres_params, minio_params
 
 logger = get_logger(__name__)
 
@@ -46,12 +53,92 @@ def list_ingests(limit: int = 50):
     return store.list("ingest", limit=limit)
 
 
+@router.get("/events")
+async def ingest_events():
+    """全局任务事件流（SSE）：订阅 Redis 广播 channel，转发任务状态变化。"""
+
+    async def gen():
+        r = redis_async.from_url(settings.redis_url, decode_responses=True)
+        pubsub = r.pubsub()
+        await pubsub.subscribe(TASK_EVENT_CHANNEL)
+        try:
+            while True:
+                msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=20)
+                if msg and msg["type"] == "message":
+                    yield f"event: task\ndata: {msg['data']}\n\n"
+                else:
+                    yield ": ping\n\n"  # 空闲心跳，防代理断连
+        finally:
+            await pubsub.unsubscribe(TASK_EVENT_CHANNEL)
+            await pubsub.aclose()
+            await r.aclose()
+
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @router.get("/{task_id}")
 def get_ingest(task_id: str):
     rec = store.get(task_id)
     if not rec or rec["kind"] != "ingest":
         raise HTTPException(404, "not found")
     return rec
+
+
+@router.delete("/{task_id}")
+def delete_ingest(task_id: str):
+    """级联删除数据集：PG schema+向量、asset 记录、MinIO 对象、目录、任务记录。
+
+    PG/asset/MinIO 一律用 normalize_dataset_id 规范化名（与 materialize/save_relationships/
+    upload_assets/vectorize_chunks 落点一致），目录按原始 dataset 名。
+    任一 PG/MinIO 清理失败 → 保留任务记录并返回 500，便于重试。
+    """
+    rec = store.get(task_id)
+    if not rec or rec["kind"] != "ingest":
+        raise HTTPException(404, "not found")
+    if rec.get("status") == "running":
+        raise HTTPException(409, "任务正在运行，无法删除")
+    dataset = rec.get("dataset", "")
+    if not dataset:
+        raise HTTPException(400, "任务缺少 dataset 字段")
+    dataset_id = normalize_dataset_id(dataset)
+    errors = []
+    # 1. PostgreSQL：DROP schema + 清理 asset 记录（规范化名）
+    try:
+        pg = postgres_params({})
+        with psycopg.connect(dbname=pg["database"], host=pg["host"], port=pg["port"],
+                             user=pg["user"], password=pg["password"], autocommit=True,
+                             connect_timeout=10) as conn:
+            with conn.cursor() as cur:
+                cur.execute("DROP SCHEMA IF EXISTS " + Identifier(dataset_id).as_string(conn) + " CASCADE")
+                for t in ("asset_chunk_vectors", "asset_chunks", "asset_files",
+                          "asset_tables", "asset_datasets"):
+                    cur.execute(f"DELETE FROM public.{t} WHERE dataset_id = %s", (dataset_id,))
+    except Exception as e:
+        logger.exception("级联删除 PG 失败 dataset=%s", dataset_id)
+        errors.append(f"PG: {e}")
+    # 2. MinIO：删除数据集前缀对象（规范化名）
+    try:
+        mc_cfg = minio_params({})
+        mc = Minio(mc_cfg["endpoint"], access_key=mc_cfg["access_key"],
+                   secret_key=mc_cfg["secret_key"], secure=False)
+        for o in mc.list_objects(mc_cfg["bucket"], prefix=dataset_id + "/", recursive=True):
+            mc.remove_object(mc_cfg["bucket"], o.object_name)
+    except Exception as e:
+        logger.exception("级联删除 MinIO 失败 dataset=%s", dataset_id)
+        errors.append(f"MinIO: {e}")
+    # 3. 本地目录（原始名；ignore_errors 不失败，继续执行）
+    shutil.rmtree(os.path.join(settings.work_dir, dataset), ignore_errors=True)
+    shutil.rmtree(os.path.join(settings.assets_dir, dataset), ignore_errors=True)
+    # 4. 任一 PG/MinIO 清理失败 → 保留任务记录，返回 500 供重试
+    if errors:
+        raise HTTPException(500, "级联删除部分失败，任务记录已保留，请重试: " + "; ".join(errors))
+    # 5. 全部成功 → 删除任务记录
+    store.delete(task_id)
+    return Response(status_code=204)
 
 
 @router.get("/{task_id}/events")

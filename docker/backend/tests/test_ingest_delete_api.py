@@ -1,0 +1,201 @@
+# docker/backend/tests/test_ingest_delete_api.py
+import io
+import os
+import shutil
+from unittest import mock
+
+from fastapi.testclient import TestClient
+from minio import Minio
+
+from app.main import app  # 必须先 import（触发 routers/ask → ask_service 的 sys.path.insert(skill_search)）
+from app.task_store import TaskStore
+import psycopg
+from psycopg.sql import Identifier
+
+# 依赖 skill scripts 路径（app.main import 后 sys.path 已含 SKILL_SEARCH），故放 app.main 之后
+from scripts.db_utils import normalize_dataset_id, postgres_params, minio_params
+
+
+def _setup_test_dataset(dataset: str, work_dir: str, assets_dir: str,
+                        dataset_id: str | None = None) -> str:
+    """造一个最小数据集（schema+1表+MinIO 对象+目录+任务记录），返回 task_id。
+
+    dataset_id 为规范化名（PG schema/asset/MinIO 用，与系统其他落点一致）；
+    缺省等于 dataset。目录始终按原始名 dataset 创建。
+    """
+    dataset_id = dataset_id or dataset
+    _teardown(dataset, work_dir, assets_dir, dataset_id=dataset_id)  # 幂等：清理上次中断运行的可能残留
+    store = TaskStore("redis://localhost:6379/1")
+    tid = store.create("ingest", dataset=dataset, filename="test.xlsx", stage="done", status="success")
+    # 目录（原始名）
+    for d in (os.path.join(work_dir, dataset), os.path.join(assets_dir, dataset)):
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "probe.txt"), "w") as f:
+            f.write("x")
+    # PG schema + asset 记录（规范化名）
+    pg = postgres_params({})
+    with psycopg.connect(dbname=pg["database"], host=pg["host"], port=pg["port"],
+                         user=pg["user"], password=pg["password"], autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(f'CREATE SCHEMA IF NOT EXISTS {Identifier(dataset_id).as_string(conn)}')
+            cur.execute(f'CREATE TABLE IF NOT EXISTS {Identifier(dataset_id).as_string(conn)}.t1 (id int)')
+            cur.execute("INSERT INTO public.asset_datasets (dataset_id, dataset_name, source_file) VALUES (%s, %s, %s)", (dataset_id, dataset, "test.xlsx"))
+            cur.execute("INSERT INTO public.asset_tables (dataset_id, table_name, row_count) VALUES (%s, %s, %s)", (dataset_id, "t1", 3))
+    # MinIO 对象（规范化名前缀）
+    mc_cfg = minio_params({})
+    mc = Minio(mc_cfg["endpoint"], access_key=mc_cfg["access_key"],
+               secret_key=mc_cfg["secret_key"], secure=False)
+    if not mc.bucket_exists(mc_cfg["bucket"]):
+        mc.make_bucket(mc_cfg["bucket"])
+    # minio 7.2.20 put_object 要求 data 为类文件对象（bytes 会抛 AttributeError）
+    mc.put_object(mc_cfg["bucket"], f"{dataset_id}/probe.txt", io.BytesIO(b"x"), 1)
+    return tid
+
+
+def _teardown(dataset: str, work_dir: str, assets_dir: str,
+              dataset_id: str | None = None):
+    dataset_id = dataset_id or dataset
+    shutil.rmtree(os.path.join(work_dir, dataset), ignore_errors=True)
+    shutil.rmtree(os.path.join(assets_dir, dataset), ignore_errors=True)
+    pg = postgres_params({})
+    with psycopg.connect(dbname=pg["database"], host=pg["host"], port=pg["port"],
+                         user=pg["user"], password=pg["password"], autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(f'DROP SCHEMA IF EXISTS {Identifier(dataset_id).as_string(conn)} CASCADE')
+            for t in ("asset_chunk_vectors", "asset_chunks", "asset_files", "asset_tables", "asset_datasets"):
+                cur.execute(f"DELETE FROM public.{t} WHERE dataset_id = %s", (dataset_id,))
+    mc_cfg = minio_params({})
+    mc = Minio(mc_cfg["endpoint"], access_key=mc_cfg["access_key"],
+               secret_key=mc_cfg["secret_key"], secure=False)
+    for o in mc.list_objects(mc_cfg["bucket"], prefix=dataset_id + "/", recursive=True):
+        mc.remove_object(mc_cfg["bucket"], o.object_name)
+
+
+def test_delete_ingest_cascades():
+    dataset = "del_test_001"
+    work_dir = "/tmp/qa_work"
+    assets_dir = "/tmp/qa_assets"
+    tid = _setup_test_dataset(dataset, work_dir, assets_dir)
+    try:
+        c = TestClient(app)
+        # 先验证 GET 存在
+        r = c.get(f"/api/ingest/{tid}")
+        assert r.status_code == 200
+        # 删除
+        r = c.delete(f"/api/ingest/{tid}")
+        assert r.status_code == 204
+        # 任务记录消失
+        assert c.get(f"/api/ingest/{tid}").status_code == 404
+        # PG schema 与 asset 记录消失
+        pg = postgres_params({})
+        with psycopg.connect(dbname=pg["database"], host=pg["host"], port=pg["port"],
+                             user=pg["user"], password=pg["password"]) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1 FROM pg_namespace WHERE nspname = %s", (dataset,))
+                assert cur.fetchone() is None, "schema 未删除"
+                cur.execute("SELECT count(*) FROM public.asset_datasets WHERE dataset_id = %s", (dataset,))
+                assert cur.fetchone()[0] == 0
+                cur.execute("SELECT count(*) FROM public.asset_tables WHERE dataset_id = %s", (dataset,))
+                assert cur.fetchone()[0] == 0
+        # 目录消失
+        assert not os.path.exists(os.path.join(work_dir, dataset))
+        assert not os.path.exists(os.path.join(assets_dir, dataset))
+        # MinIO 对象消失
+        mc_cfg = minio_params({})
+        mc = Minio(mc_cfg["endpoint"], access_key=mc_cfg["access_key"],
+                   secret_key=mc_cfg["secret_key"], secure=False)
+        objs = list(mc.list_objects(mc_cfg["bucket"], prefix=dataset + "/", recursive=True))
+        assert len(objs) == 0, f"MinIO 对象未删除: {objs}"
+    finally:
+        _teardown(dataset, work_dir, assets_dir)
+
+
+def test_delete_ingest_404():
+    c = TestClient(app)
+    assert c.delete("/api/ingest/no_such_task").status_code == 404
+
+
+def test_delete_ingest_cascades_non_identity_name():
+    """非恒等名：dataset=DeleteTest2024，normalize 后为 deletetest2024。
+    PG schema/asset/MinIO 按规范化名创建，目录按原始名；删除后全部消失。"""
+    dataset = "DeleteTest2024"
+    dataset_id = normalize_dataset_id(dataset)
+    assert dataset_id != dataset, "测试前提：规范化名须与原始名不同"
+    work_dir = "/tmp/qa_work"
+    assets_dir = "/tmp/qa_assets"
+    tid = _setup_test_dataset(dataset, work_dir, assets_dir, dataset_id=dataset_id)
+    try:
+        c = TestClient(app)
+        # 先验证 GET 存在
+        r = c.get(f"/api/ingest/{tid}")
+        assert r.status_code == 200
+        # 删除
+        r = c.delete(f"/api/ingest/{tid}")
+        assert r.status_code == 204
+        # 任务记录消失
+        assert c.get(f"/api/ingest/{tid}").status_code == 404
+        # PG：规范化名 schema 与 asset 记录消失
+        pg = postgres_params({})
+        with psycopg.connect(dbname=pg["database"], host=pg["host"], port=pg["port"],
+                             user=pg["user"], password=pg["password"]) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1 FROM pg_namespace WHERE nspname = %s", (dataset_id,))
+                assert cur.fetchone() is None, "规范化名 schema 未删除"
+                cur.execute("SELECT count(*) FROM public.asset_datasets WHERE dataset_id = %s", (dataset_id,))
+                assert cur.fetchone()[0] == 0
+                cur.execute("SELECT count(*) FROM public.asset_tables WHERE dataset_id = %s", (dataset_id,))
+                assert cur.fetchone()[0] == 0
+        # 目录（原始名）消失
+        assert not os.path.exists(os.path.join(work_dir, dataset))
+        assert not os.path.exists(os.path.join(assets_dir, dataset))
+        # MinIO 规范化名前缀对象消失
+        mc_cfg = minio_params({})
+        mc = Minio(mc_cfg["endpoint"], access_key=mc_cfg["access_key"],
+                   secret_key=mc_cfg["secret_key"], secure=False)
+        objs = list(mc.list_objects(mc_cfg["bucket"], prefix=dataset_id + "/", recursive=True))
+        assert len(objs) == 0, f"MinIO 对象未删除: {objs}"
+    finally:
+        _teardown(dataset, work_dir, assets_dir, dataset_id=dataset_id)
+
+
+def test_delete_ingest_running_409():
+    store = TaskStore("redis://localhost:6379/1")
+    tid = store.create("ingest", dataset="running_test", filename="test.xlsx",
+                       stage="vectorize", status="running")
+    try:
+        c = TestClient(app)
+        r = c.delete(f"/api/ingest/{tid}")
+        assert r.status_code == 409
+        assert "运行" in r.json()["detail"]
+        # 任务记录仍在
+        assert c.get(f"/api/ingest/{tid}").status_code == 200
+    finally:
+        store.delete(tid)
+
+
+def test_delete_ingest_partial_failure_keeps_record():
+    store = TaskStore("redis://localhost:6379/1")
+    c = TestClient(app)
+    # 空删成功路径：只有任务记录、无任何数据 → 204 且记录消失
+    tid = store.create("ingest", dataset="empty_del_test", filename="test.xlsx",
+                       stage="done", status="success")
+    try:
+        r = c.delete(f"/api/ingest/{tid}")
+        assert r.status_code == 204
+        assert c.get(f"/api/ingest/{tid}").status_code == 404
+    finally:
+        store.delete(tid)
+    # 失败路径：PG 清理抛异常 → 500，任务记录保留
+    tid2 = store.create("ingest", dataset="fail_del_test", filename="test.xlsx",
+                        stage="done", status="success")
+    try:
+        with mock.patch("app.routers.ingest.postgres_params",
+                        side_effect=RuntimeError("pg boom")):
+            r = c.delete(f"/api/ingest/{tid2}")
+        assert r.status_code == 500
+        assert "级联删除部分失败" in r.json()["detail"]
+        assert "任务记录已保留" in r.json()["detail"]
+        # 任务记录仍在
+        assert c.get(f"/api/ingest/{tid2}").status_code == 200
+    finally:
+        store.delete(tid2)

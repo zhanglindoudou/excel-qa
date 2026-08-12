@@ -44,3 +44,51 @@ def test_list_order(store):
     b = store.create("ingest", dataset="b")
     recs = store.list("ingest", limit=10)
     assert recs[0]["dataset"] == "b"  # 最新在前
+
+
+def test_create_publishes_event(store):
+    import json
+    pub = store._r.pubsub()
+    pub.subscribe("qa:tasks")
+    try:
+        msg = pub.get_message(timeout=2)  # 消费 subscribe 确认
+        assert msg and msg["type"] == "subscribe"
+        tid = store.create("ingest", dataset="demo")
+        msg = pub.get_message(timeout=2)
+        assert msg and msg["type"] == "message"
+        rec = json.loads(msg["data"])
+        assert rec["task_id"] == tid
+        assert rec["kind"] == "ingest"
+    finally:
+        pub.close()
+
+
+def test_update_publishes_event(store):
+    import json
+    tid = store.create("ingest", dataset="demo")
+    pub = store._r.pubsub()
+    pub.subscribe("qa:tasks")
+    try:
+        msg = pub.get_message(timeout=2)
+        assert msg and msg["type"] == "subscribe"
+        store.update(tid, stage="analyzing1")
+        msg = pub.get_message(timeout=2)
+        assert msg and msg["type"] == "message"
+        rec = json.loads(msg["data"])
+        assert rec["task_id"] == tid
+        assert rec["stage"] == "analyzing1"
+        assert rec["status"] == "pending"
+    finally:
+        pub.close()
+
+
+def test_delete(store):
+    tid = store.create("ingest", dataset="demo")
+    assert store.delete(tid) is True
+    assert store.get(tid) is None
+    # index key 也删除
+    assert store._r.get(f"task_index:{tid}") is None
+
+
+def test_delete_missing_returns_false(store):
+    assert store.delete("no_such_task") is False

@@ -12,6 +12,8 @@ export const ingestApi = {
   get: (id) => http.get(`/ingest/${id}`),
   events: (id) => new EventSource(`/api/ingest/${id}/events`),
   list: () => http.get('/ingest/tasks'),
+  listEvents: () => new EventSource('/api/ingest/events'),
+  remove: (id) => http.delete(`/ingest/${id}`),
 }
 
 export const askApi = {
@@ -19,6 +21,10 @@ export const askApi = {
   get: (id) => http.get(`/ask/${id}`),
   events: (id) => new EventSource(`/api/ask/${id}/events`),
   list: () => http.get('/ask/tasks'),
+}
+
+export const statsApi = {
+  get: () => http.get('/stats'),
 }
 
 export const datasetApi = {

@@ -47,22 +47,14 @@
 
 <script setup>
 import { computed } from 'vue'
+import { STAGES } from '../stages'
 
 const props = defineProps({
   stage: String,
   failedStage: { type: String, default: '' },
 })
 
-const stages = [
-  { key: 'parsing', label: '结构解析', desc: '读取 Excel 表结构与字段' },
-  { key: 'analyzing1', label: '业务分析', desc: '识别指标、实体与关系' },
-  { key: 'validating1', label: '逻辑校验', desc: '验证分析结果的一致性' },
-  { key: 'analyzing2', label: '深度建模', desc: '生成说明书、Schema 与 Chunk' },
-  { key: 'validating2', label: '一致性校验', desc: '复核模型与原始数据' },
-  { key: 'materializing', label: '落地入库', desc: '写入数据库与索引' },
-  { key: 'vectorizing', label: '向量化', desc: '构建语义检索向量' },
-  { key: 'done', label: '就绪', desc: '数据集可查询' },
-]
+const stages = STAGES
 
 const order = {
   parsing: 0, analyzing1: 1, validating1: 2, analyzing2: 3,

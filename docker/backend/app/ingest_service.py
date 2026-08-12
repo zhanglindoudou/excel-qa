@@ -3,6 +3,7 @@ import copy
 import json
 import os
 import re
+import shutil
 import subprocess
 
 from jsonschema import Draft202012Validator
@@ -889,6 +890,22 @@ def _format_entity_vocab(vocab: dict[str, list]) -> str:
     return "\n".join(lines)
 
 
+def _cleanup_ingest_temp(work: str, assets: str, excel_path: str, success: bool) -> None:
+    """入库临时数据清理。
+
+    成功：删除 /work 中间产物与上传的原始 excel（数据已在 PG/MinIO）。
+    失败：删除 /work 中间产物与 /assets 不完整资产，保留原始 excel（供重试）。
+    """
+    shutil.rmtree(work, ignore_errors=True)
+    if success:
+        try:
+            os.remove(excel_path)
+        except FileNotFoundError:
+            pass  # excel 已不存在（被移走/删除）：静默即可
+    else:
+        shutil.rmtree(assets, ignore_errors=True)
+
+
 async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: str, store: TaskStore):
     import time as _time
     t_start = _time.time()
@@ -899,13 +916,15 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
     os.makedirs(work, exist_ok=True)
     structure = os.path.join(work, "结构描述.json")
     a1 = os.path.join(work, "analysis1.json")
+    success = False
 
     try:
         # ① 解析
-        store.update(task_id, stage="parsing")
+        store.update(task_id, stage="parsing", status="running")
         logger.info("阶段 parsing: 解析 Excel 结构")
         run_script(["scripts.parse_excel", "--input", excel_path,
-                    "--outdir", settings.work_dir, "--name", dataset], cwd=skill)
+                    "--outdir", settings.work_dir, "--name", dataset,
+                    "--original-name", upload_name], cwd=skill)
 
         # ② 分析1（LLM）
         store.update(task_id, stage="analyzing1")
@@ -1005,6 +1024,7 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
 
         elapsed = _time.time() - t_start
         store.update(task_id, stage="done", status="success")
+        success = True
         logger.info("入库成功 task=%s dataset=%s 总耗时%.1fs", task_id, dataset, elapsed)
     except Exception as exc:
         elapsed = _time.time() - t_start
@@ -1012,6 +1032,12 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
                      task_id, dataset, elapsed, exc,
                      __import__("traceback").format_exc())
         store.update(task_id, stage="failed", status="error", error=str(exc))
+    finally:
+        # 临时数据清理（不影响任务状态，失败只记日志）
+        try:
+            _cleanup_ingest_temp(work, assets, excel_path, success=success)
+        except Exception:
+            logger.exception("临时数据清理失败 task=%s", task_id)
 
 
 # ── opencode 兜底诊断 ──────────────────────────────────────────────

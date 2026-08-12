@@ -1,53 +1,52 @@
 <template>
   <div class="app-shell">
     <!-- Sidebar -->
-    <aside class="sidebar">
-      <div class="sidebar-brand">
-        <div class="brand-icon">
-          <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
-            <rect x="2" y="2" width="24" height="24" rx="6" stroke="currentColor" stroke-width="2.2"/>
-            <path d="M8 12l4 4 8-8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-        </div>
-        <div class="brand-text">
-          <span class="brand-name">智能问数</span>
-          <span class="brand-tag">Data Atelier</span>
-        </div>
+    <aside class="sidebar" :class="{ 'sidebar--collapsed': collapsed }">
+      <div class="sidebar-toggle" @click="toggleCollapsed" :title="collapsed ? '展开菜单' : '收起菜单'">
+        <svg v-if="collapsed" width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <path d="M7 4l5 5-5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <svg v-else width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <path d="M11 4l-5 5 5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
       </div>
 
-      <nav class="sidebar-nav">
-        <router-link to="/ingest" class="nav-item" active-class="nav-item--active">
-          <span class="nav-icon">
-            <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
-              <path d="M10.5 3.5v5h5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-              <path d="M4.5 12.5v4h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-              <path d="M4.5 7.5V5a.5.5 0 01.5-.5h5l3.5 3.5v8a.5.5 0 01-.5.5h-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <template v-if="!collapsed">
+        <div class="sidebar-brand">
+          <div class="brand-icon">
+            <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
+              <rect x="2" y="2" width="24" height="24" rx="6" stroke="currentColor" stroke-width="2.2"/>
+              <path d="M8 12l4 4 8-8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
-          </span>
-          <span class="nav-label">数据入库</span>
-          <span class="nav-badge">Ingest</span>
-        </router-link>
+          </div>
+          <div class="brand-text">
+            <span class="brand-name">智能问数</span>
+            <span class="brand-tag">Data Atelier</span>
+          </div>
+        </div>
+      </template>
 
-        <router-link to="/ask" class="nav-item" active-class="nav-item--active">
-          <span class="nav-icon">
-            <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
-              <circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.6"/>
-              <path d="M7.5 8.5a2.5 2.5 0 114 1.8c-.5.3-.9.7-1 1.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-              <circle cx="10" cy="13.5" r="0.75" fill="currentColor"/>
-            </svg>
-          </span>
-          <span class="nav-label">智能问答</span>
-          <span class="nav-badge">Ask</span>
+      <nav class="sidebar-nav">
+        <router-link v-for="item in navItems" :key="item.to" :to="item.to"
+                     class="nav-item" active-class="nav-item--active"
+                     :title="collapsed ? item.label : undefined">
+          <span class="nav-icon" v-html="item.icon"></span>
+          <template v-if="!collapsed">
+            <span class="nav-label">{{ item.label }}</span>
+            <span class="nav-badge">{{ item.badge }}</span>
+          </template>
         </router-link>
       </nav>
 
-      <div class="sidebar-footer">
-        <div class="footer-status">
-          <span class="pulse-dot pulse-dot--success"></span>
-          <span>系统就绪</span>
+      <template v-if="!collapsed">
+        <div class="sidebar-footer">
+          <div class="footer-status">
+            <span class="pulse-dot pulse-dot--success"></span>
+            <span>系统就绪</span>
+          </div>
+          <div class="footer-version">v0.2.0</div>
         </div>
-        <div class="footer-version">v0.2.0</div>
-      </div>
+      </template>
     </aside>
 
     <!-- Main content -->
@@ -62,6 +61,29 @@
 </template>
 
 <script setup>
+import { ref } from 'vue'
+
+const collapsed = ref(localStorage.getItem('qa.sidebar.collapsed') === '1')
+
+function toggleCollapsed() {
+  collapsed.value = !collapsed.value
+  localStorage.setItem('qa.sidebar.collapsed', collapsed.value ? '1' : '0')
+}
+
+const navItems = [
+  {
+    to: '/ingest', label: '数据入库', badge: 'Ingest',
+    icon: '<svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M10.5 3.5v5h5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 12.5v4h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 7.5V5a.5.5 0 01.5-.5h5l3.5 3.5v8a.5.5 0 01-.5.5h-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  },
+  {
+    to: '/ask', label: '智能问答', badge: 'Ask',
+    icon: '<svg width="20" height="20" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.6"/><path d="M7.5 8.5a2.5 2.5 0 114 1.8c-.5.3-.9.7-1 1.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="10" cy="13.5" r="0.75" fill="currentColor"/></svg>',
+  },
+  {
+    to: '/stats', label: '统计', badge: 'Stats',
+    icon: '<svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M4 16V9M10 16V4M16 16v-5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M3 16h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  },
+]
 </script>
 
 <style scoped>
@@ -220,5 +242,31 @@
   overflow: hidden;
   position: relative;
   background: var(--stone);
+}
+
+/* ── Collapsed sidebar ────────────────────────── */
+
+.sidebar-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: var(--sp-3) var(--sp-4);
+  color: rgba(255, 255, 255, 0.4);
+  cursor: pointer;
+  transition: color var(--duration-fast) var(--ease-out);
+}
+.sidebar-toggle:hover {
+  color: rgba(255, 255, 255, 0.85);
+}
+.sidebar--collapsed {
+  width: 56px;
+  min-width: 56px;
+}
+.sidebar--collapsed .sidebar-nav {
+  align-items: center;
+}
+.sidebar--collapsed .nav-item {
+  justify-content: center;
+  padding: 10px 0;
 }
 </style>
