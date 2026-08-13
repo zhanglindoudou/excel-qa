@@ -75,7 +75,7 @@ def main(argv=None):
     if args.assets_dir:
         assets_dir = args.assets_dir
     else:
-        # 与 render_assets 输出基准一致：仓库根下 data/knowledge-assets/<数据集名>
+        # 与 render_assets 输出基准一致：仓库根下 data/knowledge-assets/<uuid>
         _skill_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         repo_root = os.path.dirname(os.path.dirname(os.path.dirname(_skill_root)))
         assets_dir = os.path.join(repo_root, "data", "knowledge-assets", args.dataset)

@@ -44,7 +44,7 @@ def upload(dataset_dir, dataset, bucket, params, client=None):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="上传数据集资产到 MinIO")
     ap.add_argument("--dataset", required=True, help="数据集内部标识（uuid）")
-    ap.add_argument("--assets-dir", help="资产目录（默认 data/knowledge-assets/<数据集名>）")
+    ap.add_argument("--assets-dir", help="资产目录（默认 data/knowledge-assets/<uuid>）")
     ap.add_argument("--bucket", default="excel-assets")
     ap.add_argument("--endpoint")
     ap.add_argument("--access-key")

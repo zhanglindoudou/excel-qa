@@ -105,7 +105,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="保存数据集→表→文件→Chunk 关联关系到 excel_qa")
     ap.add_argument("--dataset", required=True, help="数据集内部标识（uuid）")
     ap.add_argument("--dataset-name", help="数据集展示名（中文名，写入 asset_datasets；缺省用 --dataset）")
-    ap.add_argument("--assets-dir", help="资产目录（默认 data/knowledge-assets/<数据集名>）")
+    ap.add_argument("--assets-dir", help="资产目录（默认 data/knowledge-assets/<uuid>）")
     ap.add_argument("--database", help="PostgreSQL 目标库（默认 excel_qa）")
     ap.add_argument("--maintenance-db")
     ap.add_argument("--host")

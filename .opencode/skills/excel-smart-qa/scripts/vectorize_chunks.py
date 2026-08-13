@@ -136,7 +136,7 @@ def vectorize(dataset, args):
     """
     assets_dir = getattr(args, "assets_dir", None)
     if not assets_dir:
-        # 与 render_assets/materialize 基准一致：仓库根下 data/knowledge-assets/<数据集名>
+        # 与 render_assets/materialize 基准一致：仓库根下 data/knowledge-assets/<uuid>
         _skill_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         repo_root = os.path.dirname(os.path.dirname(os.path.dirname(_skill_root)))
         assets_dir = os.path.join(repo_root, "data", "knowledge-assets", dataset)
@@ -205,7 +205,7 @@ def vectorize(dataset, args):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Chunk 向量化导入 pgvector")
     ap.add_argument("--dataset", required=True, help="数据集内部标识（uuid，子目录名）")
-    ap.add_argument("--assets-dir", help="资产目录（默认 data/knowledge-assets/<数据集名>）")
+    ap.add_argument("--assets-dir", help="资产目录（默认 data/knowledge-assets/<uuid>）")
     ap.add_argument("--dim", type=int, default=768, help="向量维度（默认 768）")
     ap.add_argument("--embed-url", default="http://localhost:8006", help="embedding 服务地址")
     ap.add_argument("--model", default="gemma3:4b", help="embedding 模型名")
