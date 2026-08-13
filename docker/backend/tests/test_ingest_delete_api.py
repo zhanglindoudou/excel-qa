@@ -25,7 +25,7 @@ def _setup_test_dataset(dataset: str, work_dir: str, assets_dir: str,
     """
     dataset_id = dataset_id or dataset
     _teardown(dataset, work_dir, assets_dir, dataset_id=dataset_id)  # 幂等：清理上次中断运行的可能残留
-    store = TaskStore("redis://localhost:6379/1")
+    store = TaskStore("redis://localhost:6379/15")
     tid = store.create("ingest", dataset=dataset, filename="test.xlsx", stage="done", status="success")
     # 目录（原始名）
     for d in (os.path.join(work_dir, dataset), os.path.join(assets_dir, dataset)):
@@ -159,7 +159,7 @@ def test_delete_ingest_cascades_non_identity_name():
 
 
 def test_delete_ingest_running_409():
-    store = TaskStore("redis://localhost:6379/1")
+    store = TaskStore("redis://localhost:6379/15")
     tid = store.create("ingest", dataset="running_test", filename="test.xlsx",
                        stage="vectorize", status="running")
     try:
@@ -174,7 +174,7 @@ def test_delete_ingest_running_409():
 
 
 def test_delete_ingest_partial_failure_keeps_record():
-    store = TaskStore("redis://localhost:6379/1")
+    store = TaskStore("redis://localhost:6379/15")
     c = TestClient(app)
     # 空删成功路径：只有任务记录、无任何数据 → 204 且记录消失
     tid = store.create("ingest", dataset="empty_del_test", filename="test.xlsx",

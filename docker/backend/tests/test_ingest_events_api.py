@@ -30,7 +30,7 @@ from app.task_store import TaskStore
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PYLIB = os.path.join(PROJECT_ROOT, ".pylib")
-REDIS_URL = "redis://localhost:6379/1"
+REDIS_URL = "redis://localhost:6379/15"
 
 
 def _free_port() -> int:

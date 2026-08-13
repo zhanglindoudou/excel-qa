@@ -1425,6 +1425,8 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
             fix_prompt += _ANALYSIS2_TABLE_RULES
             fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
             open(part_file, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
+            # 心跳：part 级修正轮次也刷新 updated_at，避免长任务被僵尸清扫误判
+            store.update(task_id, meta={"fix_rounds": round_no, "part": p})
         else:
             # 修正超限兜底：chunks 若仅剩「字段」字样类纯净性错误，程序化清除
             if p == "chunks" and _repair_chunks_purity(part_file):

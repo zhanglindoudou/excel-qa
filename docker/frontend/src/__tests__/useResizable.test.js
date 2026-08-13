@@ -63,4 +63,18 @@ describe('useResizable', () => {
     fire(document, 'mousemove', 500)
     expect(width.value).toBe(200)
   })
+
+  it('invert: 分割线在左侧的面板，往左拉变宽、往右拉变窄', () => {
+    const { width, startDrag } = useResizable({ initial: 310, min: 260, max: 480, invert: true })
+    startDrag({ clientX: 500, preventDefault() {} })
+    fire(document, 'mousemove', 450) // 往左拉 -50 → 变宽 360
+    expect(width.value).toBe(360)
+    fire(document, 'mousemove', 520) // 往右拉 +20 → 变窄 290
+    expect(width.value).toBe(290)
+    fire(document, 'mousemove', 900) // 往右拉超出 → clamp 下限 260
+    expect(width.value).toBe(260)
+    fire(document, 'mousemove', 100) // 往左拉超出 → clamp 上限 480
+    expect(width.value).toBe(480)
+    fire(document, 'mouseup', 100)
+  })
 })

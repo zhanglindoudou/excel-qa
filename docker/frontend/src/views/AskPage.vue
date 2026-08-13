@@ -7,7 +7,7 @@
 
     <div class="qa-layout">
       <!-- Left: Datasets + History -->
-      <aside class="qa-sidebar" :style="{ width: historyResize.width + 'px' }">
+      <aside class="qa-sidebar" :style="{ width: historyWidth + 'px' }">
         <div class="card">
           <div class="card-body" style="padding: var(--sp-4)">
             <label class="field-label">数据集</label>
@@ -46,7 +46,7 @@
         </div>
       </aside>
 
-      <div class="pane-resizer" @mousedown="historyResize.startDrag"></div>
+      <div class="pane-resizer" @mousedown="historyDrag"></div>
 
       <!-- Center: Chat -->
       <section class="qa-chat">
@@ -133,10 +133,10 @@
         </div>
       </section>
 
-      <div class="pane-resizer" @mousedown="detailResize.startDrag"></div>
+      <div class="pane-resizer" @mousedown="detailDrag"></div>
 
       <!-- Right: Status / SQL / Results / Sources -->
-      <aside class="qa-detail" :style="{ width: detailResize.width + 'px' }">
+      <aside class="qa-detail" :style="{ width: detailWidth + 'px' }">
         <!-- Stage pipeline -->
         <div class="card">
           <div class="card-header">处理流水线</div>
@@ -247,16 +247,21 @@ const current = ref({})
 const stage = ref('')
 const chatRef = ref(null)
 
-const historyResize = useResizable({
+// 注意：必须解构到顶层再用于模板。useResizable 返回普通对象 { width: Ref, ... }，
+// 模板中 `historyResize.width` 不会被自动解包（编译器只 unref 顶层绑定），
+// 会拼出 "[object Object]px" 无效宽度，导致面板无宽度、拖拽无响应。
+const { width: historyWidth, startDrag: historyDrag } = useResizable({
   initial: Number(localStorage.getItem('qa.pane.history')) || 240,
   min: 180,
   max: 380,
   onPersist: (w) => localStorage.setItem('qa.pane.history', String(w)),
 })
-const detailResize = useResizable({
+// 右侧辅助栏：分割线在其左侧，往左拉面板应变宽 → invert: true
+const { width: detailWidth, startDrag: detailDrag } = useResizable({
   initial: Number(localStorage.getItem('qa.pane.detail')) || 310,
   min: 260,
   max: 480,
+  invert: true,
   onPersist: (w) => localStorage.setItem('qa.pane.detail', String(w)),
 })
 
@@ -409,20 +414,24 @@ onMounted(() => { loadDatasets(); loadHistory() })
   flex-direction: column;
   gap: var(--sp-4);
   overflow: hidden;
+  flex-shrink: 0; /* 固定宽度面板禁止被内容 min-content 挤压 */
 }
 
 .qa-chat {
   flex: 1;
+  min-width: 0; /* 允许聊天窗口收缩到 min-content 以下，防止被右侧栏撑破 */
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
 .qa-detail {
-  overflow-y: auto;
+  overflow: auto; /* 双轴滚动：长 SQL 行横向滚动，不撑大面板 */
   display: flex;
   flex-direction: column;
   gap: 0;
+  flex-shrink: 0; /* 固定宽度面板禁止被内容 min-content 挤压 */
+  min-width: 0;
 }
 
 .pane-resizer {

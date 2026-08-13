@@ -76,6 +76,10 @@ class Settings(BaseModel):
     # ── SQL 查询 ──
     max_query_rows: int = Field(default=500, ge=1, description="SQL 查询最大返回行数")
 
+    # ── 任务清扫 ──
+    task_stale_seconds: int = Field(default=1800, ge=60,
+                                    description="running/pending 任务超过该时长无更新视为僵尸，标记失败")
+
     @classmethod
     def from_env(cls) -> "Settings":
         """从环境变量构建 Settings。空串视为未配置，使用 Field default。"""
@@ -136,6 +140,8 @@ class Settings(BaseModel):
             fix_max_rounds=_int("FIX_MAX_ROUNDS", 3),
             # SQL
             max_query_rows=_int("MAX_QUERY_ROWS", 500),
+            # 任务清扫
+            task_stale_seconds=_int("TASK_STALE_SECONDS", 1800),
         )
 
 

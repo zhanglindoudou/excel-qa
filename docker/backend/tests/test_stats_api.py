@@ -45,7 +45,7 @@ def test_stats_empty_ok():
 
 
 def test_stats_aggregates():
-    store = TaskStore("redis://localhost:6379/1")
+    store = TaskStore("redis://localhost:6379/15")
     tid = store.create("ingest", dataset="stats_demo", stage="done", status="success")
     tid2 = store.create("ingest", dataset="stats_demo2", stage="failed", status="error")
     tid3 = store.create("ask", question="测试问题", stage="done", status="success")
