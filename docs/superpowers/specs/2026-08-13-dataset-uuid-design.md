@@ -70,6 +70,7 @@ datasets API: 查 PG asset_datasets → [{dataset_id, name, name_en, source_file
 | `render_assets.py` | `_render_database_spec_md`/`_render_database_schema`/`_render_index` 的 dataset_name 用展示名(说明书标题、datasets-mapping 查询、database_name 字段);`--name` 传 uuid |
 | `validate_*.py` / `merge_analysis2.py` / `load_to_db.py` 等 | `--name` 透传 uuid,路径/schema 一致 |
 | `db_utils.normalize_dataset_id` | 不再被 materialize/删除使用;保留函数(兼容旧引用),新代码不调用 |
+| `prompts/*.md`(7 个模板)+ ingest_service 拼装点 | **① 路径占位 `work/<数据集名>/...`**: 核对每个拼装点(build_analysis_prompt/_build_fix_context 等),保证 LLM 看到的路径描述与实际 `work/{uuid}/...` 一致(模板保持符号化或注入真实路径)。**② 「数据库说明书」的「数据集」字段**: 提示词明确 LLM 填**业务展示名**(代码注入),禁止从路径/uuid 推断,保证说明书标题可读。**不改的**: chunks 实体名/主题拆分/修正策略/英文映射 |
 
 ### skill excel-smart-qa-search(.opencode/skills/excel-smart-qa-search/scripts/)
 
