@@ -416,8 +416,8 @@ def test_analysis1_extra_rules_contains_required_keywords():
     assert "字符串数组" in _ANALYSIS1_EXTRA_RULES
     # 英文表名/字段名强约束（该英文的地方英文）
     assert "候选逻辑模型" in _ANALYSIS1_EXTRA_RULES
-    assert "dim_hotel" in _ANALYSIS1_EXTRA_RULES
-    assert "fact_reservation" in _ANALYSIS1_EXTRA_RULES
+    assert "hotel_daily_ops" in _ANALYSIS1_EXTRA_RULES
+    assert "单 Sheet 只建一张表" in _ANALYSIS1_EXTRA_RULES
     assert "禁止中文表名" in _ANALYSIS1_EXTRA_RULES
     assert "禁止中文字段名" in _ANALYSIS1_EXTRA_RULES
     assert "hotel_id" in _ANALYSIS1_EXTRA_RULES
@@ -438,8 +438,9 @@ def test_analysis2_table_rules_contains_required_keywords():
     assert "禁止翻译成中文" in _ANALYSIS2_TABLE_RULES
     assert "联合主键" in _ANALYSIS2_TABLE_RULES
     assert "表关系" in _ANALYSIS2_TABLE_RULES
-    assert "dim_hotel" in _ANALYSIS2_TABLE_RULES
-    assert "fact_reservation" in _ANALYSIS2_TABLE_RULES
+    assert "hotel_daily_ops" in _ANALYSIS2_TABLE_RULES
+    assert "不要用 dim_/fact_ 前缀" in _ANALYSIS2_TABLE_RULES
+    assert "单 Sheet 数据集只建一张表" in _ANALYSIS2_TABLE_RULES
     assert "源列" in _ANALYSIS2_TABLE_RULES
     assert "纯 Excel 列名" in _ANALYSIS2_TABLE_RULES
 

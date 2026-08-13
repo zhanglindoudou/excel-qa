@@ -959,7 +959,7 @@ def test_execute_query_success_with_rows():
     # 验证 cursor 的操作
     mock_cursor.execute.assert_any_call("SET statement_timeout = '30s'")
     mock_cursor.execute.assert_any_call("SELECT city, gdp FROM t")
-    mock_cursor.fetchmany.assert_called_with(200)
+    mock_cursor.fetchmany.assert_called_with(500)
 
     task = rag_task_store.get_task(tid)
     assert task["artifacts"]["columns"] == fake_columns
@@ -1224,21 +1224,13 @@ def test_summarize_answer_empty_rows():
 
 
 # ============================================================
-# validate_sql_semantics — 口径一致性 + 禁 CROSS JOIN
+# validate_sql_semantics — 禁 CROSS JOIN
 # ============================================================
 
 def test_validate_sql_semantics_metric_alignment_pass():
     """问题含指标词且 SELECT 命中同指标 → 通过"""
     sql = 'SELECT "地区", SUM("确认收入") FROM "订单事实表" GROUP BY "地区" ORDER BY SUM("确认收入") DESC'
     assert rag_pipeline.validate_sql_semantics(sql, "哪个地区的确认收入最高？") == (True, "")
-
-
-def test_validate_sql_semantics_metric_mismatch_fails():
-    """问题问确认收入，SQL 却按折后销售额排序 → 拒绝"""
-    sql = 'SELECT "地区", SUM("确认收入") FROM "订单事实表" GROUP BY "地区" ORDER BY SUM("折后销售额") DESC'
-    ok, reason = rag_pipeline.validate_sql_semantics(sql, "哪个地区的确认收入最高？")
-    assert ok is False
-    assert "指标" in reason or "SELECT/ORDER BY" in reason
 
 
 def test_validate_sql_semantics_cross_join_fails():
@@ -1260,13 +1252,13 @@ def test_validate_sql_semantics_empty_sql_fails():
     assert rag_pipeline.validate_sql_semantics("", "测试") == (False, "SQL 为空")
 
 
-def test_generate_sql_retries_on_semantic_fail():
-    """首次语义校验失败时带原因重生成；重生成通过则采用新 SQL"""
+def test_generate_sql_retries_on_table_validation_fail():
+    """首次表名校验失败时带原因重生成；重生成通过则采用新 SQL"""
     tid = _create_task("哪个区域的确认收入最高？")
     llm_cfg = {"url": "http://llm:8000", "model": "test-model",
                "temperature": 0.3, "max_tokens": 2000, "timeout": 120}
-    bad_sql = 'SELECT "区域", SUM("确认收入") FROM "预订事实表" GROUP BY "区域" ORDER BY SUM("折后销售额") DESC'
-    good_sql = 'SELECT "区域", SUM("确认收入") FROM "预订事实表" GROUP BY "区域" ORDER BY SUM("确认收入") DESC'
+    bad_sql = 'SELECT "区域", SUM("确认收入") FROM "不存在的表" GROUP BY "区域"'
+    good_sql = 'SELECT "区域", SUM("确认收入") FROM "预订事实表" GROUP BY "区域"'
     calls = {"n": 0}
 
     def fake_chat(messages, url=None, model=None, temperature=None,
@@ -1282,8 +1274,8 @@ def test_generate_sql_retries_on_semantic_fail():
         )
 
     assert calls["n"] == 2, f"expected 2 LLM calls, got {calls['n']}"
-    assert "折后销售额" not in result
-    assert "确认收入" in result
+    assert "不存在的表" not in result
+    assert "预订事实表" in result
 
 
 # ============================================================
