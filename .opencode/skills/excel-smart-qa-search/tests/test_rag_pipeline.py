@@ -1526,3 +1526,17 @@ def test_validate_sql_tables_no_schema_bare_rejected():
     ok, reason = rag_pipeline.validate_sql_tables(sql, tables, schema=None)
     assert not ok
     assert "fact_order" in reason
+
+
+# ============================================================
+# SQL_SYSTEM_PROMPT — 文本实体词分层匹配规则
+# ============================================================
+
+def test_sql_prompt_has_fuzzy_match_rules():
+    """SQL_SYSTEM_PROMPT 必须包含文本实体词的分层匹配规则。"""
+    prompt = rag_pipeline.SQL_SYSTEM_PROMPT
+    assert "口语化" in prompt
+    assert "ILIKE" in prompt
+    assert "核心关键词" in prompt
+    assert "禁止直接用用户原话" in prompt
+    assert "仅展示前" in prompt  # 截断标注 → ILIKE 规则
