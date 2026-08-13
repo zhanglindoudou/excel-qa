@@ -692,6 +692,30 @@ def _split_qualified(qualified):
     return parts[0], parts[1]
 
 
+def extract_table_names(sql: str) -> list[str]:
+    """从 SQL 提取 FROM/JOIN 引用的表名（去 schema 限定与引号，去重保序）。
+
+    复用 _TABLE_REF_RE 的匹配能力：支持 "schema"."table"、schema.table、
+    裸表名、"表名" 四种引用形式。返回表名列表（不含 schema/引号），
+    按出现顺序去重，供问答结果的数据来源展示（artifacts.tables）。
+
+    Args:
+        sql: 已通过校验的 SELECT 语句
+
+    Returns:
+        list[str]: 表名列表（空 SQL 或无 FROM/JOIN 时返回空列表）
+    """
+    names: list[str] = []
+    for m in _TABLE_REF_RE.finditer(sql or ""):
+        if m.group("qualified"):
+            _, table = _split_qualified(m.group("qualified"))
+        else:
+            table = m.group("bare").strip('"')
+        if table and table not in names:
+            names.append(table)
+    return names
+
+
 def validate_sql_semantics(sql, question):
     """SQL 语义校验：禁 CROSS JOIN。
 

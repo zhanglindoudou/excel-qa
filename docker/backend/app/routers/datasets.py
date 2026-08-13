@@ -1,4 +1,5 @@
 # docker/backend/app/routers/datasets.py
+import os
 import sys
 
 from fastapi import APIRouter, HTTPException, Query
@@ -59,6 +60,71 @@ def list_datasets():
             "source_file": source_file or "",
         })
     return out
+
+
+def _dataset_display_name(dataset_id: str) -> str:
+    """从 asset_datasets 按 uuid 查中文名（查不到/DB 异常回退 dataset_id）。"""
+    try:
+        from scripts.db_utils import postgres_params, connect
+        pg = postgres_params({})
+        conn = connect(pg)
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT dataset_name FROM public.asset_datasets "
+            "WHERE dataset_id = %s",
+            (dataset_id,),
+        )
+        r = cur.fetchone()
+        cur.close()
+        conn.close()
+        if r and r[0]:
+            return r[0]
+    except Exception as e:
+        logger.warning("查询数据集 %s 中文名失败: %s", dataset_id, e)
+    return dataset_id
+
+
+@router.get("/{dataset_id}/spec")
+def get_dataset_spec(dataset_id: str):
+    """返回数据集说明书 database-spec.md 全文。
+
+    优先读本地 /assets/{dataset_id}/database-spec.md（settings.assets_dir），
+    无则回退 MinIO {bucket}/{dataset_id}/database-spec.md（minio_params）；
+    均无 → 404 {"detail": "说明书不存在"}。
+    """
+    name = _dataset_display_name(dataset_id)
+    local = os.path.join(settings.assets_dir, dataset_id, "database-spec.md")
+    if os.path.exists(local):
+        try:
+            with open(local, encoding="utf-8") as f:
+                spec = f.read()
+            if spec.strip():
+                return {"dataset_id": dataset_id, "name": name, "spec": spec}
+        except OSError as e:
+            logger.warning("读取说明书 %s 失败: %s", local, e)
+    try:
+        from scripts.db_utils import minio_params
+        from minio import Minio
+
+        minio_cfg = minio_params({})
+        mc = Minio(
+            minio_cfg["endpoint"],
+            access_key=minio_cfg["access_key"],
+            secret_key=minio_cfg["secret_key"],
+            secure=False,
+        )
+        resp = mc.get_object(minio_cfg["bucket"],
+                             f"{dataset_id}/database-spec.md")
+        try:
+            spec = resp.read().decode("utf-8")
+        finally:
+            resp.close()
+            resp.release_conn()
+        if spec.strip():
+            return {"dataset_id": dataset_id, "name": name, "spec": spec}
+    except Exception as e:
+        logger.warning("MinIO 读取说明书 %s 失败: %s", dataset_id, e)
+    raise HTTPException(status_code=404, detail="说明书不存在")
 
 
 @router.get("/{dataset}/tables")

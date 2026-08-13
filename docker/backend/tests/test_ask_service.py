@@ -204,7 +204,7 @@ def test_run_ask_empty_rows_retry_still_empty_keeps_markers():
 # 多数据集路径：最终 meta.sql_retried_empty 落地（Part D）
 # ============================================================
 
-def _multi_patches(candidates):
+def _multi_patches(candidates, sql="SELECT 1"):
     """多数据集路径的 mock 栈：detect_datasets 返回两个 schema。"""
     return [
         mock.patch("scripts.rag_pipeline.rewrite_query", return_value="rw"),
@@ -216,7 +216,7 @@ def _multi_patches(candidates):
                        "topic": schema}),
         mock.patch("scripts.rag_pipeline.locate_spec", return_value="# spec"),
         mock.patch("scripts.rag_pipeline.filter_tables_for_schema", return_value=["t"]),
-        mock.patch("scripts.rag_pipeline.generate_sql", return_value="SELECT 1"),
+        mock.patch("scripts.rag_pipeline.generate_sql", return_value=sql),
         mock.patch("scripts.rag_pipeline.summarize_multi", return_value="汇总答案"),
     ]
 
@@ -280,3 +280,73 @@ def test_run_ask_multi_schema_no_retry_meta_false():
     assert rec["status"] == "success"
     assert rec["meta"].get("sql_retried_empty") is False
     regen.assert_not_called()
+
+
+# ============================================================
+# artifacts.tables — SQL 执行后表名写入最终 artifacts（来源区 Task 1）
+# ============================================================
+
+def test_run_ask_success_artifacts_contain_tables():
+    """单数据集成功路径: 最终 artifacts.tables = extract_table_names(最终 sql)。"""
+    from app.task_store import TaskStore
+    from app import ask_service
+
+    patches = _patch_all(
+        candidates=[{"dataset_id": "pipeline_mileage", "tables": ["mileage"]}],
+        best={"dataset_id": "pipeline_mileage", "source_excel": "x.xlsx", "topic": "管道里程"},
+        sql='SELECT * FROM "pipeline_mileage"."mileage"',
+        columns=["col1"], rows=[("v1",)],
+    )
+    store = TaskStore("redis://localhost:6379/15")
+    with mock.patch.object(store, "_broadcast", lambda rec: None):
+        tid = store.create("ask")
+        with _patching(patches):
+            ask_service.run_ask(tid, "管道里程是多少？", None, store)
+    rec = store.get(tid)
+    assert rec["status"] == "success"
+    assert rec["artifacts"]["tables"] == ["mileage"]
+
+
+def test_run_ask_empty_rows_artifacts_contain_tables():
+    """0 行路径: artifacts.tables 也记录（用最终 sql，便于前端展示）。"""
+    from app.task_store import TaskStore
+    from app import ask_service
+
+    patches = _patch_all(
+        rows=[], sql='SELECT * FROM "d"."t" WHERE 1=0', columns=["col1"],
+    ) + [
+        mock.patch("scripts.rag_pipeline.gate_empty_result", return_value=(False, {})),
+    ]
+    store = TaskStore("redis://localhost:6379/15")
+    with mock.patch.object(store, "_broadcast", lambda rec: None):
+        tid = store.create("ask")
+        with _patching(patches):
+            ask_service.run_ask(tid, "不存在的数据", None, store)
+    rec = store.get(tid)
+    assert rec["status"] == "success"
+    assert rec["artifacts"]["rows"] == []
+    assert rec["artifacts"]["tables"] == ["t"]
+
+
+def test_run_ask_multi_schema_artifacts_contain_main_sql_tables():
+    """多数据集路径: 每个 schema result 记 tables, 最终 artifacts 用主 SQL 的 tables。"""
+    from app.task_store import TaskStore
+    from app import ask_service
+
+    candidates = [
+        {"dataset_id": "d1", "tables": ["t"], "source_excel": "a.xlsx", "topic": "t1"},
+        {"dataset_id": "d2", "tables": ["t"], "source_excel": "b.xlsx", "topic": "t2"},
+    ]
+    patches = _multi_patches(candidates, sql='SELECT * FROM "d1"."t"') + [
+        mock.patch("scripts.rag_pipeline.execute_query",
+                   return_value=(["col1"], [("v", 1)])),
+        mock.patch("scripts.rag_pipeline.gate_empty_result", return_value=(False, {})),
+    ]
+    store = TaskStore("redis://localhost:6379/15")
+    with mock.patch.object(store, "_broadcast", lambda rec: None):
+        tid = store.create("ask")
+        with _patching(patches):
+            ask_service.run_ask(tid, "酒店和网络设备各是多少？", None, store)
+    rec = store.get(tid)
+    assert rec["status"] == "success"
+    assert rec["artifacts"]["tables"] == ["t"]

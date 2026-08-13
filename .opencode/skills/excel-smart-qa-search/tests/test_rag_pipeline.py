@@ -1700,3 +1700,47 @@ class TestRegenerateWithValues:
     def test_strip_sql_fence_no_fence_unchanged(self):
         """无围栏 → 原样返回。"""
         assert rag_pipeline._strip_sql_fence("SELECT 1 FROM t") == "SELECT 1 FROM t"
+
+
+# ============================================================
+# extract_table_names — 从 SQL 提取表名（来源区 Task 1）
+# ============================================================
+
+def test_extract_table_names():
+    sql = 'SELECT * FROM "3f9a8fe712c24e79"."lng_import_forecast" a JOIN "3f9a8fe712c24e79"."station" b ON a.id=b.id'
+    assert rag_pipeline.extract_table_names(sql) == ["lng_import_forecast", "station"]
+
+
+def test_extract_table_names_single_table():
+    """单表裸表名 → 返回该表。"""
+    assert rag_pipeline.extract_table_names("SELECT * FROM gdp_summary") == ["gdp_summary"]
+
+
+def test_extract_table_names_multi_join():
+    """多表 JOIN → 按出现顺序返回全部表。"""
+    sql = ("SELECT * FROM fact_reservation r "
+           "JOIN dim_hotel h ON r.hotel_id = h.id "
+           "JOIN dim_region g ON h.region = g.region")
+    assert rag_pipeline.extract_table_names(sql) == ["fact_reservation", "dim_hotel", "dim_region"]
+
+
+def test_extract_table_names_bare_schema_qualified():
+    """不带引号的 schema.table 限定 → 只返回表名。"""
+    sql = "SELECT * FROM s1.tbl1 JOIN s2.tbl2 ON tbl1.id = tbl2.id"
+    assert rag_pipeline.extract_table_names(sql) == ["tbl1", "tbl2"]
+
+
+def test_extract_table_names_quoted_table():
+    """引号包裹的表名（含中文）→ 去引号返回。"""
+    assert rag_pipeline.extract_table_names('SELECT * FROM "订单事实表"') == ["订单事实表"]
+
+
+def test_extract_table_names_dedup_keeps_order():
+    """同一表多次出现（FROM+JOIN）→ 去重且保留首次出现顺序。"""
+    sql = "SELECT * FROM t a JOIN t b ON a.id = b.id"
+    assert rag_pipeline.extract_table_names(sql) == ["t"]
+
+
+def test_extract_table_names_no_from():
+    """无 FROM/JOIN 的 SQL → 空列表。"""
+    assert rag_pipeline.extract_table_names("SELECT 1") == []

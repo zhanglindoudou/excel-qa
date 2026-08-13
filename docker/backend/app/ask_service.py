@@ -182,13 +182,14 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                                 logger.info("多数据集空结果重试成功 schema=%s rows=%s",
                                             schema, len(rows))
                     all_results.append({"schema": schema, "best": best, "sql": sql,
-                                        "cols": cols, "rows": rows, "retried": retried})
+                                        "cols": cols, "rows": rows, "retried": retried,
+                                        "tables": rag_pipeline.extract_table_names(sql)})
                     logger.info("多数据集 schema=%s rows=%s", schema, len(rows))
                 except Exception as exc:
                     logger.warning("多数据集 schema=%s 查询失败: %s", schema, exc)
                     all_results.append({"schema": schema, "best": best, "sql": "",
                                         "cols": [], "rows": [],
-                                        "error": str(exc)[:200]})
+                                        "error": str(exc)[:200], "tables": []})
 
             if not all_results:
                 store.update(task_id, stage="done", status="success",
@@ -214,7 +215,8 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                                     "topic": first.get("best", {}).get("topic", ""),
                                     "dataset_id": first.get("schema", ""),
                                     "multi_schema": True,
-                                    "all_schemas": detected})
+                                    "all_schemas": detected,
+                                    "tables": rag_pipeline.extract_table_names(first.get("sql", ""))})
             logger.info("多数据集问答完成 task=%s schemas=%s", task_id, detected)
         else:
             # 单数据集：原有逻辑
@@ -272,7 +274,8 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                                  artifacts={"answer": "未找到相关数据：在已入库的数据集中没有检索到与问题匹配的数据。",
                                             "sql": sql, "columns": columns, "rows": [],
                                             "source_excel": best.get("source_excel"),
-                                            "topic": best.get("topic"), "dataset_id": schema})
+                                            "topic": best.get("topic"), "dataset_id": schema,
+                                            "tables": rag_pipeline.extract_table_names(sql)})
                     return
             store.update(task_id, stage="summarizing")
             answer = rag_pipeline.summarize_answer(rewritten, best, columns, rows, sql, task_id, llm_cfg)
@@ -281,7 +284,8 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                          meta={"sql_retried_empty": True} if retried else {},
                          artifacts={"answer": answer, "sql": sql, "columns": json_safe(columns),
                                     "rows": json_safe(rows), "source_excel": best.get("source_excel"),
-                                    "topic": best.get("topic"), "dataset_id": schema})
+                                    "topic": best.get("topic"), "dataset_id": schema,
+                                    "tables": rag_pipeline.extract_table_names(sql)})
     except Exception as exc:
         logger.error("问答失败 task=%s: %s\n%s", task_id, exc,
                      __import__("traceback").format_exc())

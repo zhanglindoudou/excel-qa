@@ -218,3 +218,70 @@ def test_ingest_creates_dataset_id(monkeypatch, tmp_path):
     assert rec["dataset"] == "数据集A"
     assert re.fullmatch(r"[0-9a-f]{16}", rec["dataset_id"])
     _cleanup_upload(tid)  # 本文件惯例：清理任务记录与队列残留，避免污染共享 db15
+
+
+# ============================================================
+# datasets spec API — 说明书读取（来源区 Task 1）
+# ============================================================
+
+def test_datasets_spec_returns_md(monkeypatch, tmp_path):
+    """spec API: 本地 assets 有 database-spec.md → 返回 md 文本。"""
+    from app import config
+    ds_dir = tmp_path / "1a2b3c4d5e6f7890"
+    ds_dir.mkdir()
+    (ds_dir / "database-spec.md").write_text(
+        "# 说明书\n\n## 表\n- lng_import_forecast\n", encoding="utf-8")
+    monkeypatch.setattr(config.settings, "assets_dir", str(tmp_path))
+    _patch_db_connect(monkeypatch, _FakeCursor(dataset_name="展示名X"))
+    c = TestClient(app)
+    r = c.get("/api/datasets/1a2b3c4d5e6f7890/spec")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["dataset_id"] == "1a2b3c4d5e6f7890"
+    assert data["name"] == "展示名X"
+    assert data["spec"] == "# 说明书\n\n## 表\n- lng_import_forecast\n"
+
+
+def test_datasets_spec_falls_back_to_minio(monkeypatch, tmp_path):
+    """本地无 database-spec.md → 回退 MinIO 读取。"""
+    from unittest import mock
+    from app import config
+    monkeypatch.setattr(config.settings, "assets_dir", str(tmp_path))
+
+    class _FakeResp:
+        def __init__(self, content):
+            self._content = content
+
+        def read(self, *a, **kw):
+            return self._content
+
+        def close(self):
+            pass
+
+        def release_conn(self):
+            pass
+
+    fake_client = mock.Mock()
+    fake_client.get_object.return_value = _FakeResp("# MinIO 说明书\n".encode("utf-8"))
+    _patch_db_connect(monkeypatch, _FakeCursor(dataset_name=None))
+    c = TestClient(app)
+    with mock.patch("minio.Minio", return_value=fake_client) as m:
+        r = c.get("/api/datasets/1a2b3c4d5e6f7890/spec")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["spec"] == "# MinIO 说明书\n"
+    fake_client.get_object.assert_called_once_with(
+        mock.ANY, "1a2b3c4d5e6f7890/database-spec.md")
+
+
+def test_datasets_spec_404_when_missing(monkeypatch, tmp_path):
+    """本地与 MinIO 均无说明书 → 404 {"detail": "说明书不存在"}。"""
+    from unittest import mock
+    from app import config
+    monkeypatch.setattr(config.settings, "assets_dir", str(tmp_path))
+    _patch_db_connect(monkeypatch, _FakeCursor(dataset_name=None))
+    c = TestClient(app)
+    with mock.patch("minio.Minio", side_effect=RuntimeError("minio down")):
+        r = c.get("/api/datasets/1a2b3c4d5e6f7890/spec")
+    assert r.status_code == 404
+    assert r.json() == {"detail": "说明书不存在"}
