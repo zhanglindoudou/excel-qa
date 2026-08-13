@@ -155,7 +155,7 @@ def _validate_column_constraints(analysis2, errors):
 
 
 def _validate_enum_consistency(structure, analysis2, errors):
-    """说明书列的枚举值文档化：若结构描述中有枚举值（≤50 个）但说明中未提及，warning。"""
+    """说明书列的枚举值文档化：若结构描述中有枚举值（parse 截断到 MAX_PARSE_ENUM_VALUES）但说明中未提及，warning。"""
     # 构建 (Sheet名, 列名) → 枚举值 的快速查找表
     struct_fields: dict[str, list] = {}  # key: "Sheet.列名"
     for sheet in structure.get("sheets", []):

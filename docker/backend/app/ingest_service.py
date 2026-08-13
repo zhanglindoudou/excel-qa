@@ -794,7 +794,7 @@ def _is_business_entity_column(col_name: str, field_profile: dict,
     # ── 3. 值信号 ──
     enum = field_profile.get("枚举值")
     if not enum:
-        return False  # >50 唯一值 → parse_excel 不会产出枚举值
+        return False  # 唯一值 0(全空,已被上面拦截)或 parse 未产出枚举值;parse 已截断到 200,此处为防御性检查
 
     business_vals = 0
     for v in enum:
