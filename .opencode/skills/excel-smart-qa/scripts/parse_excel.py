@@ -279,7 +279,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="阶段一：Excel 客观结构解析")
     ap.add_argument("--input", required=True, help="Excel 文件路径")
     ap.add_argument("--outdir", required=True, help="work 根目录")
-    ap.add_argument("--name", required=True, help="数据集名")
+    ap.add_argument("--name", required=True,
+                    help="数据集内部标识（uuid）——work 目录名；展示名走 --original-name/任务记录 dataset")
     ap.add_argument("--original-name", default=None,
                     help="上传时的原始文件名（中文原名），缺省用输入路径 basename")
     args = ap.parse_args(argv)

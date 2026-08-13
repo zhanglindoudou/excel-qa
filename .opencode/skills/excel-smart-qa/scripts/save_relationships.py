@@ -1,5 +1,10 @@
 # -*- coding: utf-8 -*-
-"""保存 数据集→表→文件→Chunk 关联关系到 excel_qa 公共 schema 元数据表。"""
+"""保存 数据集→表→文件→Chunk 关联关系到 excel_qa 公共 schema 元数据表。
+
+dataset 为数据集内部标识（uuid）：asset_* 表的 dataset_id 直接用原始 uuid
+（不再 normalize——数字开头 uuid 若 normalize 会加 ds_ 前缀，与删除方不一致）；
+展示名（dataset_name）由 --dataset-name 传入中文名（缺省回退为 dataset）。
+"""
 
 import argparse
 import os
@@ -37,13 +42,18 @@ DDL = [
 ]
 
 
-def save(schema_path, stats_path, assets_index_path, objects_path, dataset, params):
-    """单事务先删后插四张元数据表，返回每表写入数。"""
+def save(schema_path, stats_path, assets_index_path, objects_path, dataset, params,
+         dataset_name=None):
+    """单事务先删后插四张元数据表，返回每表写入数。
+
+    dataset: 数据集内部标识（uuid），直接作为 asset_* 表的 dataset_id（不 normalize）。
+    dataset_name: 中文展示名，写入 asset_datasets.dataset_name（缺省回退为 dataset）。
+    """
     schema = common.load_json(schema_path)
     stats = common.load_json(stats_path)
     assets_index = common.load_json(assets_index_path)
     objects = common.load_json(objects_path)
-    dataset_id = db_utils.normalize_dataset_id(dataset)
+    dataset_id = dataset
 
     tables = []
     for t in schema["tables"]:
@@ -61,7 +71,7 @@ def save(schema_path, stats_path, assets_index_path, objects_path, dataset, para
 
     source_file = assets_index.get("来源Excel", "")
     rows = {
-        "asset_datasets": [(dataset_id, dataset, source_file)],
+        "asset_datasets": [(dataset_id, dataset_name or dataset, source_file)],
         "asset_tables": tables,
         "asset_files": files,
         "asset_chunks": chunks,
@@ -93,7 +103,8 @@ def save(schema_path, stats_path, assets_index_path, objects_path, dataset, para
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="保存数据集→表→文件→Chunk 关联关系到 excel_qa")
-    ap.add_argument("--dataset", required=True)
+    ap.add_argument("--dataset", required=True, help="数据集内部标识（uuid）")
+    ap.add_argument("--dataset-name", help="数据集展示名（中文名，写入 asset_datasets；缺省用 --dataset）")
     ap.add_argument("--assets-dir", help="资产目录（默认 data/knowledge-assets/<数据集名>）")
     ap.add_argument("--database", help="PostgreSQL 目标库（默认 excel_qa）")
     ap.add_argument("--maintenance-db")
@@ -109,7 +120,8 @@ def main(argv=None):
             os.path.join(assets_dir, "load-stats.json"),
             os.path.join(assets_dir, "assets-index.json"),
             os.path.join(assets_dir, "minio-objects.json"),
-            args.dataset, db_utils.postgres_params(args))
+            args.dataset, db_utils.postgres_params(args),
+            dataset_name=args.dataset_name)
     except Exception as exc:
         print(f"错误: {exc}", file=sys.stderr)
         return 1

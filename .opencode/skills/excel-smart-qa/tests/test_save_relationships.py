@@ -37,6 +37,7 @@ class FakeCur:
     def __init__(self):
         self.executed = []
         self.deleted = []
+        self.insert_rows = []
 
     def execute(self, sql, params=None):
         self.executed.append((sql, params))
@@ -45,6 +46,7 @@ class FakeCur:
 
     def executemany(self, sql, seq):
         self.executed.append((sql, len(seq)))
+        self.insert_rows.append((sql, list(seq)))
 
     def __enter__(self):
         return self
@@ -78,7 +80,7 @@ def test_save_creates_tables_and_inserts(tmp_path, monkeypatch):
     counts = save_relationships.save(
         paths["database_schema.json"], paths["load-stats.json"],
         paths["assets-index.json"], paths["minio-objects.json"],
-        "pipeline_mileage", {"database": "excel_qa", "host": "h"})
+        "5e6f7a8b9c0d1e2f", {"database": "excel_qa", "host": "h"})
 
     assert counts == {"asset_datasets": 1, "asset_tables": 1, "asset_files": 1, "asset_chunks": 1}
 
@@ -90,6 +92,11 @@ def test_save_creates_tables_and_inserts(tmp_path, monkeypatch):
     # 先删后插：DELETE 使用 dataset_id 过滤
     assert len(conn.cursor_.deleted) == 4
     assert all("dataset_id = %s" in s for s in conn.cursor_.deleted)
+
+    # DELETE 参数必须是原始 uuid（数字开头 uuid 不得 normalize 成 ds_ 前缀）
+    delete_params = [p for s, p in conn.cursor_.executed
+                     if s.strip().upper().startswith("DELETE FROM")]
+    assert delete_params and all(p == ("5e6f7a8b9c0d1e2f",) for p in delete_params)
 
     # 行数来自 load-stats
     inserts = [s for s, n in conn.cursor_.executed if s.startswith("INSERT")]
@@ -105,6 +112,25 @@ def test_save_duplicate_run_no_duplicates(tmp_path, monkeypatch):
         save_relationships.save(
             paths["database_schema.json"], paths["load-stats.json"],
             paths["assets-index.json"], paths["minio-objects.json"],
-            "pipeline_mileage", {"database": "excel_qa", "host": "h"})
+            "5e6f7a8b9c0d1e2f", {"database": "excel_qa", "host": "h"})
     deletes = conn.cursor_.deleted
     assert len(deletes) == 8  # 每轮 4 次 DELETE
+
+
+def test_save_writes_uuid_dataset_id_and_chinese_name(tmp_path, monkeypatch):
+    """asset_datasets 写入 dataset_id=uuid + dataset_name=中文名 + source_file=文件名。"""
+    paths = _inputs(tmp_path)
+    conn = FakeConn()
+    monkeypatch.setattr(save_relationships.db_utils, "connect", lambda params: conn)
+
+    save_relationships.save(
+        paths["database_schema.json"], paths["load-stats.json"],
+        paths["assets-index.json"], paths["minio-objects.json"],
+        "5e6f7a8b9c0d1e2f", {"database": "excel_qa", "host": "h"},
+        dataset_name="管道里程")
+
+    ds_rows = [(sql, rows) for sql, rows in conn.cursor_.insert_rows
+               if "asset_datasets" in sql]
+    assert len(ds_rows) == 1
+    # (dataset_id=uuid, dataset_name=中文名, source_file=assets-index 来源Excel)
+    assert ds_rows[0][1] == [("5e6f7a8b9c0d1e2f", "管道里程", "")]

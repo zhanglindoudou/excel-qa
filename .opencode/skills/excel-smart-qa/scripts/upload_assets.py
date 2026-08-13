@@ -8,14 +8,15 @@ import sys
 from minio import Minio
 
 from scripts import common
-from scripts.db_utils import minio_params, normalize_dataset_id
+from scripts.db_utils import minio_params
 
 
 def upload(dataset_dir, dataset, bucket, params, client=None):
     """递归上传 dataset_dir 下全部文件到 bucket/<dataset_id>/<相对路径>。返回映射。
 
-    MinIO 对象前缀使用 normalize_dataset_id(dataset)（与 PG schema/向量表/关联
-    关系一致），保证检索侧按 dataset_id 定位说明书/Chunk 时可命中同一路径。
+    dataset 为数据集内部标识（uuid）：MinIO 对象前缀直接用原始 uuid（不再
+    normalize——数字开头 uuid 若 normalize 会加 ds_ 前缀，与 PG schema/删除方
+    不一致，级联删除会删不到对象）。
     """
     if client is None:
         client = Minio(params["endpoint"], access_key=params["access_key"],
@@ -23,7 +24,7 @@ def upload(dataset_dir, dataset, bucket, params, client=None):
     if not client.bucket_exists(bucket):
         client.make_bucket(bucket)
 
-    dataset_id = normalize_dataset_id(dataset)
+    dataset_id = dataset
     mapping = {}
     for root, _dirs, files in os.walk(dataset_dir):
         for fname in sorted(files):
@@ -42,7 +43,7 @@ def upload(dataset_dir, dataset, bucket, params, client=None):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="上传数据集资产到 MinIO")
-    ap.add_argument("--dataset", required=True)
+    ap.add_argument("--dataset", required=True, help="数据集内部标识（uuid）")
     ap.add_argument("--assets-dir", help="资产目录（默认 data/knowledge-assets/<数据集名>）")
     ap.add_argument("--bucket", default="excel-assets")
     ap.add_argument("--endpoint")

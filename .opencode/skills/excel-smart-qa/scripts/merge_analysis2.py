@@ -29,7 +29,11 @@ def _require_keys(data, keys, name):
 
 
 def merge(structure_part, fields_part, schema_part, chunks_part, dataset_name):
-    """拼装 analysis2.json，处理说明自动生成，jsonschema 自检。"""
+    """拼装 analysis2.json，处理说明自动生成，jsonschema 自检。
+
+    dataset_name 用于「处理说明」的展示（中文名由 --dataset-name 传入，
+    缺省回退为 --name 的 uuid）。
+    """
     _require_keys(structure_part, REQUIRED_STRUCTURE, "结构骨架")
     _require_keys(fields_part, REQUIRED_FIELDS, "字段细节")
     analysis2 = {
@@ -51,7 +55,8 @@ def main(argv=None):
     ap.add_argument("--fields", required=True, help="字段细节 part 路径")
     ap.add_argument("--schema", required=True, help="schema part 路径")
     ap.add_argument("--chunks", required=True, help="Chunk part 路径")
-    ap.add_argument("--name", required=True, help="数据集名")
+    ap.add_argument("--name", required=True, help="数据集内部标识（uuid）")
+    ap.add_argument("--dataset-name", help="数据集展示名（中文名，写入处理说明；缺省用 --name）")
     ap.add_argument("--out", required=True, help="analysis2.json 输出路径")
     args = ap.parse_args(argv)
 
@@ -60,7 +65,7 @@ def main(argv=None):
         common.load_json(args.fields),
         common.load_json(args.schema),
         common.load_json(args.chunks),
-        args.name,
+        args.dataset_name or args.name,
     )
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
     common.save_json(out, args.out)

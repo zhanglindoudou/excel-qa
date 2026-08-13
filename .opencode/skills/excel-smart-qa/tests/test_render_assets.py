@@ -187,6 +187,33 @@ def test_rendered_output_layout(tmp_path):
         assert f in files, f"缺失资产: {f}"
 
 
+# ---- Task 3: 数据集标识 uuid 化 ----
+
+def test_render_with_uuid_name_and_chinese_dataset_name(tmp_path):
+    """--name 传 uuid（目录），--dataset-name 传中文名（展示）：
+    说明书「数据集」标题/database_name/索引「数据集」为中文名；dataset_id 为 uuid。
+    """
+    out = tmp_path / "output"
+    uuid_name = "3f9a8fe712c24e79"
+    render_assets.render(_structure(), _analysis1(), _analysis2(),
+                         str(out), uuid_name, dataset_name="管道里程")
+    ds_dir = out / uuid_name
+    assert ds_dir.is_dir()  # 输出目录用 uuid
+    # 说明书「数据集」标题为中文名
+    md = (ds_dir / "database-spec.md").read_text(encoding="utf-8")
+    assert "中文名：管道里程" in md
+    dataset_section = md.split("## 数据集 / Dataset", 1)[1].split("## 整体说明", 1)[0]
+    assert uuid_name not in dataset_section  # 展示名区不得出现 uuid
+    # database_name 为中文名
+    schema = json.loads((ds_dir / "database_schema.json").read_text(encoding="utf-8"))
+    assert schema["database_name"] == "管道里程"
+    # assets-index：dataset_id=uuid（顶层 + 每个 chunk），数据集=中文名
+    index = json.loads((ds_dir / "assets-index.json").read_text(encoding="utf-8"))
+    assert index["dataset_id"] == uuid_name
+    assert index["数据集"] == "管道里程"
+    assert index["chunks"] and all(c["dataset_id"] == uuid_name for c in index["chunks"])
+
+
 # ---- 安全边界：SQL 标识符校验 ----
 
 def test_create_sql_sanitizes_identifiers():

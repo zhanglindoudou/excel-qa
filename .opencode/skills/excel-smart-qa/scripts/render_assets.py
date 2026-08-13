@@ -2,7 +2,7 @@
 """阶段四：知识资产生成与渲染（Task 5）。
 
 输入：最终确认的结构描述.json + analysis1.json + analysis2.json
-输出（output/<数据集名>/ 下）：
+输出（output/<uuid>/ 下）：
   database-spec.md         说明书人读版
   database_metadata.json   说明书 LLM 版（与 md 同源）
   database_schema.json     建表定义 + 源列↔库字段↔类型/单位/清洗映射（支持表不存在则创建）
@@ -10,6 +10,10 @@
   chunks/<topic>/chunk.json 检索 Chunk（仅 JSON）
   校验报告.md / 处理报告.md
 渲染是确定性的，重复执行会覆盖（校验报告除外）；chunks 目录会清理 analysis2 中不存在的孤儿 topic。
+
+名称契约：--name 传数据集内部标识（uuid，16 位小写 hex）——输出目录、schema 名、
+chunk dataset_id 全部用它（不再 normalize）；--dataset-name 传中文展示名——说明书
+「数据集」标题、database_name 字段、索引「数据集」用它（datasets-mapping 查询按中文名）。
 """
 
 import argparse
@@ -326,16 +330,22 @@ def _render_database_schema(analysis2, dataset_name, cleaning_rules):
     }
 
 
-def _render_index(analysis2, source_excel, dataset_name):
-    """assets-index.json：来源Excel↔Chunk↔说明书↔schema 映射。"""
+def _render_index(analysis2, source_excel, name, dataset_name=None):
+    """assets-index.json：来源Excel↔Chunk↔说明书↔schema 映射。
+
+    name: 数据集内部标识（uuid）——dataset_id（顶层与每个 chunk）用它；
+    dataset_name: 中文展示名——「数据集」字段用它（缺省回退为 name）。
+    """
     return {
-        "数据集": dataset_name,
+        "dataset_id": name,
+        "数据集": dataset_name or name,
         "来源Excel": source_excel,
         "说明书": "database-spec.md",
         "说明书LLM版": "database_metadata.json",
         "schema": "database_schema.json",
         "chunks": [
-            {"topic": c["topic"], "标题": c["标题"], "文件": f"chunks/{c['topic']}/chunk.json"}
+            {"topic": c["topic"], "标题": c["标题"], "文件": f"chunks/{c['topic']}/chunk.json",
+             "dataset_id": name}
             for c in analysis2["检索Chunk"]
         ],
         "说明": "将来可基于此索引将各材料入库或写入向量库。",
@@ -367,19 +377,26 @@ def _cleaning_rules_map(analysis2):
     ]
 
 
-def render(structure, analysis1, analysis2, output_dir, dataset_name):
-    """执行全部渲染，返回 database_metadata.json 对象（便于测试与 SKILL 复用）。"""
-    out_root = os.path.join(output_dir, dataset_name)
+def render(structure, analysis1, analysis2, output_dir, name, dataset_name=None):
+    """执行全部渲染，返回 database_metadata.json 对象（便于测试与 SKILL 复用）。
+
+    name: 数据集内部标识（uuid）——输出目录/chunk dataset_id 用它；
+    dataset_name: 中文展示名——说明书「数据集」标题/database_name/索引「数据集」
+    用它（缺省回退为 name）。
+    """
+    out_root = os.path.join(output_dir, name)
     os.makedirs(out_root, exist_ok=True)
 
+    display_name = dataset_name or name
     source_excel = structure["file"]["name"]
     # 构建 字段名 → 枚举值 映射（通用：按 Excel 列名匹配字段，供说明书注入）
     enum_map, totals = _build_enum_map(structure, analysis2)
-    spec_md = _render_database_spec_md(analysis2, enum_map, totals=totals, dataset_name=dataset_name)
+    spec_md = _render_database_spec_md(analysis2, enum_map, totals=totals,
+                                       dataset_name=display_name)
     metadata = analysis2["数据库说明书"]
     cleaning_rules = _cleaning_rules_map(analysis2)
-    schema = _render_database_schema(analysis2, dataset_name, cleaning_rules)
-    index = _render_index(analysis2, source_excel, dataset_name)
+    schema = _render_database_schema(analysis2, display_name, cleaning_rules)
+    index = _render_index(analysis2, source_excel, name, display_name)
 
     # 资产文件总是覆盖写入（确定性渲染，analysis2 修正后必须同步）
     assets = {
@@ -422,7 +439,7 @@ def render(structure, analysis1, analysis2, output_dir, dataset_name):
     # 处理报告
     pr_path = os.path.join(out_root, "处理报告.md")
     if not os.path.exists(pr_path):
-        report = render_processing_report(structure, analysis1, analysis2, dataset_name)
+        report = render_processing_report(structure, analysis1, analysis2, display_name)
         with open(pr_path, "w", encoding="utf-8") as f:
             f.write(report)
     else:
@@ -470,7 +487,10 @@ def _build_parser():
     ap.add_argument("--analysis2", required=True)
     ap.add_argument("--output", default=DEFAULT_ASSET_OUTPUT,
                     help=f"资产输出根目录（默认 {DEFAULT_ASSET_OUTPUT}）")
-    ap.add_argument("--name", required=True, help="数据集名")
+    ap.add_argument("--name", required=True,
+                    help="数据集内部标识（uuid，16 位小写 hex）——输出目录/chunk dataset_id 用它")
+    ap.add_argument("--dataset-name",
+                    help="数据集展示名（中文名）——说明书「数据集」/database_name/索引「数据集」用它；缺省用 --name")
     return ap
 
 
@@ -481,7 +501,8 @@ def main(argv=None):
     analysis1 = common.load_json(args.analysis1)
     analysis2 = common.load_json(args.analysis2)
 
-    metadata = render(structure, analysis1, analysis2, args.output, args.name)
+    metadata = render(structure, analysis1, analysis2, args.output, args.name,
+                      dataset_name=args.dataset_name)
     out_root = os.path.join(args.output, args.name)
 
     print(f"知识资产生成完成: {out_root}")

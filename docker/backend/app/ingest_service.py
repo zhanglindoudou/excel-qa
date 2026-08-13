@@ -912,6 +912,7 @@ async def run_ingest(task_id: str, dataset_id: str, dataset_name: str,
     dataset_name 为中文展示名（仅日志/展示，任务记录中另有 dataset 字段）。
     """
     import time as _time
+    dataset_name = dataset_name or dataset_id  # 防御：旧记录缺 dataset 时回退 uuid
     t_start = _time.time()
     logger.info("入库开始 task=%s dataset_id=%s dataset=%s file=%s",
                 task_id, dataset_id, dataset_name, upload_name)
@@ -957,7 +958,8 @@ async def run_ingest(task_id: str, dataset_id: str, dataset_name: str,
         # ④ 分析2 四步 + merge + render
         store.update(task_id, stage="analyzing2")
         logger.info("阶段 analyzing2: 说明书/schema/Chunk 生成")
-        a2_path = await _run_analysis2(skill, work, structure, a1, store, task_id)
+        a2_path = await _run_analysis2(skill, work, structure, a1, store, task_id,
+                                       dataset_name=dataset_name)
 
         # ⑤ 一致性校验 + 修正循环（≤N 轮，复用 _fix_loop）
         store.update(task_id, stage="validating2")
@@ -968,7 +970,8 @@ async def run_ingest(task_id: str, dataset_id: str, dataset_name: str,
             """每轮修正后重渲染 chunks"""
             run_script(["scripts.render_assets", "--structure", structure, "--analysis1", a1,
                         "--analysis2", a2_path, "--output", settings.assets_dir,
-                        "--name", os.path.basename(work)], cwd=skill)
+                        "--name", os.path.basename(work),
+                        "--dataset-name", dataset_name], cwd=skill)
 
         def _programmatic_fallback():
             """最后一轮兜底：剥离表名前缀 → 重合并 → STAT_UNIT 注入 → 重渲染 → 重校验"""
@@ -983,7 +986,8 @@ async def run_ingest(task_id: str, dataset_id: str, dataset_name: str,
                             "--fields", fields_part,
                             "--schema", os.path.join(work, "analysis2-schema-part.json"),
                             "--chunks", os.path.join(work, "analysis2-chunks-part.json"),
-                            "--name", os.path.basename(work), "--out", a2_path],
+                            "--name", os.path.basename(work),
+                            "--dataset-name", dataset_name, "--out", a2_path],
                            cwd=skill, check=False)
 
             # ② STAT_UNIT_MISSING 程序化修复（必须在 merge 之后，否则被覆盖）
@@ -1016,7 +1020,8 @@ async def run_ingest(task_id: str, dataset_id: str, dataset_name: str,
         store.update(task_id, stage="materializing")
         logger.info("阶段 materializing: PG 入库 + MinIO 上传 + 关联关系")
         run_script(["scripts.materialize", "--dataset", dataset_id, "--excel", excel_path,
-                    "--assets-dir", os.path.join(settings.assets_dir, dataset_id)], cwd=skill)
+                    "--assets-dir", os.path.join(settings.assets_dir, dataset_id),
+                    "--dataset-name", dataset_name], cwd=skill)
 
         # ⑦ 向量化
         store.update(task_id, stage="vectorizing")
@@ -1336,12 +1341,13 @@ async def _fix_loop(skill, structure, target, label, store, task_id,
 
 
 
-async def _run_analysis2(skill, work, structure, a1, store, task_id):
+async def _run_analysis2(skill, work, structure, a1, store, task_id, dataset_name=None):
     """分析2 四步流水线（严格串行，每步生成+校验+修正通过后才进入下一步）。
 
     数据依赖：fields 依赖 structure、schema 依赖 fields、chunks 不依赖前序产出
     （chunk 只参考原始结构描述和分析1，保证纯净性）。
     每步通过后将其产出注入下一步的生成 prompt，确保 LLM 有真实上下文。
+    dataset_name: 中文展示名，透传给 merge（处理说明）与 render_assets（--dataset-name）。
     """
     parts = ["structure", "fields", "schema", "chunks"]
     prompts = {
@@ -1481,7 +1487,8 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
                           "--fields", os.path.join(work, "analysis2-fields-part.json"),
                           "--schema", os.path.join(work, "analysis2-schema-part.json"),
                           "--chunks", os.path.join(work, "analysis2-chunks-part.json"),
-                          "--name", os.path.basename(work), "--out", a2_path],
+                          "--name", os.path.basename(work),
+                          "--dataset-name", dataset_name, "--out", a2_path],
                          cwd=skill, check=False)
         if "analysis2 已合并" in out:
             merge_ok = True
@@ -1509,7 +1516,8 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
                           "--fields", fields_part_file,
                           "--schema", os.path.join(work, "analysis2-schema-part.json"),
                           "--chunks", os.path.join(work, "analysis2-chunks-part.json"),
-                          "--name", os.path.basename(work), "--out", a2_path],
+                          "--name", os.path.basename(work),
+                          "--dataset-name", dataset_name, "--out", a2_path],
             a1_path=a1, skill=skill)
         if not merge_ok2:
             raise RuntimeError(f"analysis2 merge 修正超限（{settings.fix_max_rounds} 轮 + opencode 兜底均失败）")
@@ -1540,5 +1548,6 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id):
     run_script(["scripts.render_assets", "--structure", structure, "--analysis1", a1,
                 "--analysis2", a2_path,
                 "--output", settings.assets_dir,
-                "--name", os.path.basename(work)], cwd=skill)
+                "--name", os.path.basename(work),
+                "--dataset-name", dataset_name], cwd=skill)
     return a2_path

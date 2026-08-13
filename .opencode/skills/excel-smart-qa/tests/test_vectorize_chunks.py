@@ -285,9 +285,10 @@ def test_vectorize_missing_assets_no_error(monkeypatch, tmp_path):
     assert rows[0][7] == ""    # source_excel 空字符串
 
 
-def test_vectorize_dataset_id_normalized_consistently(monkeypatch, tmp_path):
-    """混合大小写数据集名：INSERT 与 DELETE 使用同一规范化 dataset_id（幂等）"""
-    base = _build_assets_dir(tmp_path, "My_Dataset",
+def test_vectorize_dataset_id_passthrough_verbatim(monkeypatch, tmp_path):
+    """数字开头 uuid：INSERT 与 DELETE 必须使用原始 uuid，不得 normalize 成 ds_ 前缀"""
+    uuid_ds = "5e6f7a8b9c0d1e2f"
+    base = _build_assets_dir(tmp_path, uuid_ds,
                              chunks_data={"T1": {"topic": "T1", "标题": "T1", "内容": "C1"}},
                              schema_tables=["管道里程明细"], objects={}, source_excel="x.xlsx")
     conn = FakeConn()
@@ -297,7 +298,7 @@ def test_vectorize_dataset_id_normalized_consistently(monkeypatch, tmp_path):
 
     args = mock.Mock()
     args.assets_dir = str(base)
-    args.dataset = "My_Dataset"
+    args.dataset = uuid_ds
     args.embed_url = "http://localhost:8006"
     args.model = "gemma3:4b"
     args.dim = 768
@@ -307,18 +308,16 @@ def test_vectorize_dataset_id_normalized_consistently(monkeypatch, tmp_path):
     args.user = "postgres"
     args.password = ""
 
-    expected_id = vectorize_chunks.db_utils.normalize_dataset_id("My_Dataset")
-
-    vectorize_chunks.vectorize("My_Dataset", args)
+    vectorize_chunks.vectorize(uuid_ds, args)
 
     delete_calls = [c for c in conn.cursor_.calls
                     if c[0] == "execute" and "DELETE FROM" in str(c[1])]
-    assert delete_calls[0][2] == (expected_id,)
+    assert delete_calls[0][2] == (uuid_ds,)
 
     insert_calls = [c for c in conn.cursor_.calls
                     if c[0] == "executemany" and "INSERT INTO" in str(c[1])]
     rows = insert_calls[0][2]
-    assert all(row[0] == expected_id for row in rows)
+    assert all(row[0] == uuid_ds for row in rows)
 
 
 # ---- --assets-dir 参数测试 ----

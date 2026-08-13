@@ -205,7 +205,8 @@ def test_delete_same_name_task_does_not_break_other(monkeypatch, tmp_path):
 
     用户实测 bug 回归：旧实现按 dataset 名级联（目录/schema/MinIO 同名共享），
     删除旧任务会摧毁同名新任务。uuid 化后按各自 dataset_id 落点与删除，互不干扰。
-    注意第二个 uuid 以数字开头（normalize_dataset_id 会给它加 ds_ 前缀的典型场景），
+    待删任务 uuid 以数字开头（normalize_dataset_id 会给它加 ds_ 前缀的典型场景——
+    若删除侧仍 normalize，会删到 ds_ 前缀、原始 schema 残留且幸存任务被误伤），
     删除必须直接用原始 uuid，不得经 normalize 变换。
     """
     from app import config
@@ -214,8 +215,8 @@ def test_delete_same_name_task_does_not_break_other(monkeypatch, tmp_path):
     monkeypatch.setattr(config.settings, "work_dir", work_dir)
     monkeypatch.setattr(config.settings, "assets_dir", assets_dir)
     dataset = "同名测试数据集"
-    id_error = "a1b2c3d4e5f60718"  # 待删任务 uuid
-    id_ok = "5e6f7a8b9c0d1e2f"     # 另一同名任务 uuid（首字符为数字）
+    id_error = "5e6f7a8b9c0d1e2f"  # 待删任务 uuid（首字符为数字）
+    id_ok = "a1b2c3d4e5f60718"     # 另一同名任务 uuid（字母开头）
     tid_error = _setup_test_dataset(dataset, work_dir, assets_dir, dataset_id=id_error)
     tid_ok = _setup_test_dataset(dataset, work_dir, assets_dir, dataset_id=id_ok)
     store = TaskStore("redis://localhost:6379/15")

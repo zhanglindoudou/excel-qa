@@ -150,9 +150,11 @@ def vectorize(dataset, args):
     if not chunks:
         raise RuntimeError(f"未找到任何 chunk 文件: {assets_dir}/chunks/")
 
-    # 规范化 dataset_id 在收集与写入前统一计算，确保 DELETE/INSERT 使用同一值（幂等）
+    # dataset_id 直接用原始 uuid（不再 normalize——数字开头 uuid 若 normalize
+    # 会加 ds_ 前缀，与 PG schema/MinIO 前缀/删除方不一致，级联删除会删不到）。
+    # 在收集与写入前统一取值，确保 DELETE/INSERT 使用同一值（幂等）。
     params = db_utils.postgres_params(args)
-    dataset_id_norm = db_utils.normalize_dataset_id(dataset)
+    dataset_id_norm = dataset
 
     # 读取快照数据
     snapshot_tables, snapshot_files, snapshot_excel = load_snapshot_data(assets_dir)
@@ -202,7 +204,7 @@ def vectorize(dataset, args):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Chunk 向量化导入 pgvector")
-    ap.add_argument("--dataset", required=True, help="数据集名称（子目录名）")
+    ap.add_argument("--dataset", required=True, help="数据集内部标识（uuid，子目录名）")
     ap.add_argument("--assets-dir", help="资产目录（默认 data/knowledge-assets/<数据集名>）")
     ap.add_argument("--dim", type=int, default=768, help="向量维度（默认 768）")
     ap.add_argument("--embed-url", default="http://localhost:8006", help="embedding 服务地址")

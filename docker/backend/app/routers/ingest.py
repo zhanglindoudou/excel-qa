@@ -124,9 +124,15 @@ def delete_ingest(task_id: str):
                              connect_timeout=10) as conn:
             with conn.cursor() as cur:
                 cur.execute("DROP SCHEMA IF EXISTS " + Identifier(dataset_id).as_string(conn) + " CASCADE")
+                deleted_rows = 0
                 for t in ("asset_chunk_vectors", "asset_chunks", "asset_files",
                           "asset_tables", "asset_datasets"):
                     cur.execute(f"DELETE FROM public.{t} WHERE dataset_id = %s", (dataset_id,))
+                    deleted_rows += cur.rowcount or 0
+        if deleted_rows == 0:
+            # 中间态兜底：正常数据集应有 asset 记录；0 行提示可能残留（如曾按旧名落点）
+            logger.warning("级联删除 PG 无 asset 行被删 dataset_id=%s（0 行，可能中间态残留）",
+                           dataset_id)
     except Exception as e:
         logger.exception("级联删除 PG 失败 dataset=%s", dataset_id)
         errors.append(f"PG: {e}")
@@ -135,8 +141,13 @@ def delete_ingest(task_id: str):
         mc_cfg = minio_params({})
         mc = Minio(mc_cfg["endpoint"], access_key=mc_cfg["access_key"],
                    secret_key=mc_cfg["secret_key"], secure=False)
+        removed = 0
         for o in mc.list_objects(mc_cfg["bucket"], prefix=dataset_id + "/", recursive=True):
             mc.remove_object(mc_cfg["bucket"], o.object_name)
+            removed += 1
+        if removed == 0:
+            logger.warning("级联删除 MinIO 0 个对象 dataset_id=%s（前缀可能残留或本就不存在）",
+                           dataset_id)
     except Exception as e:
         logger.exception("级联删除 MinIO 失败 dataset=%s", dataset_id)
         errors.append(f"MinIO: {e}")

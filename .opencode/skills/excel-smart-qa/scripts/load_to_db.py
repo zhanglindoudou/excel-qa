@@ -480,16 +480,19 @@ def _unpivot_rows(excel_path, table_name, table_def):
     return rows, field_order, None
 
 
-def load_postgres(schema_path, excel_path, dataset, params):
+def load_postgres(schema_path, excel_path, dataset, params, dataset_name=None):
     """多表入库 PostgreSQL：DROP→CREATE→索引→INSERT→回读统计。返回统计 dict。
 
     支持 unpivot：当 table 定义中包含 unpivot 指令时，自动将宽表展开为长表。
+    dataset: 数据集内部标识（uuid）——schema 名直接用它（不再 normalize，
+    数字开头 uuid 若 normalize 会加 ds_ 前缀，与删除方不一致导致漏删）。
+    dataset_name: 中文展示名，仅写入 load-stats.json 的「数据集」字段（缺省用 dataset）。
     """
     schema = common.load_json(schema_path)
-    schema_name = db_utils.normalize_dataset_id(dataset)
+    schema_name = dataset
     db_utils.ensure_database(params)
 
-    stats = {"数据集": dataset, "tables": {}}
+    stats = {"数据集": dataset_name or dataset, "tables": {}}
 
     with db_utils.connect(params) as conn, conn.cursor() as cur:
         cur.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema_name}"')
@@ -551,7 +554,8 @@ def main(argv=None):
     ap.add_argument("--excel", required=True, help="Excel 文件路径")
     ap.add_argument("--db", help="SQLite 输出文件路径（--engine sqlite 时必填）")
     ap.add_argument("--engine", choices=["sqlite", "postgres"], default="sqlite")
-    ap.add_argument("--dataset", help="数据集名（--engine postgres 时必填）")
+    ap.add_argument("--dataset", help="数据集内部标识（uuid，--engine postgres 时必填）")
+    ap.add_argument("--dataset-name", help="数据集展示名（中文名，仅写入 load-stats.json；缺省用 --dataset）")
     ap.add_argument("--database", help="PostgreSQL 目标库（默认 excel_qa）")
     ap.add_argument("--maintenance-db", help="PostgreSQL 维护库（默认 postgres）")
     ap.add_argument("--host", help="PostgreSQL host（默认 PGHOST 或 localhost）")
@@ -563,7 +567,8 @@ def main(argv=None):
         if not args.dataset:
             ap.error("--engine postgres 需要 --dataset")
         params = db_utils.postgres_params(args)
-        load_postgres(args.schema, args.excel, args.dataset, params)
+        load_postgres(args.schema, args.excel, args.dataset, params,
+                      dataset_name=args.dataset_name)
     else:
         if not args.db:
             ap.error("--engine sqlite 需要 --db")
