@@ -10,8 +10,11 @@ description: 将 Excel（.xlsx/.xls）转换为标准化数据知识资产（数
 ## 输入输出
 
 - **输入**：一个或多个 Excel 文件路径（`.xlsx` / `.xls`），或包含 Excel 的目录。
-- **数据集名规范（重要）**：建议使用**英文小写下划线**命名（如 `pipeline_mileage`、`hotel_ops_2025`），不要用中文或大写。内部标识（PG schema、MinIO 前缀、向量表 dataset_id）由 `normalize_dataset_id()` 统一派生：小写、非字母数字转下划线、数字/字母与中文间插下划线（如 `智能问数测试数据_酒店经营V1` → `智能问数测试数据_酒店经营_v1`）。**英文小写命名时显示名与内部标识完全一致**，避免双轨；使用中文/大写名时 materialize 会给出警告。
-- **输出**：每个 Excel 独立产出至 `data/knowledge-assets/<数据集名>/`：
+- **数据集标识（双字段，重要）**：每个数据集有两个标识，一一对应、由系统维护，**不得混淆**：
+  - **uuid（程序标识）**：上传时生成（`uuid.uuid4().hex[:16]`，16 位小写 hex）。PG schema、MinIO 前缀、`work/` 目录、Chunk 的 dataset_id 等一切程序相关标识一律用它，脚本不再 normalize。
+  - **数据集名称（展示名）**：中文名（默认取文件名去扩展名），仅用于说明书「数据集」标题、索引「数据集」字段、asset_datasets 展示名等展示类字段/文案。
+  - 规则：查数据库/SQL/程序相关内容一律用 uuid；展示类名称字段一律填中文名；禁止从文件路径推断展示名。
+- **输出**：每个 Excel 独立产出至 `data/knowledge-assets/<uuid>/`：
   - `database-spec.md`：数据库说明书（人读版）
   - `database_metadata.json`：数据库说明书（LLM 版，与 md 同源一致）
   - `database_schema.json`：建表定义（`CREATE TABLE IF NOT EXISTS`，支持表不存在则创建）+ 源列↔库字段↔类型/单位/清洗映射
@@ -44,26 +47,26 @@ python -m scripts.check_deps
 
 > 流水线由本 Skill 在会话内推进：**确定性步骤调用 Python 脚本，LLM 分析步骤由会话模型承担**。Python 程序不直连 LLM。
 
-对每个 Excel 文件 `<xlsx>`，数据集名 `<数据集名>`（默认取文件名去扩展名）：
+对每个 Excel 文件 `<xlsx>`，程序标识 `<uuid>`（新数据集先执行 `python -c "import uuid; print(uuid.uuid4().hex[:16])"` 生成；同一数据集断点续跑必须复用原 uuid），展示名 `<展示名>`（中文名，默认取文件名去扩展名）。后续命令的 `--name`/`--dataset` 一律传 `<uuid>`，展示名走 `--dataset-name`/`--original-name`。
 
 ### 阶段一：客观结构解析（程序）
 
 ```bash
-python -m scripts.parse_excel --input <xlsx> --outdir work --name <数据集名>
+python -m scripts.parse_excel --input <xlsx> --outdir work --name <uuid> --original-name <展示名>
 ```
 
-产出 `work/<数据集名>/结构描述.json`（Sheet/表头/列/类型/画像/合并单元格，不推断业务含义）。断点续跑：文件已存在则跳过（也可直接复用已有结构描述）。
+产出 `work/<uuid>/结构描述.json`（Sheet/表头/列/类型/画像/合并单元格，不推断业务含义）。断点续跑：文件已存在则跳过（也可直接复用已有结构描述）。
 
 ### 阶段二：LLM 分析1（会话模型）
 
-1. 读取 `work/<数据集名>/结构描述.json`，加载 `prompts/分析1.prompt.md` 并注入结构描述。
-2. 会话模型按 `templates/schema_analysis1.json` 输出 JSON，**用写文件工具写入** `work/<数据集名>/analysis1.json`（重写整个文件）。
+1. 读取 `work/<uuid>/结构描述.json`，加载 `prompts/分析1.prompt.md` 并注入结构描述。
+2. 会话模型按 `templates/schema_analysis1.json` 输出 JSON，**用写文件工具写入** `work/<uuid>/analysis1.json`（重写整个文件）。
 3. 程序校验：文件存在 → `json.load` 成功 → `jsonschema.validate` 通过；任一失败计入修正轮次。
 
 ### 阶段三：程序校验与自动修正（程序 + LLM，上限 N 轮）
 
 ```bash
-python -m scripts.validate_logical --structure work/<数据集名>/结构描述.json --analysis work/<数据集名>/analysis1.json --round <N>
+python -m scripts.validate_logical --structure work/<uuid>/结构描述.json --analysis work/<uuid>/analysis1.json --round <N>
 ```
 
 - 校验项：引用闭合（列/Sheet/表存在）、字段类型一致、主键唯一、表关系闭合、清洗规则白名单、无依据推断检测。
@@ -76,22 +79,22 @@ python -m scripts.validate_logical --structure work/<数据集名>/结构描述.
 
 **Step A：说明书·结构骨架**
 ```bash
-python -m scripts.validate_analysis2_parts --part structure --data work/<数据集名>/analysis2-structure-part.json --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json
+python -m scripts.validate_analysis2_parts --part structure --data work/<uuid>/analysis2-structure-part.json --structure work/<uuid>/结构描述.json --analysis1 work/<uuid>/analysis1.json
 ```
 
 **Step B：说明书·字段细节**（依赖 Step A）
 ```bash
-python -m scripts.validate_analysis2_parts --part fields --data work/<数据集名>/analysis2-fields-part.json --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json
+python -m scripts.validate_analysis2_parts --part fields --data work/<uuid>/analysis2-fields-part.json --structure work/<uuid>/结构描述.json --analysis1 work/<uuid>/analysis1.json
 ```
 
 **Step C：schema/入库材料**（依赖字段信息）
 ```bash
-python -m scripts.validate_analysis2_parts --part schema --data work/<数据集名>/analysis2-schema-part.json --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json
+python -m scripts.validate_analysis2_parts --part schema --data work/<uuid>/analysis2-schema-part.json --structure work/<uuid>/结构描述.json --analysis1 work/<uuid>/analysis1.json
 ```
 
 **Step D：检索 Chunk**
 ```bash
-python -m scripts.validate_analysis2_parts --part chunks --data work/<数据集名>/analysis2-chunks-part.json --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json
+python -m scripts.validate_analysis2_parts --part chunks --data work/<uuid>/analysis2-chunks-part.json --structure work/<uuid>/结构描述.json --analysis1 work/<uuid>/analysis1.json
 ```
 
 每步流程：加载对应子 prompt（`prompts/分析2.结构骨架.prompt.md` / `分析2.字段细节.prompt.md` / `分析2.schema.prompt.md` / `分析2.chunk.prompt.md`）→ 会话模型写入 part 文件 → 程序校验 → 有 error 加载 `修正.prompt.md` 重写整个 part → 重新校验（**≤3 轮**）。前序步骤未通过不得进入下一步。
@@ -99,23 +102,23 @@ python -m scripts.validate_analysis2_parts --part chunks --data work/<数据集�
 > part 文件统一命名 `analysis2-<part>-part.json`（与 `结构描述.json` 同目录）。四步全部完成后可一次校验：
 
 ```bash
-python -m scripts.validate_analysis2_parts --all --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json
+python -m scripts.validate_analysis2_parts --all --structure work/<uuid>/结构描述.json --analysis1 work/<uuid>/analysis1.json
 ```
 
 **合并**（全部通过后）：
 ```bash
-python -m scripts.merge_analysis2 --structure work/<数据集名>/analysis2-structure-part.json --fields work/<数据集名>/analysis2-fields-part.json --schema work/<数据集名>/analysis2-schema-part.json --chunks work/<数据集名>/analysis2-chunks-part.json --name <数据集名> --out work/<数据集名>/analysis2.json
+python -m scripts.merge_analysis2 --structure work/<uuid>/analysis2-structure-part.json --fields work/<uuid>/analysis2-fields-part.json --schema work/<uuid>/analysis2-schema-part.json --chunks work/<uuid>/analysis2-chunks-part.json --name <uuid> --dataset-name <展示名> --out work/<uuid>/analysis2.json
 ```
 
 **程序渲染**（生成 6+N 资产，断点续跑）：
 ```bash
-python -m scripts.render_assets --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json --analysis2 work/<数据集名>/analysis2.json --name <数据集名>
+python -m scripts.render_assets --structure work/<uuid>/结构描述.json --analysis1 work/<uuid>/analysis1.json --analysis2 work/<uuid>/analysis2.json --name <uuid> --dataset-name <展示名>
 ```
 
 ### 阶段五：知识资产一致性校验（程序 + LLM，上限 N 轮）
 
 ```bash
-python -m scripts.validate_assets --structure work/<数据集名>/结构描述.json --analysis1 work/<数据集名>/analysis1.json --analysis2 work/<数据集名>/analysis2.json --chunks-dir data/knowledge-assets/<数据集名>/chunks --out data/knowledge-assets/<数据集名>/校验报告.md
+python -m scripts.validate_assets --structure work/<uuid>/结构描述.json --analysis1 work/<uuid>/analysis1.json --analysis2 work/<uuid>/analysis2.json --chunks-dir data/knowledge-assets/<uuid>/chunks --out data/knowledge-assets/<uuid>/校验报告.md
 ```
 
 - 校验项：字段真实存在、指标/维度来源、表关系一致、Chunk 与说明书一致、Chunk 纯净性（不含 schema 细节）。
@@ -127,7 +130,7 @@ python -m scripts.validate_assets --structure work/<数据集名>/结构描述.j
 按 `database_schema.json` 建表 + 从 Excel 读数据入库（示例 SQLite；换 PostgreSQL 改连接即可）：
 
 ```bash
-python -m scripts.load_to_db --schema data/knowledge-assets/<数据集名>/database_schema.json --excel <xlsx> --db <output.db>
+python -m scripts.load_to_db --schema data/knowledge-assets/<uuid>/database_schema.json --excel <xlsx> --db <output.db>
 ```
 
 - 自动执行 `create_sql`（表不存在则创建）与 `索引语句`（独立 CREATE INDEX）
@@ -139,16 +142,16 @@ python -m scripts.load_to_db --schema data/knowledge-assets/<数据集名>/datab
 
 ```bash
 # 一键落地（推荐）：入库 → MinIO 上传 → 关联关系保存（连接信息读 config.json）
-python -m scripts.materialize --dataset <数据集名> --excel <xlsx>
+python -m scripts.materialize --dataset <uuid> --dataset-name <展示名> --excel <xlsx>
 
 # 部分重跑
-python -m scripts.materialize --dataset <数据集名> --excel <xlsx> --only load --only upload
+python -m scripts.materialize --dataset <uuid> --dataset-name <展示名> --excel <xlsx> --only load --only upload
 
 # 单步执行
-python -m scripts.load_to_db --schema data/knowledge-assets/<数据集名>/database_schema.json \
-    --excel <xlsx> --engine postgres --dataset <数据集名>
-python -m scripts.upload_assets --dataset <数据集名>
-python -m scripts.save_relationships --dataset <数据集名>
+python -m scripts.load_to_db --schema data/knowledge-assets/<uuid>/database_schema.json \
+    --excel <xlsx> --engine postgres --dataset <uuid> --dataset-name <展示名>
+python -m scripts.upload_assets --dataset <uuid>
+python -m scripts.save_relationships --dataset <uuid> --dataset-name <展示名>
 ```
 
 前置条件：PostgreSQL（目标库 excel_qa 自动创建，每数据集独立 schema）与 MinIO（bucket excel-assets 自动创建）。
@@ -160,7 +163,7 @@ python -m scripts.save_relationships --dataset <数据集名>
 
 ```bash
 docker exec wenshu-minio mc alias set local http://minio:9000 minioadmin minioadmin123
-docker exec wenshu-minio mc ls --recursive local/excel-assets/<数据集名>/ | wc -l
+docker exec wenshu-minio mc ls --recursive local/excel-assets/<uuid>/ | wc -l
 docker exec wenshu-postgres psql -U wenshu -d excel_qa -c "SELECT count(*) FROM asset_files"
 ```
 
@@ -170,7 +173,7 @@ docker exec wenshu-postgres psql -U wenshu -d excel_qa -c "SELECT count(*) FROM 
 
 ```bash
 # 向量化入库（embedding 服务默认 http://localhost:8006，模型 bge-m3，768 维，读 config.json）
-python -m scripts.vectorize_chunks --dataset <数据集名>
+python -m scripts.vectorize_chunks --dataset <uuid>
 ```
 
 - 前置条件：embedding 服务可用（**POST** 探测：`curl -X POST http://localhost:8006/v1/embeddings -H 'Content-Type: application/json' -d '{"model":"bge-m3","input":"测试"}'`，注意 GET 返回 404 属正常）、excel_qa 库已启用 pgvector（脚本自动 `CREATE EXTENSION IF NOT EXISTS vector`）。
