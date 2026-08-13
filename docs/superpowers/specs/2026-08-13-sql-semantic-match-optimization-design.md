@@ -37,10 +37,29 @@
 ## Part A: 入库侧说明书枚举值扩展
 
 ### 改动文件
-- `docker/.opencode/skills/excel-smart-qa/scripts/render_assets.py` — 实际路径
-  `/data/excel-smart-qa/.opencode/skills/excel-smart-qa/scripts/render_assets.py`
+- `/data/excel-smart-qa/.opencode/skills/excel-smart-qa/scripts/parse_excel.py` — **新增**(枚举值源头)
+- `/data/excel-smart-qa/.opencode/skills/excel-smart-qa/scripts/render_assets.py`
 
-### 改动内容(`_build_enum_map`)
+### 枚举值数据链(先看清源头再改)
+
+```
+parse_excel.py(读 Excel 全列去重,当前上限 50)→ 结构描述.json 的 fields[].枚举值
+  → analysis1/2(LLM 读枚举值做字段画像)
+  → render_assets._build_enum_map(当前上限 20,跳过「名称」类)→ 说明书「(取值:)」
+```
+
+**关键**: parse_excel 的枚举值上限(50)小于 render 上限(20→200),站名超过 50 个时
+枚举值直接为 None,render 再放宽也拿不到数据。因此必须**两级上限一起调**。
+
+### 改动内容
+
+**parse_excel.py**(`fields[col]` 的「枚举值」):
+```
+上限 50 → MAX_PARSE_ENUM_VALUES(常量 = 200)
+(全列扫描本身完整,只是截断;200 与 render 对齐,analysis1 prompt 增加 ~2-5KB,可接受)
+```
+
+**render_assets.py**(`_build_enum_map`):
 
 ```
 1. noise_cols 移除「名称」(站名/产品名/公司名等实体字段现在也注入枚举值)
@@ -58,8 +77,13 @@
 应对方式: ILIKE 模糊匹配(Part B 规则)。
 ```
 
-### 测试(`excel-smart-qa/tests/test_render_assets.py`)
+### 测试(`excel-smart-qa/tests/test_parse_excel.py` + `test_render_assets.py`)
 
+parse_excel:
+1. 列 51-200 个去重值: 枚举值完整注入(当前代码 50 上限会返回 None)
+2. 201+ 值: 截断为 200
+
+render_assets:
 1. 名称类字段(如「站名」)现在注入枚举值(更新 test_build_enum_map_skips_noise_columns)
 2. 2-20 上限测试改为 2-200;31 个值(原超长跳过用例)现在应注入 31 个
 3. 201+ 值: 截断为 200 且标注「共N个,仅展示前200」
@@ -77,7 +101,8 @@
 ```
 8. WHERE 中的文本实体词(站名/名称/公司名/产品名等)是用户口语化表达,与库内存储值
    存在命名差异(可能多了/少了"LNG/接收站/省/市"等词):
-   a) 优先使用说明书「(取值:…)」段中的标准写法做精确匹配;
+   a) **优先使用说明书「(取值:…)」段中的标准写法做精确匹配(= / IN)**——精确匹配
+      不被禁用,禁用的只是"用用户原话做精确匹配"(必然失败)
    b) 用户说法与标准值不一致,或说明书未给出取值时:
       - 禁止直接用用户原话做 = 或 IN 精确匹配
       - 必须提取核心关键词(去掉「省/市/县/接收站/LNG/公司」等通用词),
@@ -86,6 +111,8 @@
       - 禁止把完整用户短语塞进 ILIKE(如 '%新天唐山接收站%' 无法匹配
         '新天唐山LNG接收站',必须用 '%新天唐山%')
    c) 说明书取值标注「仅展示前N」时,取值可能不全,一律走 ILIKE
+   (性能说明: 物化资产表为单个 Excel 数据,数千~数万行,ILIKE 全表扫描毫秒级;
+   执行已有 30s statement_timeout 与 max_rows=500 双兜底,无需索引)
 ```
 
 ### 测试(`excel-smart-qa-search/tests/test_rag_pipeline.py`)
