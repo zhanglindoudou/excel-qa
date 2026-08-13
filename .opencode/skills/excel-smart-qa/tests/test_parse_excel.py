@@ -235,3 +235,24 @@ def test_header_candidates_multi_row_data_integrity(tmp_path):
     # 数据完整优先：真实表头（行2）被选中，而非残留分组表头（行1）
     assert sheet["header_row"] == 2
     assert len(sheet["header_candidates"]) >= 2
+
+
+# ---- Task 1(2026-08-13): 枚举值上限 50→200 ----
+
+def test_enum_values_above_50_injected(tmp_path):
+    """51-200 个去重值: 枚举值完整注入(旧上限 50 会返回 None)。"""
+    p = tmp_path / "t.xlsx"
+    _single_col_xlsx(p, "站名", [f"站{i}" for i in range(55)])
+    r = parse_excel.parse(str(p))
+    enum = r["sheets"][0]["fields"]["站名"]["枚举值"]
+    assert enum is not None
+    assert len(enum) == 55
+
+
+def test_enum_values_capped_at_200(tmp_path):
+    """201+ 去重值: 截断为 200。"""
+    p = tmp_path / "t.xlsx"
+    _single_col_xlsx(p, "站名", [f"站{i}" for i in range(210)])
+    r = parse_excel.parse(str(p))
+    enum = r["sheets"][0]["fields"]["站名"]["枚举值"]
+    assert len(enum) == 200

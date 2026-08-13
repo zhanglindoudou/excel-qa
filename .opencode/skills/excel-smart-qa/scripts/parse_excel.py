@@ -23,6 +23,8 @@ import pandas as pd
 
 from scripts import common
 
+MAX_PARSE_ENUM_VALUES = 200  # 字段枚举值注入上限(与 render_assets 对齐;全列去重完整,仅截断)
+
 # 允许的清洗规则白名单（Task 3/4 校验共用）
 ALLOWED_CLEANING_RULES = {
     "trim",
@@ -191,8 +193,8 @@ def _build_sheet(name, matrix, merged_ranges):
             "unique_count": len({_serialize(v) for v in nonempty_values}),
             "min": min(numeric_values) if numeric_values else None,
             "max": max(numeric_values) if numeric_values else None,
-            "枚举值": sorted({_serialize(v) for v in nonempty_values}, key=str)
-            if 0 < len({_serialize(v) for v in nonempty_values}) <= 50
+            "枚举值": sorted({_serialize(v) for v in nonempty_values}, key=str)[:MAX_PARSE_ENUM_VALUES]
+            if 0 < len({_serialize(v) for v in nonempty_values})
             else None,
         }
 
