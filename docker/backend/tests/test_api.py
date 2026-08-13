@@ -285,3 +285,54 @@ def test_datasets_spec_404_when_missing(monkeypatch, tmp_path):
         r = c.get("/api/datasets/1a2b3c4d5e6f7890/spec")
     assert r.status_code == 404
     assert r.json() == {"detail": "说明书不存在"}
+
+
+def test_datasets_spec_rejects_path_traversal(monkeypatch, tmp_path):
+    """路径穿越(解码后为 ..)→ 404,且不读取任何文件。
+
+    /api/datasets/%2E%2E/spec 经 httpx 解码 → scope path /api/datasets/../spec,
+    路由把 .. 作为 {dataset_id} 交给处理器(与生产 uvicorn 原始 path 路由
+    收到的穿越参数一致)——正是可读 assets_dir 父目录下 database-spec.md
+    的真实攻击面;必须在校验层拒绝且不触碰文件系统。
+    """
+    from unittest import mock
+    from app import config
+    monkeypatch.setattr(config.settings, "assets_dir", str(tmp_path))
+    _patch_db_connect(monkeypatch, _FakeCursor(dataset_name=None))
+    c = TestClient(app)
+    with mock.patch("os.path.exists",
+                    mock.Mock(side_effect=AssertionError("穿越校验未拦截,不应检查文件"))):
+        r = c.get("/api/datasets/%2E%2E/spec")
+    assert r.status_code == 404
+    assert r.json() == {"detail": "说明书不存在"}
+
+
+def test_datasets_spec_rejects_encoded_slash_traversal(monkeypatch, tmp_path):
+    """编码斜杠穿越形式(..%2F..%2Fetc)→ 404,不读取任何文件。
+
+    TestClient 对 scope path 做两次百分号解码(httpx + unquote),该形式
+    因路径段数不匹配被路由层 404;生产(uvicorn 不做参数解码)下该串同样
+    保持编码态。校验层再兜底拒绝含 . / % 的 dataset_id。
+    """
+    from unittest import mock
+    from app import config
+    monkeypatch.setattr(config.settings, "assets_dir", str(tmp_path))
+    _patch_db_connect(monkeypatch, _FakeCursor(dataset_name=None))
+    c = TestClient(app)
+    with mock.patch("os.path.exists",
+                    mock.Mock(side_effect=AssertionError("不应检查文件"))):
+        r = c.get("/api/datasets/..%2F..%2Fetc/spec")
+    assert r.status_code == 404
+
+
+def test_datasets_spec_rejects_illegal_chars(monkeypatch, tmp_path):
+    """非法字符 → 404: 反斜杠(解码后 \ )到达处理器被校验拒绝;a/b 被路由层 404。"""
+    from app import config
+    monkeypatch.setattr(config.settings, "assets_dir", str(tmp_path))
+    _patch_db_connect(monkeypatch, _FakeCursor(dataset_name=None))
+    c = TestClient(app)
+    r = c.get("/api/datasets/a%5Cb/spec")  # 反斜杠: 路由可匹配,处理器校验拒绝
+    assert r.status_code == 404
+    assert r.json() == {"detail": "说明书不存在"}
+    r2 = c.get("/api/datasets/a/b/spec")   # 字面斜杠: 路径段数不匹配,路由层 404
+    assert r2.status_code == 404

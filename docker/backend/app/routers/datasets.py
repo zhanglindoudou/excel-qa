@@ -1,5 +1,6 @@
 # docker/backend/app/routers/datasets.py
 import os
+import re
 import sys
 
 from fastapi import APIRouter, HTTPException, Query
@@ -92,6 +93,14 @@ def get_dataset_spec(dataset_id: str):
     无则回退 MinIO {bucket}/{dataset_id}/database-spec.md（minio_params）；
     均无 → 404 {"detail": "说明书不存在"}。
     """
+    # 路径穿越防护：dataset_id 为原始 path 段(Starlette 已做百分号解码)，
+    # 直接拼入文件路径可读 assets_dir 之外的文件。校验字符集与上传校验
+    # (ingest.py) 一致：字母/数字/下划线/连字符/中文(兼容 16 位 hex uuid
+    # 与旧数据集 normalize 中文名)，并显式拒绝路径分隔符与 '..'。
+    if (not re.match(r"^[\w一-鿿-]+$", dataset_id)
+            or ".." in dataset_id or "/" in dataset_id or "\\" in dataset_id):
+        raise HTTPException(status_code=404, detail="说明书不存在")
+
     name = _dataset_display_name(dataset_id)
     local = os.path.join(settings.assets_dir, dataset_id, "database-spec.md")
     if os.path.exists(local):
