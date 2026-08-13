@@ -1,0 +1,135 @@
+# docker/backend/tests/test_ingest_queue.py
+import json
+import time
+
+import pytest
+
+from app.ingest_queue import IngestWorker
+from app.task_store import TaskStore
+
+TEST_REDIS_URL = "redis://localhost:6379/15"
+
+
+@pytest.fixture
+def store():
+    s = TaskStore(TEST_REDIS_URL)
+    yield s
+    # 清理本次测试的队列与任务(不 flushdb,不影响其他数据)
+    s._r.delete("ingest:queue")
+    for rec in s._list("ingest", limit=1000):
+        s.delete(rec["task_id"])
+
+
+def _wait_until(cond, timeout=10):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_worker_processes_in_fifo_order(store):
+    ids = []
+    for name in ("a", "b", "c"):
+        tid = store.create("ingest", dataset=name, filename=f"{name}.xlsx",
+                           upload_path=f"/tmp/{name}.xlsx")
+        store.enqueue("ingest", tid)
+        ids.append(tid)
+    order = []
+
+    def fake_run(tid, dataset, path, filename, st):
+        order.append(dataset)
+        st.update(tid, stage="done", status="success")
+
+    worker = IngestWorker(store, run_fn=fake_run, poll_timeout=0.05)
+    worker.start()
+    try:
+        assert _wait_until(lambda: len(order) == 3)
+        assert order == ["a", "b", "c"]
+        for tid in ids:
+            assert store.get(tid)["status"] == "success"
+    finally:
+        worker.stop()
+
+
+def test_worker_runs_one_task_at_a_time(store):
+    import threading
+    for name in ("a", "b"):
+        tid = store.create("ingest", dataset=name, upload_path=f"/tmp/{name}.xlsx")
+        store.enqueue("ingest", tid)
+    lock = threading.Lock()
+    running = 0
+    max_running = 0
+
+    def fake_run(tid, dataset, path, filename, st):
+        nonlocal running, max_running
+        with lock:
+            running += 1
+            max_running = max(max_running, running)
+        time.sleep(0.15)  # 两个任务重叠窗口: 若并发则 max_running 会到 2
+        with lock:
+            running -= 1
+        st.update(tid, stage="done", status="success")
+
+    worker = IngestWorker(store, run_fn=fake_run, poll_timeout=0.05)
+    worker.start()
+    try:
+        assert _wait_until(lambda: store.list("ingest", limit=10)
+                           and all(r["status"] == "success" for r in store.list("ingest", limit=10)))
+        assert max_running == 1
+    finally:
+        worker.stop()
+
+
+def test_worker_skips_deleted_and_failed_tasks(store):
+    deleted = store.create("ingest", dataset="del")
+    store.enqueue("ingest", deleted)
+    store.delete(deleted)
+    failed = store.create("ingest", dataset="fail")
+    store.enqueue("ingest", failed)
+    store.update(failed, stage="failed", status="error", error="swept")
+    ok = store.create("ingest", dataset="ok", upload_path="/tmp/ok.xlsx")
+    store.enqueue("ingest", ok)
+    order = []
+
+    def fake_run(tid, dataset, path, filename, st):
+        order.append(dataset)
+        st.update(tid, stage="done", status="success")
+
+    worker = IngestWorker(store, run_fn=fake_run, poll_timeout=0.05)
+    worker.start()
+    try:
+        assert _wait_until(lambda: len(order) == 1)
+        assert order == ["ok"]
+        assert store.get(failed)["status"] == "error"  # 未被重新处理
+    finally:
+        worker.stop()
+
+
+def test_heartbeat_keeps_pending_task_alive_against_sweep(store):
+    tid = store.create("ingest", dataset="long-wait")  # pending,不在队列中
+    rec = store.get(tid)
+    rec["updated_at"] = time.time() - 31 * 60  # 拨到 31 分钟前,超过 30min 阈值
+    store._r.set(f"ingest:{tid}", json.dumps(rec))
+
+    worker = IngestWorker(store, run_fn=lambda *a: None, poll_timeout=0.05,
+                          heartbeat_interval=0.1)
+    worker.start()
+    try:
+        time.sleep(0.5)  # 心跳至少触发多次,updated_at 被刷新
+        assert store.sweep_stale(stale_seconds=1800, min_interval=0) == 0
+        assert store.get(tid)["status"] == "pending"
+    finally:
+        worker.stop()
+
+
+def test_start_is_idempotent_and_stop(store):
+    worker = IngestWorker(store, run_fn=lambda *a: None, poll_timeout=0.05)
+    worker.start()
+    t1 = worker._thread
+    worker.start()  # 第二次 start 不重复起线程
+    assert worker._thread is t1
+    assert worker.running
+    worker.stop()
+    assert not worker.running
