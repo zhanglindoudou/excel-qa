@@ -93,13 +93,15 @@ Expected: 新 2 个测试 FAIL(枚举值为 None / 长度 50)
 MAX_PARSE_ENUM_VALUES = 200  # 字段枚举值注入上限(与 render_assets 对齐;全列去重完整,仅截断)
 ```
 
-194-196 行的「枚举值」改:
+194-196 行的「枚举值」改(**截断语义**: 去重值 >0 时返回截断到上限的列表;=0 时返回 None;原「>50 返回 None」的旧行为废弃):
 
 ```python
-            "枚举值": sorted({_serialize(v) for v in nonempty_values}, key=str)
-            if 0 < len({_serialize(v) for v in nonempty_values}) <= MAX_PARSE_ENUM_VALUES
+            "枚举值": sorted({_serialize(v) for v in nonempty_values}, key=str)[:MAX_PARSE_ENUM_VALUES]
+            if len({_serialize(v) for v in nonempty_values}) > 0
             else None,
 ```
+
+注意: 截断语义会改变下游 `ingest_service._is_business_entity_column` 的行为(51-200 去重列从「无枚举值被跳过」变为「有枚举值被识别为业务实体」)——这是设计意图方向(实体列应暴露枚举值),Task 6 会清理该函数与 validate_assets.py 的过时注释。
 
 - [ ] **Step 4: 跑测试确认通过**
 
@@ -195,8 +197,11 @@ def _build_enum_map(structure, analysis2):
                     biz.append(s)
             if len(biz) > 1:
                 col_enums[cname] = biz[:MAX_ENUM_VALUES]
-                if len(biz) > MAX_ENUM_VALUES:
-                    col_totals[cname] = len(biz)
+                # 达到上限即可能被 parse 截断(parse 上限=200 与 render 相同,
+                # 故用「>=」而非「>」): 总数用 fields 的 unique_count(无上限的全量去重数)
+                if len(biz) >= MAX_ENUM_VALUES:
+                    col_totals[cname] = (sheet.get("fields", {}).get(cname, {})
+                                         .get("unique_count")) or len(biz)
     if not col_enums:
         return {}, {}
     field_enums = {}
@@ -813,9 +818,37 @@ EOF
 
 ---
 
-### Task 6: 全量回归
+### Task 6: 过时注释清理 + 全量回归
 
-**Files:** 无代码改动
+**Files:**
+- Modify: `docker/backend/app/ingest_service.py`(过时注释)
+- Modify: `.opencode/skills/excel-smart-qa/scripts/validate_assets.py`(过时注释)
+
+- [ ] **Step 0: 清理枚举上限相关过时注释(无行为改动,单 commit)**
+
+`docker/backend/app/ingest_service.py` 约 794 行:
+
+```python
+    enum = field_profile.get("枚举值")
+    if not enum:
+        return False  # 唯一值 0(全空,已被上面拦截)或 parse 未产出枚举值;parse 已截断到 200,此处为防御性检查
+```
+
+(旧注释「>50 唯一值 → parse_excel 不会产出枚举值」已失效: parse 现在截断到 200。)
+
+`.opencode/skills/excel-smart-qa/scripts/validate_assets.py` 约 158 行 docstring「枚举值(≤50 个)」→「枚举值(parse 截断到 MAX_PARSE_ENUM_VALUES)」——若该行存在 `len <= 50` 的自过滤逻辑,保留逻辑只改注释;若逻辑引用了 50 常量,改为 MAX_PARSE_ENUM_VALUES 语义(先读代码再决定,行为尽量不变)。
+
+```bash
+cd /data/excel-smart-qa
+git add docker/backend/app/ingest_service.py \
+        .opencode/skills/excel-smart-qa/scripts/validate_assets.py
+git commit -m "$(cat <<'EOF'
+chore: 清理枚举值上限变更后的过时注释(50→200)
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+EOF
+)"
+```
 
 - [ ] **Step 1: skill 测试**
 
