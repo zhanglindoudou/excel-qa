@@ -19,7 +19,7 @@
               size="large"
               popper-class="custom-popper"
             >
-              <el-option v-for="d in datasets" :key="d" :label="d" :value="d" />
+              <el-option v-for="d in datasets" :key="d.dataset_id" :label="d.name" :value="d.dataset_id" />
             </el-select>
           </div>
         </div>
@@ -211,7 +211,7 @@
             <div class="source-list">
               <div class="source-item">
                 <span class="source-key">数据集</span>
-                <span class="source-val">{{ current.dataset_id || '—' }}</span>
+                <span class="source-val">{{ current.dataset_id ? nameOf(current.dataset_id) : '—' }}</span>
               </div>
               <div class="source-item">
                 <span class="source-key">主题</span>
@@ -235,9 +235,11 @@ import { ElMessage } from 'element-plus'
 import { askApi, datasetApi } from '../api'
 import { rowsToObjects } from '../tableRows'
 import MarkdownText from '../components/MarkdownText.vue'
+import { useDatasets } from '../composables/useDatasets'
 import { useResizable } from '../composables/useResizable'
 
-const datasets = ref([])
+// 数据集下拉: value=dataset_id(uuid)、label=name(中文展示名)；nameOf 把 uuid 映射回展示名
+const { datasets, loadDatasets, nameOf } = useDatasets(datasetApi.list)
 const dataset = ref('')
 const question = ref('')
 const busy = ref(false)
@@ -365,17 +367,6 @@ function copySQL() {
   }
 }
 
-async function loadDatasets() {
-  const { data } = await datasetApi.list()
-  // 兼容新旧格式：新格式 [{name, name_en, ...}]，旧格式 ["name1", "name2"]
-  if (Array.isArray(data)) {
-    if (data.length > 0 && typeof data[0] === 'object') {
-      datasets.value = data.map(d => d.name)
-    } else {
-      datasets.value = data
-    }
-  }
-}
 async function loadHistory() {
   const { data } = await askApi.list()
   history.value = data

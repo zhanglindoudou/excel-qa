@@ -193,6 +193,34 @@ def test_run_pipeline_happy_path():
         "rewritten query", mock.ANY, mock.ANY, mock.ANY, "SELECT 1", "mock-task-001", mock.ANY)
 
 
+def test_run_pipeline_schema_uses_raw_dataset_uuid():
+    """查询侧不再 normalize：数字开头 uuid 直接作为 schema（不加 ds_ 前缀，否则 0 命中）。"""
+    from scripts import rag_qa
+
+    uuid = "1a2b3c4d5e6f7890"
+    args = _mock_args(dataset=uuid)
+    stages = _mock_all_stages()
+    configs = _mock_db_configs()
+    all_mocks = tuple(stages) + tuple(configs)
+
+    entered = _enter_mocks(all_mocks)
+    mock_locate = entered[5]
+    mock_generate = entered[6]
+    mock_execute = entered[7]
+    try:
+        rag_qa.run_pipeline("北京GDP是多少", uuid, args)
+    finally:
+        _exit_mocks(all_mocks)
+
+    # locate_spec/generate_sql/execute_query 均收到原始 uuid（normalize 会给数字开头 uuid 加 ds_ 前缀）
+    mock_locate.assert_called_once_with(mock.ANY, "mock-task-001", mock.ANY, schema=uuid)
+    mock_generate.assert_called_once_with(
+        "rewritten query", "# Database Spec\n", "mock-task-001", mock.ANY,
+        schema=uuid, tables=[])
+    mock_execute.assert_called_once_with(
+        "SELECT 1", "mock-task-001", mock.ANY, tables=[], schema=uuid)
+
+
 def test_run_pipeline_no_spec_warns_to_stderr():
     """locate_spec 返回空字符串 → 打印 warn 到 stderr，不崩溃"""
     from scripts import rag_qa

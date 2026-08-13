@@ -80,7 +80,7 @@
               <el-alert
                 v-else-if="status === 'success'"
                 type="success"
-                title="入库完成"
+                :title="`入库完成「${dataset}」`"
                 :closable="false"
                 show-icon
               />
@@ -377,11 +377,14 @@ async function start() {
 
 async function loadHistory() {
   const { data } = await ingestApi.list()
-  // 保留之前已加载的 _tables 数据
-  const oldMap = Object.fromEntries(history.value.filter(h => h._tables).map(h => [h.dataset, h._tables]))
+  // 保留之前已加载的 _tables 数据（按 dataset_id 缓存——数据集名字可重复，不能按名字）
+  const oldMap = Object.fromEntries(
+    history.value.filter(h => h._tables).map(h => [h.dataset_id || h.task_id, h._tables]),
+  )
   history.value = (data || []).map(h => {
-    if (oldMap[h.dataset]) {
-      h._tables = oldMap[h.dataset]
+    const key = h.dataset_id || h.task_id
+    if (oldMap[key]) {
+      h._tables = oldMap[key]
     }
     return h
   })
@@ -408,7 +411,8 @@ async function onExpand(row, expandedRows) {
 
   row._loadingTables = true
   try {
-    const { data } = await datasetApi.tables(row.dataset)
+    // 表列表/数据预览用 dataset_id(uuid) 定位 schema；旧记录无 dataset_id 时回退名字
+    const { data } = await datasetApi.tables(row.dataset_id || row.dataset)
     row._tables = data.tables || []
     if (data.error) row._tablesError = data.error
   } catch (e) {
@@ -428,7 +432,7 @@ async function viewTableData(row, tableName) {
   dataDialog.rows = []
   dataDialog.total = 0
   try {
-    const { data } = await datasetApi.rows(row.dataset, tableName)
+    const { data } = await datasetApi.rows(row.dataset_id || row.dataset, tableName)
     dataDialog.columns = data.columns || []
     dataDialog.rows = (data.rows || []).map(r => {
       // 把数组 rows 转为对象（el-table 按 prop 取值）

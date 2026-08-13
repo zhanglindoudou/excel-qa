@@ -20,6 +20,127 @@ def test_datasets_empty_ok():
     assert isinstance(r.json(), list)
 
 
+# ============================================================
+# datasets API uuid 化: 列表查 PG asset_datasets, tables/rows 以 uuid 为 schema
+# ============================================================
+
+class _FakeCursor:
+    """按最后一条 SQL 内容路由结果的假 cursor(覆盖 datasets 三个接口的查询流程)。"""
+
+    def __init__(self, rows=None, dataset_name=None, columns=None,
+                 count=0, data_rows=None):
+        self.rows = rows or []           # list_datasets 的 fetchall / list_tables 的表行
+        self.dataset_name = dataset_name  # asset_datasets SELECT 的 fetchone 结果
+        self.columns = columns or []      # information_schema.columns 的 fetchall 结果
+        self.count = count                # COUNT(*) 的 fetchone 结果
+        self.data_rows = data_rows or []  # 数据 SELECT 的 fetchall 结果
+        self.executed = []
+
+    def execute(self, sql, params=None):
+        self.executed.append((sql, params))
+
+    def fetchall(self):
+        u = self.executed[-1][0].upper()
+        if "INFORMATION_SCHEMA.COLUMNS" in u:
+            return self.columns
+        if "INFORMATION_SCHEMA.TABLES" in u or "ASSET_DATASETS" in u:
+            return self.rows
+        return self.data_rows  # 数据 SELECT
+
+    def fetchone(self):
+        u = self.executed[-1][0].upper()
+        if "COUNT" in u:
+            return (self.count,)
+        if "ASSET_DATASETS" in u:
+            return (self.dataset_name,) if self.dataset_name is not None else None
+        return None
+
+    def close(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class _FakeConn:
+    def __init__(self, cursor):
+        self._cursor = cursor
+
+    def cursor(self):
+        return self._cursor
+
+    def close(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _patch_db_connect(monkeypatch, cursor):
+    """datasets 路由在函数体内 `from scripts.db_utils import connect`,
+    直接 patch 模块属性即可生效。"""
+    from scripts import db_utils as skill_db_utils
+    monkeypatch.setattr(skill_db_utils, "connect", lambda pg: _FakeConn(cursor))
+
+
+def test_datasets_list_new_format_with_uuid(monkeypatch):
+    """datasets 列表改查 PG asset_datasets, 返回 {dataset_id, name, name_en, source_file}。"""
+    rows = [
+        ("1a2b3c4d5e6f7890", "十五五期间原油管网项目规划表", "规划表.xlsx"),
+        ("abcd1234ef567890", "计算机周边设备销售", "销售.xlsx"),
+    ]
+    _patch_db_connect(monkeypatch, _FakeCursor(rows=rows))
+    c = TestClient(app)
+    r = c.get("/api/datasets")
+    assert r.status_code == 200
+    data = r.json()
+    assert len(data) == 2
+    d0 = data[0]
+    assert d0["dataset_id"] == "1a2b3c4d5e6f7890"
+    assert d0["name"] == "十五五期间原油管网项目规划表"
+    assert d0["source_file"] == "规划表.xlsx"
+    assert "name_en" in d0
+    assert data[1]["dataset_id"] == "abcd1234ef567890"
+    assert data[1]["name"] == "计算机周边设备销售"
+
+
+def test_datasets_tables_uses_raw_uuid_schema(monkeypatch):
+    """tables 接口以 uuid 直接作为 schema(数字开头 uuid 不再 normalize 加 ds_ 前缀)。"""
+    uuid = "1a2b3c4d5e6f7890"
+    cur = _FakeCursor(rows=[("表A",), ("表B",)], dataset_name="展示名X")
+    _patch_db_connect(monkeypatch, cur)
+    c = TestClient(app)
+    r = c.get(f"/api/datasets/{uuid}/tables")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["schema"] == uuid  # 无 ds_ 前缀
+    assert data["tables"] == ["表A", "表B"]
+    # information_schema 查询参数为 uuid 原值
+    infos = [p for sql, p in cur.executed if "INFORMATION_SCHEMA" in sql.upper()]
+    assert infos and infos[0][0] == uuid
+
+
+def test_datasets_rows_uses_raw_uuid_schema(monkeypatch):
+    """rows 接口以 uuid 直接作为 schema。"""
+    uuid = "1a2b3c4d5e6f7890"
+    cur = _FakeCursor(columns=[("c1",), ("c2",)], count=2, data_rows=[[1, "x"], [2, "y"]])
+    _patch_db_connect(monkeypatch, cur)
+    c = TestClient(app)
+    r = c.get(f"/api/datasets/{uuid}/tables/t1/rows", params={"limit": 10})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["schema"] == uuid
+    assert data["columns"] == ["c1", "c2"]
+    assert data["total"] == 2
+    assert data["rows"] == [[1, "x"], [2, "y"]]
+
+
 def test_ask_missing_query_422():
     c = TestClient(app)
     assert c.post("/api/ask", json={}).status_code == 422

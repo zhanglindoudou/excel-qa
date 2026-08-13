@@ -82,7 +82,9 @@ def create_app(args=None):
             update_task(task_id, artifacts__topic=best.get("topic"))
             spec_content = locate_spec(candidates, task_id, db_utils.minio_params(args))
             all_tables = sorted({t for c in candidates for t in (c.get("tables") or [])})
-            schema = db_utils.normalize_dataset_id(dataset) if dataset else None
+            # 查询侧不再 normalize：dataset 为 uuid 程序标识，直接作为 schema 名
+            # （数字开头 uuid 若 normalize 会加 ds_ 前缀，导致 schema 对不上、检索 0 命中）
+            schema = dataset if dataset else None
             sql = generate_sql(rewritten, spec_content, task_id, llm_cfg,
                                schema=schema, tables=all_tables)
             columns, rows = execute_query(sql, task_id, pg_params, tables=all_tables, schema=schema)

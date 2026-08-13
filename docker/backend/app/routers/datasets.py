@@ -1,5 +1,4 @@
 # docker/backend/app/routers/datasets.py
-import os
 import sys
 
 from fastapi import APIRouter, HTTPException, Query
@@ -26,35 +25,57 @@ def _load_mapping():
 
 @router.get("")
 def list_datasets():
-    """扫描 assets_dir 下的数据集目录，返回双语名称列表。"""
+    """查 PG asset_datasets 表，返回 [{dataset_id, name, name_en, source_file}]。
+
+    dataset_id 为程序标识(uuid)，name 为中文展示名，source_file 为源文件名。
+    name_en 从 datasets-mapping.json 按中文名查（无映射为空串）。
+    """
+    try:
+        from scripts.db_utils import postgres_params, connect
+    except ImportError:
+        raise HTTPException(500, "db_utils 模块不可用")
+    pg = postgres_params({})
+    try:
+        conn = connect(pg)
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT dataset_id, dataset_name, source_file "
+            "FROM public.asset_datasets ORDER BY created_at DESC"
+        )
+        rows = cur.fetchall()
+        cur.close()
+        conn.close()
+    except Exception as e:
+        logger.warning("查询数据集列表失败: %s", e)
+        return []
     mapping = _load_mapping()
     out = []
-    if os.path.isdir(settings.assets_dir):
-        for name in sorted(os.listdir(settings.assets_dir)):
-            if os.path.isfile(os.path.join(settings.assets_dir, name, "database-spec.md")):
-                m = mapping.get(name, {})
-                out.append({
-                    "name": name,
-                    "name_en": m.get("en", ""),
-                    "description_cn": m.get("description_cn", ""),
-                    "description_en": m.get("description_en", ""),
-                })
+    for dataset_id, dataset_name, source_file in rows:
+        m = mapping.get(dataset_name, {})
+        out.append({
+            "dataset_id": dataset_id,
+            "name": dataset_name,
+            "name_en": m.get("en", ""),
+            "source_file": source_file or "",
+        })
     return out
 
 
 @router.get("/{dataset}/tables")
 def list_tables(dataset: str):
-    """列出某个数据集下的所有表名（从 PostgreSQL schema 查询）。
+    """列出某个数据集（uuid schema）下的所有表名（从 PostgreSQL schema 查询）。
 
-    dataset 可以是中文名（自动映射英文 schema）或直接传英文 schema 名。
+    dataset 为数据集标识（uuid），直接作为 PG schema 名（不再 normalize——
+    数字开头 uuid 若 normalize 会加 ds_ 前缀导致 schema 对不上）。
     """
     try:
-        from scripts.db_utils import normalize_dataset_id, postgres_params, connect
+        from scripts.db_utils import postgres_params, connect
     except ImportError:
         raise HTTPException(500, "db_utils 模块不可用")
 
-    schema = normalize_dataset_id(dataset)
+    schema = dataset
     pg = postgres_params({})
+    display_name = dataset
     try:
         conn = connect(pg)
         cur = conn.cursor()
@@ -65,6 +86,18 @@ def list_tables(dataset: str):
             (schema,),
         )
         tables = [row[0] for row in cur.fetchall()]
+        # 展示名：从 asset_datasets 按 uuid 取中文名（用于查 name_en 映射）
+        try:
+            cur.execute(
+                "SELECT dataset_name FROM public.asset_datasets "
+                "WHERE dataset_id = %s",
+                (dataset,),
+            )
+            r = cur.fetchone()
+            if r and r[0]:
+                display_name = r[0]
+        except Exception:
+            pass
         cur.close()
         conn.close()
     except Exception as e:
@@ -73,7 +106,7 @@ def list_tables(dataset: str):
 
     # 获取双语信息
     mapping = _load_mapping()
-    m = mapping.get(dataset, {})
+    m = mapping.get(display_name, {})
     return {
         "dataset": dataset,
         "name_en": m.get("en", ""),
@@ -91,14 +124,14 @@ def get_table_rows(
 ):
     """获取某个数据集的某张表的全部数据行。
 
-    dataset 可以是中文名或英文 schema 名。
+    dataset 为数据集标识（uuid），直接作为 PG schema 名（不再 normalize）。
     """
     try:
-        from scripts.db_utils import normalize_dataset_id, postgres_params, connect
+        from scripts.db_utils import postgres_params, connect
     except ImportError:
         raise HTTPException(500, "db_utils 模块不可用")
 
-    schema = normalize_dataset_id(dataset)
+    schema = dataset
     pg = postgres_params({})
     try:
         conn = connect(pg)

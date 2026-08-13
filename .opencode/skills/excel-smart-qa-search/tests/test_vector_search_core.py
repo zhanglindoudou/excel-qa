@@ -117,6 +117,32 @@ def test_search_chinese_query_hit(monkeypatch):
     assert r["trace_available"] is True
 
 
+def test_search_dataset_filter_uses_raw_uuid(monkeypatch):
+    """查询侧不再 normalize：数字开头 uuid 原样作为 dataset_id 过滤参数（不加 ds_ 前缀）。"""
+    uuid = "1a2b3c4d5e6f7890"
+    row = (uuid, "总览", "chunk_001", "内容", [], [], "", 0.9)
+    cursor_holder = {}
+
+    def _fake_connect(*a, **kw):
+        cur = FakeCursor(rows=[row])
+        cursor_holder["cur"] = cur
+        return FakeConn(cursor=cur)
+
+    monkeypatch.setattr(vector_search_core.psycopg, "connect", _fake_connect)
+    monkeypatch.setattr(vector_search_core, "call_embedding",
+                        lambda text, url, model: FAKE_EMBEDDING)
+
+    results = vector_search_core.search(
+        "查询", dataset=uuid, top_k=5, threshold=0.6,
+        params={"database": "excel_qa", "host": "localhost"})
+    assert len(results) == 1
+    assert results[0]["dataset_id"] == uuid
+    # 主查询参数: (embedding, dataset, embedding, top_k) —— dataset 必须为原始 uuid
+    main_params = cursor_holder["cur"].executed[0][1]
+    assert main_params[1] == uuid
+    assert "ds_" not in main_params[1]
+
+
 def test_search_threshold_filter(monkeypatch):
     """相似度低于阈值被过滤"""
     rows = [

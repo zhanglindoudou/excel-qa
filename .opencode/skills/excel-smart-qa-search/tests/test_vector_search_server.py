@@ -315,8 +315,9 @@ def test_ask_result_running_pre_rewrite(monkeypatch):
 
 def _patch_for_pipeline_exec(monkeypatch):
     """Mock all 7 pipeline stages + config loaders + task store;
-    make executor.submit run synchronously. Returns (app, client, update_calls)."""
+    make executor.submit run synchronously. Returns (app, client, update_calls, captured)."""
     update_calls = []
+    captured = {}
 
     def _capture_update(task_id, **fields):
         update_calls.append({"task_id": task_id, "fields": fields})
@@ -333,9 +334,16 @@ def _patch_for_pipeline_exec(monkeypatch):
                         lambda q, ds, tid, pg, emb: [{"content": "x", "topic": "管线总览"}])
     monkeypatch.setattr("scripts.rag_pipeline.rerank_top1",
                         lambda cands, q, tid, cfg: {"topic": "管线总览", "content": "x", "source_excel": "test.xlsx"})
-    monkeypatch.setattr("scripts.rag_pipeline.locate_spec", lambda cands, tid: "spec content")
-    monkeypatch.setattr("scripts.rag_pipeline.generate_sql", lambda q, spec, tid, cfg: "SELECT 1")
-    monkeypatch.setattr("scripts.rag_pipeline.execute_query", lambda sql, tid, pg: (["c"], [[1]]))
+    monkeypatch.setattr("scripts.rag_pipeline.locate_spec",
+                        lambda cands, tid, minio_cfg: "spec content")
+
+    def _fake_generate_sql(q, spec, tid, cfg, **kw):
+        captured["schema"] = kw.get("schema")
+        return "SELECT 1"
+
+    monkeypatch.setattr("scripts.rag_pipeline.generate_sql", _fake_generate_sql)
+    monkeypatch.setattr("scripts.rag_pipeline.execute_query",
+                        lambda sql, tid, pg, **kw: (["c"], [[1]]))
     monkeypatch.setattr("scripts.rag_pipeline.summarize_answer",
                         lambda q, b, cols, rows, sql, tid, cfg: "answer")
 
@@ -369,12 +377,12 @@ def _patch_for_pipeline_exec(monkeypatch):
     args = _make_mock_args()
     app = vector_search_server.create_app(args)
     from fastapi.testclient import TestClient
-    return app, TestClient(app), update_calls
+    return app, TestClient(app), update_calls, captured
 
 
 def test_pipeline_writes_artifacts_topic(monkeypatch):
     """F1: _execute_pipeline calls update_task(artifacts__topic=<topic from rerank_top1>)"""
-    app, client, update_calls = _patch_for_pipeline_exec(monkeypatch)
+    app, client, update_calls, _ = _patch_for_pipeline_exec(monkeypatch)
 
     response = client.post("/ask", json={"query": "test", "dataset": "ds"})
     assert response.status_code == 200
@@ -384,3 +392,13 @@ def test_pipeline_writes_artifacts_topic(monkeypatch):
     topic_calls = [c for c in update_calls if "artifacts__topic" in c["fields"]]
     assert len(topic_calls) >= 1, f"Expected artifacts__topic in update calls, got: {update_calls}"
     assert topic_calls[0]["fields"]["artifacts__topic"] == "管线总览"
+
+
+def test_pipeline_schema_uses_raw_dataset_uuid(monkeypatch):
+    """查询侧不再 normalize：数字开头 uuid 直接作为 generate_sql 的 schema（不加 ds_ 前缀）。"""
+    app, client, _, captured = _patch_for_pipeline_exec(monkeypatch)
+
+    uuid = "1a2b3c4d5e6f7890"
+    response = client.post("/ask", json={"query": "test", "dataset": uuid})
+    assert response.status_code == 200
+    assert captured["schema"] == uuid

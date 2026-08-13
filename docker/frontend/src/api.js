@@ -29,7 +29,8 @@ export const statsApi = {
 
 export const datasetApi = {
   list: () => http.get('/datasets'),
-  tables: (dataset) => http.get(`/datasets/${encodeURIComponent(dataset)}/tables`),
-  rows: (dataset, table, limit = 500) =>
-    http.get(`/datasets/${encodeURIComponent(dataset)}/tables/${encodeURIComponent(table)}/rows`, { params: { limit } }),
+  // dataset_id 为 uuid（程序标识），直接作为后端 schema 参数
+  tables: (datasetId) => http.get(`/datasets/${encodeURIComponent(datasetId)}/tables`),
+  rows: (datasetId, table, limit = 500) =>
+    http.get(`/datasets/${encodeURIComponent(datasetId)}/tables/${encodeURIComponent(table)}/rows`, { params: { limit } }),
 }

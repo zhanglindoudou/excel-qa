@@ -55,7 +55,9 @@ def run_pipeline(query, dataset, args):
     best = rerank_top1(candidates, rewritten, task_id, rerank_cfg)
 
     # 阶段 4：定位说明书（按 schema 取对数据集的说明书，防跨数据集污染）
-    schema = db_utils.normalize_dataset_id(dataset) if dataset else None
+    # 查询侧不再 normalize：dataset 为 uuid 程序标识，直接作为 schema 名
+    # （数字开头 uuid 若 normalize 会加 ds_ 前缀，导致 schema 对不上、检索 0 命中）
+    schema = dataset if dataset else None
     spec_content = locate_spec(candidates, task_id, db_utils.minio_params(args), schema=schema)
     if not spec_content:
         print("[warn] 未找到 database-spec.md，继续生成 SQL", file=sys.stderr)
