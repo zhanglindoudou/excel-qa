@@ -1631,3 +1631,54 @@ class TestEmptyResultGate:
             "新天唐山接收站进口量", "s", ["t"], {})
         assert ok is True
         assert ev["station_name"] == ["新天唐山LNG接收站"]
+
+
+# ============================================================
+# 空结果证据闸门后的 LLM 重试（Task 5）
+# ============================================================
+
+class TestRegenerateWithValues:
+    def test_regenerate_returns_ilike_sql(self, monkeypatch):
+        evidence = {"station_name": ["新天唐山LNG接收站", "中石油唐山曹妃甸LNG接收站"]}
+        fake_sql = ("SELECT station_name, import_volume FROM \"s\".t "
+                    "WHERE station_name ILIKE '%新天唐山%' OR station_name ILIKE '%唐山曹妃甸%'")
+        monkeypatch.setattr(rag_pipeline.db_utils, "call_chat",
+                            lambda **kw: fake_sql)
+        out = rag_pipeline.regenerate_sql_with_values(
+            "新天唐山接收站进口量", "# spec", "SELECT 1 WHERE station_name = 'x'",
+            evidence, "t1", {}, schema="s", tables=["t"])
+        assert out is not None
+        assert "ILIKE" in out
+
+    def test_regenerate_rejects_invalid_sql(self, monkeypatch):
+        monkeypatch.setattr(rag_pipeline.db_utils, "call_chat",
+                            lambda **kw: "DELETE FROM t")
+        out = rag_pipeline.regenerate_sql_with_values(
+            "q", "", "SELECT 1", {"c": ["v"]}, "t1", {}, schema="s", tables=["t"])
+        assert out is None
+
+    def test_regenerate_prompt_contains_evidence(self, monkeypatch):
+        captured = {}
+        def fake_chat(**kw):
+            captured["messages"] = kw["messages"]
+            return "SELECT 1"
+        monkeypatch.setattr(rag_pipeline.db_utils, "call_chat", fake_chat)
+        rag_pipeline.regenerate_sql_with_values(
+            "新天唐山接收站", "", "SELECT 1 WHERE station_name = 'x'",
+            {"station_name": ["新天唐山LNG接收站"]}, "t1", {},
+            schema="s", tables=["t"])
+        user = captured["messages"][-1]["content"]
+        assert "新天唐山LNG接收站" in user
+        assert "空结果" in user
+        assert "原样保留" in user  # 只放宽文本匹配的强约束
+
+    def test_regenerate_uses_retry_model(self, monkeypatch):
+        captured = {}
+        def fake_chat(**kw):
+            captured["model"] = kw.get("model")
+            return "SELECT 1"
+        monkeypatch.setattr(rag_pipeline.db_utils, "call_chat", fake_chat)
+        rag_pipeline.regenerate_sql_with_values(
+            "q", "", "SELECT 1", {"c": ["v"]}, "t1", {}, schema="s",
+            tables=["t"], retry_model="deepseek-reasoner")
+        assert captured["model"] == "deepseek-reasoner"

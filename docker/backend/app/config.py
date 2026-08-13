@@ -80,6 +80,9 @@ class Settings(BaseModel):
     task_stale_seconds: int = Field(default=1800, ge=60,
                                     description="running/pending 任务超过该时长无更新视为僵尸，标记失败")
 
+    # ── LLM 重试 ──
+    retry_llm_model: str = Field(default="", description="空结果重试使用的模型名（默认同 LLM_MODEL）")
+
     @classmethod
     def from_env(cls) -> "Settings":
         """从环境变量构建 Settings。空串视为未配置，使用 Field default。"""
@@ -142,6 +145,8 @@ class Settings(BaseModel):
             max_query_rows=_int("MAX_QUERY_ROWS", 500),
             # 任务清扫
             task_stale_seconds=_int("TASK_STALE_SECONDS", 1800),
+            # LLM 重试
+            retry_llm_model=_str("LLM_RETRY_MODEL", ""),
         )
 
 

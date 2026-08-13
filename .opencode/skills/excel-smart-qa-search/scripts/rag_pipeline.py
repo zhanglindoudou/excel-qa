@@ -917,6 +917,47 @@ def execute_query(sql, task_id, pg_params, tables=None, schema=None, max_rows=50
     return columns, rows
 
 
+def regenerate_sql_with_values(question, spec_content, sql, evidence, task_id,
+                               llm_cfg, schema=None, tables=None,
+                               retry_model=None):
+    """空结果证据闸门触发后的 LLM 重试: 注入真实取值,强制只放宽文本匹配。
+
+    返回通过校验的新 SQL;校验失败/LLM 异常返回 None(调用方回退「未找到」)。
+    """
+    update_task(task_id, stage="generating_sql")
+    evidence_lines = []
+    for col, values in (evidence or {}).items():
+        evidence_lines.append(f"- {col} 的真实取值: {'、'.join(str(v) for v in values)}")
+    retry_prompt = (
+        f"用户问题：{question}\n\n"
+        f"上次生成的 SQL 执行返回空结果：\n{sql}\n\n"
+        f"以下字段的真实取值(可能不全)：\n" + "\n".join(evidence_lines) + "\n\n"
+        f"请重新生成 SQL：只把文本匹配条件改为 ILIKE 核心关键词模糊匹配"
+        f"(参照规则：提取核心关键词、去掉省/市/接收站/LNG 等通用词、"
+        f"禁止把完整用户短语塞进 ILIKE)，其余 WHERE 条件必须原样保留，"
+        f"禁止删除过滤条件返回全表。只输出 SQL。"
+    )
+    try:
+        sql2 = db_utils.call_chat(
+            messages=[
+                {"role": "system", "content": SQL_SYSTEM_PROMPT},
+                {"role": "user", "content": retry_prompt},
+            ],
+            url=llm_cfg.get("url"), model=retry_model or llm_cfg.get("model"),
+            temperature=0.2, max_tokens=llm_cfg.get("max_tokens", 2000),
+            timeout=llm_cfg.get("timeout", 120),
+        ).strip()
+    except Exception as exc:
+        update_task(task_id, meta__sql_retry_error=str(exc)[:200])
+        return None
+    if not sql2 or not validate_select_sql(sql2):
+        return None
+    ok, _ = validate_sql_tables(sql2, tables or [], schema)
+    if not ok:
+        return None
+    return sql2
+
+
 # ── 空结果证据闸门 ────────────────────────────────────────────
 # 执行 0 行 ≠ 无数据: 可能是用户口语化实体词与库值命名差异。
 # 闸门: 查 WHERE 文本列的真实取值,与用户问题做 n-gram 重叠判断,

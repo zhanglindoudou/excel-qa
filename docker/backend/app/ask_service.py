@@ -160,6 +160,24 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                     cols, rows = rag_pipeline.execute_query(sql, task_id, pg_params,
                                                            tables=tables, schema=schema,
                                                            max_rows=settings.max_query_rows)
+                    if not rows:
+                        # 证据闸门 + LLM 重试（与单数据集路径一致）
+                        should_retry, evidence = rag_pipeline.gate_empty_result(
+                            sql, rewritten, schema, tables, pg_params)
+                        if should_retry:
+                            sql2 = rag_pipeline.regenerate_sql_with_values(
+                                rewritten, spec, sql, evidence, task_id, llm_cfg,
+                                schema=schema, tables=tables,
+                                retry_model=settings.retry_llm_model or None)
+                            if sql2:
+                                store.update(task_id, meta={"sql_retried_empty": True})
+                                cols2, rows2 = rag_pipeline.execute_query(
+                                    sql2, task_id, pg_params, tables=tables,
+                                    schema=schema, max_rows=settings.max_query_rows)
+                                sql = sql2
+                                cols, rows = cols2, rows2
+                                logger.info("多数据集空结果重试成功 schema=%s rows=%s",
+                                            schema, len(rows))
                     all_results.append({"schema": schema, "best": best, "sql": sql,
                                         "cols": cols, "rows": rows})
                     logger.info("多数据集 schema=%s rows=%s", schema, len(rows))
@@ -219,14 +237,30 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                                         "topic": best.get("topic"), "dataset_id": schema})
                 return
             if not rows:
-                logger.info("查询 0 行（无数据规则），不调用总结")
-                store.update(task_id, stage="done", status="success",
-                             meta={"no_data": True},
-                             artifacts={"answer": "未找到相关数据：在已入库的数据集中没有检索到与问题匹配的数据。",
-                                        "sql": sql, "columns": columns, "rows": [],
-                                        "source_excel": best.get("source_excel"),
-                                        "topic": best.get("topic"), "dataset_id": schema})
-                return
+                logger.info("查询 0 行（无数据规则），进入证据闸门判断")
+                # 证据闸门: 查 WHERE 文本列真实取值,判断是否命名差异
+                should_retry, evidence = rag_pipeline.gate_empty_result(
+                    sql, rewritten, schema, all_tables, pg_params)
+                if should_retry:
+                    sql2 = rag_pipeline.regenerate_sql_with_values(
+                        rewritten, spec, sql, evidence, task_id, llm_cfg,
+                        schema=schema, tables=all_tables,
+                        retry_model=settings.retry_llm_model or None)
+                    if sql2:
+                        store.update(task_id, meta={"sql_retried_empty": True})
+                        columns, rows = rag_pipeline.execute_query(
+                            sql2, task_id, pg_params, tables=all_tables,
+                            schema=schema, max_rows=settings.max_query_rows)
+                        sql = sql2
+                        logger.info("空结果重试成功 rows=%s", len(rows))
+                if not rows:
+                    store.update(task_id, stage="done", status="success",
+                                 meta={"no_data": True},
+                                 artifacts={"answer": "未找到相关数据：在已入库的数据集中没有检索到与问题匹配的数据。",
+                                            "sql": sql, "columns": columns, "rows": [],
+                                            "source_excel": best.get("source_excel"),
+                                            "topic": best.get("topic"), "dataset_id": schema})
+                    return
             store.update(task_id, stage="summarizing")
             answer = rag_pipeline.summarize_answer(rewritten, best, columns, rows, sql, task_id, llm_cfg)
             logger.info("问答完成 task=%s answer=%s", task_id, answer[:100].replace("\n", " "))

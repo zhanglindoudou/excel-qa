@@ -46,10 +46,25 @@ def _patch_all(rewrite="rw", candidates=None, best=None, spec="# spec",
                                 side_effect=execute_error))
     else:
         mocks.append(mock.patch("scripts.rag_pipeline.execute_query",
-                                return_value=(columns or ["col1"], rows or [("v1",)])))
+                                return_value=(columns or ["col1"],
+                                              rows if rows is not None else [("v1",)])))
     mocks.append(mock.patch("scripts.rag_pipeline.summarize_answer",
                             return_value=summarize_return))
     return mocks
+
+
+def _patching(patches):
+    """Context manager: 逐个 enter 所有 patch，退出时统一还原。"""
+    from contextlib import ExitStack, contextmanager
+
+    @contextmanager
+    def _cm():
+        with ExitStack() as st:
+            for p in patches:
+                st.enter_context(p)
+            yield
+
+    return _cm()
 
 
 def test_run_ask_auto_route():
@@ -98,3 +113,62 @@ def test_run_ask_failure_captures_error():
     update_calls = [c for c in store.update.call_args_list
                     if c.kwargs.get("stage") == "failed"]
     assert len(update_calls) >= 1
+
+
+# ============================================================
+# 空结果证据闸门接线（Task 5）：0 行 → 闸门 → LLM 重试
+# ============================================================
+
+def test_run_ask_empty_rows_with_evidence_retries():
+    """0 行 + 闸门有证据 → 重试一次并返回重试结果。"""
+    from app.task_store import TaskStore
+    from app import ask_service
+
+    def fake_gate(sql, question, schema, tables, pg_params):
+        return True, {"station_name": ["新天唐山LNG接收站"]}
+
+    fake_sql2 = "SELECT 1 WHERE station_name ILIKE '%新天唐山%'"
+    rows2 = [("新天唐山LNG接收站", 22.73)]
+
+    patches = _patch_all(rows=[])  # 首次 0 行
+    patches += [
+        mock.patch("scripts.rag_pipeline.gate_empty_result", side_effect=fake_gate),
+        mock.patch("scripts.rag_pipeline.regenerate_sql_with_values", return_value=fake_sql2),
+        mock.patch("scripts.rag_pipeline.execute_query",
+                   side_effect=[(["col1"], []), (["col1"], rows2)]),
+    ]
+    store = TaskStore("redis://localhost:6379/15")
+    with mock.patch.object(store, "_broadcast", lambda rec: None):
+        tid = store.create("ask")
+        with _patching(patches):
+            ask_service.run_ask(tid, "新天唐山接收站进口量", None, store)
+    rec = store.get(tid)
+    assert rec["status"] == "success"
+    assert rec["artifacts"]["rows"] == [["新天唐山LNG接收站", 22.73]]
+    assert rec["meta"].get("sql_retried_empty") is True
+
+
+def test_run_ask_empty_rows_no_evidence_no_retry():
+    """0 行 + 闸门无证据 → 直接未找到,不调重试。"""
+    from contextlib import ExitStack
+    from app.task_store import TaskStore
+    from app import ask_service
+
+    def fake_gate(sql, question, schema, tables, pg_params):
+        return False, {}
+
+    regen = mock.Mock()
+    patches = _patch_all(rows=[]) + [
+        mock.patch("scripts.rag_pipeline.gate_empty_result", side_effect=fake_gate),
+        mock.patch("scripts.rag_pipeline.regenerate_sql_with_values", regen),
+    ]
+    store = TaskStore("redis://localhost:6379/15")
+    with mock.patch.object(store, "_broadcast", lambda rec: None):
+        tid = store.create("ask")
+        with ExitStack() as st:
+            for p in patches:
+                st.enter_context(p)
+            ask_service.run_ask(tid, "2025年数据", None, store)
+    rec = store.get(tid)
+    assert rec["artifacts"]["answer"].startswith("未找到相关数据")
+    regen.assert_not_called()
