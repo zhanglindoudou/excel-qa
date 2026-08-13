@@ -5,7 +5,7 @@ from app.task_store import TaskStore
 
 @pytest.fixture
 def store():
-    s = TaskStore(redis_url="redis://localhost:6379/1")  # 依赖 wenshu-redis
+    s = TaskStore(redis_url="redis://localhost:6379/15")  # 依赖 wenshu-redis
     tracked_keys = []
 
     _orig_create = s.create
@@ -92,3 +92,52 @@ def test_delete(store):
 
 def test_delete_missing_returns_false(store):
     assert store.delete("no_such_task") is False
+
+
+def test_enqueue_dequeue_fifo(store):
+    for tid in ("t1", "t2", "t3"):
+        store.enqueue("ingest", tid)
+    assert store.dequeue("ingest", timeout=0.5) == "t1"
+    assert store.dequeue("ingest", timeout=0.5) == "t2"
+    assert store.dequeue("ingest", timeout=0.5) == "t3"
+
+
+def test_dequeue_timeout_returns_none(store):
+    assert store.dequeue("ingest", timeout=0.1) is None
+
+
+def test_touch_pending_refreshes_updated_at(store):
+    import json
+    tid = store.create("ingest", dataset="touch")
+    rec = store.get(tid)
+    rec["updated_at"] = 1  # 拨到过去
+    store._r.set(f"ingest:{tid}", json.dumps(rec))
+    assert store.touch_pending("ingest") == 1
+    assert store.get(tid)["updated_at"] > 1
+
+
+def test_touch_pending_skips_non_pending(store):
+    tid = store.create("ingest", dataset="done", stage="done", status="success")
+    assert store.touch_pending("ingest") == 0
+
+
+def test_touch_pending_no_broadcast(store):
+    import json
+    tid = store.create("ingest", dataset="quiet")
+    pub = store._r.pubsub()
+    pub.subscribe("qa:tasks")
+    try:
+        msg = pub.get_message(timeout=2)
+        assert msg and msg["type"] == "subscribe"
+        store.touch_pending("ingest")
+        assert pub.get_message(timeout=0.5) is None  # 心跳静默,无 SSE 广播
+    finally:
+        pub.close()
+
+
+def test_list_and_touch_pending_with_nonempty_queue(store):
+    """队列非空时 list/touch_pending/sweep_stale 不崩溃,队列 key 不混入任务记录。"""
+    store.enqueue("ingest", "t1")
+    assert store.list("ingest", limit=10) == []
+    assert store.touch_pending("ingest") == 0
+    assert store.sweep_stale(min_interval=0) == 0
