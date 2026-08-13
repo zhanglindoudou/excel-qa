@@ -151,7 +151,7 @@ def test_heartbeat_touches_running_task(store):
 
     def fake_run(tid_, dataset, path, filename, st):
         st.update(tid_, stage="parsing", status="running")
-        time.sleep(0.5)  # 单阶段长时间无更新,等待心跳刷新
+        time.sleep(1.5)  # 单阶段长时间无更新,等待心跳刷新(1.5s 保证 ≥1 次心跳余量)
         st.update(tid_, stage="done", status="success")
 
     worker = IngestWorker(store, run_fn=fake_run, poll_timeout=0.05,
