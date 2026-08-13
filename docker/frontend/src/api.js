@@ -33,4 +33,6 @@ export const datasetApi = {
   tables: (datasetId) => http.get(`/datasets/${encodeURIComponent(datasetId)}/tables`),
   rows: (datasetId, table, limit = 500) =>
     http.get(`/datasets/${encodeURIComponent(datasetId)}/tables/${encodeURIComponent(table)}/rows`, { params: { limit } }),
+  // 数据库说明书全文 ({dataset_id, name, spec}), spec 为 markdown
+  spec: (datasetId) => http.get(`/datasets/${encodeURIComponent(datasetId)}/spec`),
 }

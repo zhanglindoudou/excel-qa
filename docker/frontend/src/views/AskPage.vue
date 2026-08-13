@@ -221,13 +221,169 @@
                 <span class="source-key">源文件</span>
                 <span class="source-val">{{ current.source_excel || '—' }}</span>
               </div>
+              <div class="source-item">
+                <span class="source-key">表</span>
+                <template v-if="sourceTableRow">
+                  <span class="source-val source-tables">
+                    <span
+                      v-for="t in sourceTableRow.names"
+                      :key="t"
+                      class="table-link"
+                      @click="openTableData(sourceTableRow.datasetId, nameOf(current.dataset_id), t)"
+                    >{{ t }}</span>
+                  </span>
+                </template>
+                <span v-else class="source-val">—</span>
+              </div>
+              <div class="source-item">
+                <span class="source-key">数据库说明书</span>
+                <span
+                  v-if="canViewSpec(current.dataset_id)"
+                  class="spec-link"
+                  @click="openSpec(current.dataset_id, nameOf(current.dataset_id))"
+                >[查看]</span>
+                <span v-else class="source-val">—</span>
+              </div>
             </div>
           </div>
         </div>
       </aside>
+
+      <!-- 表数据弹窗: 点击数据来源区表名打开, rows 数组的数组已在 openTableData 转为对象 -->
+      <el-dialog
+        v-model="dataDialog.visible"
+        :title="dataDialog.title"
+        width="80%"
+        top="5vh"
+        class="data-dialog"
+        destroy-on-close
+      >
+        <div v-if="dataDialog.loading" class="empty-state" style="padding: var(--sp-12)">
+          <div class="shimmer" style="width:200px; height:16px;"></div>
+        </div>
+        <div v-else-if="dataDialog.error">
+          <el-alert type="error" :title="dataDialog.error" :closable="false" show-icon />
+        </div>
+        <div v-else>
+          <div class="data-meta">
+            <span>{{ dataDialog.total }} 行</span>
+            <span>{{ dataDialog.columns?.length || 0 }} 列</span>
+          </div>
+          <el-table
+            :data="dataDialog.rows"
+            stripe
+            border
+            max-height="60vh"
+            class="data-table"
+            empty-text="无数据"
+          >
+            <el-table-column
+              v-for="c in dataDialog.columns"
+              :key="c"
+              :prop="c"
+              :label="c"
+              show-overflow-tooltip
+            />
+          </el-table>
+        </div>
+      </el-dialog>
+
+      <!-- 数据库说明书弹窗: 渲染 spec API 返回的 markdown -->
+      <el-dialog
+        v-model="specDialog.visible"
+        :title="specDialog.title"
+        width="70%"
+        top="5vh"
+        class="data-dialog"
+        destroy-on-close
+      >
+        <div v-if="specDialog.loading" class="empty-state" style="padding: var(--sp-12)">
+          <div class="shimmer" style="width:200px; height:16px;"></div>
+        </div>
+        <div v-else-if="specDialog.error">
+          <el-alert type="error" :title="specDialog.error" :closable="false" show-icon />
+        </div>
+        <MarkdownText v-else :text="specDialog.spec || '暂无说明书内容'" />
+      </el-dialog>
     </div>
   </div>
 </template>
+
+<script>
+// 数据来源区装配逻辑(纯函数, 供 vitest 直接导入测试)。
+// 与 <script setup> 共享模块作用域, setup 内可直接调用。
+import { reactive } from 'vue'
+
+/** 表名列表规范化: artifacts.tables 可能缺失(旧任务)或非数组 → 兜底为空数组 */
+export function sourceTables(tables) {
+  if (!Array.isArray(tables)) return []
+  return tables.filter((t) => typeof t === 'string' && t.trim().length > 0)
+}
+
+/** 说明书/表数据入口可用性: 无 dataset_id(uuid)时无法定位数据集 → 显示 — */
+export function canViewSpec(datasetId) {
+  return Boolean(datasetId)
+}
+
+/**
+ * 两个数据来源弹窗的状态机: 表数据弹窗 + 数据库说明书弹窗。
+ * loadRows/loadSpec 由调用方注入(生产用 datasetApi.rows/spec, 测试传 mock)。
+ * 表数据 rows 为数组的数组, 需转为对象数组供 el-table 按 prop 取值
+ * (参照 IngestPage viewTableData 的转换)。
+ */
+export function createSourceDialogs({ loadRows, loadSpec }) {
+  const dataDialog = reactive({
+    visible: false, title: '', columns: [], rows: [], total: 0, loading: false, error: '',
+  })
+  const specDialog = reactive({
+    visible: false, title: '', spec: '', loading: false, error: '',
+  })
+
+  async function openTableData(datasetId, datasetName, table) {
+    dataDialog.visible = true
+    dataDialog.title = `${datasetName || datasetId} › ${table}`
+    dataDialog.loading = true
+    dataDialog.error = ''
+    dataDialog.columns = []
+    dataDialog.rows = []
+    dataDialog.total = 0
+    try {
+      const { columns, rows, total, error } = await loadRows(datasetId, table)
+      dataDialog.columns = columns || []
+      dataDialog.rows = (rows || []).map((r) => {
+        const obj = {}
+        ;(dataDialog.columns).forEach((c, i) => { obj[c] = r[i] })
+        return obj
+      })
+      dataDialog.total = total || 0
+      if (error) dataDialog.error = error
+    } catch (e) {
+      dataDialog.error = '加载数据失败: ' + e.message
+    } finally {
+      dataDialog.loading = false
+    }
+  }
+
+  async function openSpec(datasetId, datasetName) {
+    specDialog.visible = true
+    specDialog.title = datasetName ? `「${datasetName}」数据库说明书` : '数据库说明书'
+    specDialog.loading = true
+    specDialog.error = ''
+    specDialog.spec = ''
+    try {
+      const { spec, error } = await loadSpec(datasetId)
+      specDialog.spec = spec || ''
+      if (error) specDialog.error = error
+    } catch (e) {
+      specDialog.error = '加载说明书失败: ' + e.message
+    } finally {
+      specDialog.loading = false
+    }
+  }
+
+  return { dataDialog, specDialog, openTableData, openSpec }
+}
+</script>
 
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
@@ -248,6 +404,20 @@ const history = ref([])
 const current = ref({})
 const stage = ref('')
 const chatRef = ref(null)
+
+// 数据来源区两个弹窗(表数据 / 数据库说明书): loadRows/loadSpec 注入真实 API
+const { dataDialog, specDialog, openTableData, openSpec } = createSourceDialogs({
+  loadRows: (datasetId, table) => datasetApi.rows(datasetId, table),
+  loadSpec: (datasetId) => datasetApi.spec(datasetId),
+})
+
+// 「表」行装配: 无 dataset_id 或无量名时兜底显示 —
+// (current.tables 可能缺失——旧任务 artifacts 无该字段, sourceTables 兜底为空)
+const sourceTableRow = computed(() => {
+  const names = sourceTables(current.value.tables)
+  if (!current.value.dataset_id || names.length === 0) return null
+  return { datasetId: current.value.dataset_id, names }
+})
 
 // 注意：必须解构到顶层再用于模板。useResizable 返回普通对象 { width: Ref, ... }，
 // 模板中 `historyResize.width` 不会被自动解包（编译器只 unref 顶层绑定），
@@ -718,6 +888,86 @@ onMounted(() => { loadDatasets(); loadHistory() })
   font-size: var(--text-xs);
   font-family: var(--font-mono);
   color: var(--muted-light);
+}
+
+/* ── Source area: tables + spec entry ────────── */
+
+/* 表名容器: 覆盖 .source-val 的单行省略约束, 多表并列可换行 */
+.source-tables {
+  max-width: 220px;
+  white-space: normal;
+  overflow: visible;
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.table-link {
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 1px 7px;
+  border-radius: var(--radius-xs);
+  font-family: var(--font-mono);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all var(--duration-fast) var(--ease-out);
+}
+
+.table-link:hover {
+  color: var(--accent);
+  background: var(--accent-glow);
+}
+
+.spec-link {
+  color: var(--accent);
+  font-family: var(--font-mono);
+  text-decoration: underline;
+  cursor: pointer;
+  transition: color var(--duration-fast) var(--ease-out);
+}
+
+.spec-link:hover {
+  color: var(--ink);
+}
+
+/* ── Source dialogs (表数据 / 说明书) ────────── */
+
+.data-dialog :deep(.el-dialog__header) {
+  border-bottom: 1px solid var(--border-light);
+  padding: var(--sp-5) var(--sp-6);
+}
+
+.data-dialog :deep(.el-dialog__body) {
+  padding: var(--sp-5) var(--sp-6);
+}
+
+.data-meta {
+  display: flex;
+  gap: var(--sp-4);
+  margin-bottom: var(--sp-4);
+  font-size: var(--text-xs);
+  font-family: var(--font-mono);
+  color: var(--muted);
+}
+
+.data-meta span {
+  background: var(--border-light);
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
+}
+
+.data-table {
+  --el-table-border-color: var(--border-light);
+  --el-table-header-bg-color: var(--stone-warm);
+  font-size: var(--text-sm);
+}
+
+.data-table :deep(th.el-table__cell) {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--muted);
+  letter-spacing: 0.03em;
 }
 
 /* ── Select overrides ───────────────────────── */
