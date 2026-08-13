@@ -27,15 +27,23 @@
       </template>
 
       <nav class="sidebar-nav">
-        <router-link v-for="item in navItems" :key="item.to" :to="item.to"
-                     class="nav-item" active-class="nav-item--active"
-                     :title="collapsed ? item.label : undefined">
-          <span class="nav-icon" v-html="item.icon"></span>
-          <template v-if="!collapsed">
-            <span class="nav-label">{{ item.label }}</span>
-            <span class="nav-badge">{{ item.badge }}</span>
-          </template>
-        </router-link>
+        <el-tooltip
+          v-for="item in navItems"
+          :key="item.to"
+          :content="item.label"
+          placement="right"
+          :disabled="!collapsed"
+          :show-after="150"
+        >
+          <router-link :to="item.to" class="nav-item" active-class="nav-item--active"
+                       :aria-label="item.label">
+            <span class="nav-icon" v-html="item.icon"></span>
+            <template v-if="!collapsed">
+              <span class="nav-label">{{ item.label }}</span>
+              <span class="nav-badge">{{ item.badge }}</span>
+            </template>
+          </router-link>
+        </el-tooltip>
       </nav>
 
       <template v-if="!collapsed">
@@ -109,6 +117,7 @@ const navItems = [
   color: #FFFFFF;
   user-select: none;
   z-index: 10;
+  transition: width var(--duration-normal) var(--ease-out);
 }
 
 .sidebar-brand {
@@ -261,12 +270,27 @@ const navItems = [
 .sidebar--collapsed {
   width: 56px;
   min-width: 56px;
+  overflow: hidden; /* 防止折叠后内容溢出（tooltip 由 el-tooltip teleport 到 body，不受影响） */
 }
 .sidebar--collapsed .sidebar-nav {
   align-items: center;
+  padding: var(--sp-4) var(--sp-2);
 }
 .sidebar--collapsed .nav-item {
+  width: 40px;
+  height: 40px;
+  padding: 0;
   justify-content: center;
-  padding: 10px 0;
+  margin: 4px auto;
+}
+/* 折叠态无文字标签，图标提亮便于识别 */
+.sidebar--collapsed .nav-icon {
+  color: rgba(255, 255, 255, 0.85);
+}
+.sidebar--collapsed .nav-item--active .nav-icon {
+  color: #A79EF0;
+}
+.sidebar--collapsed .sidebar-toggle {
+  justify-content: center;
 }
 </style>
