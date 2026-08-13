@@ -172,3 +172,29 @@ def test_run_ask_empty_rows_no_evidence_no_retry():
     rec = store.get(tid)
     assert rec["artifacts"]["answer"].startswith("未找到相关数据")
     regen.assert_not_called()
+
+
+def test_run_ask_empty_rows_retry_still_empty_keeps_markers():
+    """重试后仍 0 行 → meta 同时保留 no_data 与 sql_retried_empty（不被整体替换覆盖）。"""
+    from app.task_store import TaskStore
+    from app import ask_service
+
+    def fake_gate(sql, question, schema, tables, pg_params):
+        return True, {"station_name": ["新天唐山LNG接收站"]}
+
+    fake_sql2 = "SELECT 1 WHERE station_name ILIKE '%新天唐山%'"
+    patches = _patch_all(rows=[]) + [
+        mock.patch("scripts.rag_pipeline.gate_empty_result", side_effect=fake_gate),
+        mock.patch("scripts.rag_pipeline.regenerate_sql_with_values", return_value=fake_sql2),
+        mock.patch("scripts.rag_pipeline.execute_query",
+                   side_effect=[(["col1"], []), (["col1"], [])]),  # 首次与重试都空
+    ]
+    store = TaskStore("redis://localhost:6379/15")
+    with mock.patch.object(store, "_broadcast", lambda rec: None):
+        tid = store.create("ask")
+        with _patching(patches):
+            ask_service.run_ask(tid, "新天唐山接收站进口量", None, store)
+    rec = store.get(tid)
+    assert rec["artifacts"]["answer"].startswith("未找到相关数据")
+    assert rec["meta"].get("no_data") is True
+    assert rec["meta"].get("sql_retried_empty") is True
