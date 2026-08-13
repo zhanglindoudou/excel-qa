@@ -1682,3 +1682,29 @@ class TestRegenerateWithValues:
             "q", "", "SELECT 1", {"c": ["v"]}, "t1", {}, schema="s",
             tables=["t"], retry_model="deepseek-reasoner")
         assert captured["model"] == "deepseek-reasoner"
+
+    def test_regenerate_strips_sql_fence(self, monkeypatch):
+        """mock 返回 ```sql 代码块包裹 → 剥离后校验通过，返回无围栏 SQL。"""
+        monkeypatch.setattr(
+            rag_pipeline.db_utils, "call_chat",
+            lambda **kw: ("```sql\n"
+                          "SELECT station_name, import_volume FROM \"s\".t "
+                          "WHERE station_name = '新天唐山LNG接收站'\n```"))
+        out = rag_pipeline.regenerate_sql_with_values(
+            "新天唐山接收站进口量", "# spec", "SELECT 1 WHERE station_name = 'x'",
+            {"station_name": ["新天唐山LNG接收站"]}, "t1", {}, schema="s", tables=["t"])
+        assert out is not None
+        assert "```" not in out
+        assert out.startswith("SELECT")
+
+    def test_strip_sql_fence_removes_fenced_block(self):
+        """```sql ... ``` 完整围栏 → 去首尾围栏行。"""
+        assert rag_pipeline._strip_sql_fence("```sql\nSELECT 1\n```") == "SELECT 1"
+
+    def test_strip_sql_fence_only_opening_fence(self):
+        """只有开始围栏（无闭合行）→ 去掉首行。"""
+        assert rag_pipeline._strip_sql_fence("```sql\nSELECT 1") == "SELECT 1"
+
+    def test_strip_sql_fence_no_fence_unchanged(self):
+        """无围栏 → 原样返回。"""
+        assert rag_pipeline._strip_sql_fence("SELECT 1 FROM t") == "SELECT 1 FROM t"

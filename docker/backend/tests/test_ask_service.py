@@ -198,3 +198,85 @@ def test_run_ask_empty_rows_retry_still_empty_keeps_markers():
     assert rec["artifacts"]["answer"].startswith("未找到相关数据")
     assert rec["meta"].get("no_data") is True
     assert rec["meta"].get("sql_retried_empty") is True
+
+
+# ============================================================
+# 多数据集路径：最终 meta.sql_retried_empty 落地（Part D）
+# ============================================================
+
+def _multi_patches(candidates):
+    """多数据集路径的 mock 栈：detect_datasets 返回两个 schema。"""
+    return [
+        mock.patch("scripts.rag_pipeline.rewrite_query", return_value="rw"),
+        mock.patch("scripts.rag_pipeline.retrieve_top5", return_value=candidates),
+        mock.patch("scripts.rag_pipeline.detect_datasets", return_value=["d1", "d2"]),
+        mock.patch("scripts.rag_pipeline.get_best_for_schema",
+                   side_effect=lambda cands, schema: {
+                       "dataset_id": schema, "source_excel": f"{schema}.xlsx",
+                       "topic": schema}),
+        mock.patch("scripts.rag_pipeline.locate_spec", return_value="# spec"),
+        mock.patch("scripts.rag_pipeline.filter_tables_for_schema", return_value=["t"]),
+        mock.patch("scripts.rag_pipeline.generate_sql", return_value="SELECT 1"),
+        mock.patch("scripts.rag_pipeline.summarize_multi", return_value="汇总答案"),
+    ]
+
+
+def test_run_ask_multi_schema_retry_sets_meta():
+    """多数据集路径：d1 空结果重试成功 → 最终 meta.sql_retried_empty=True。"""
+    from app.task_store import TaskStore
+    from app import ask_service
+
+    candidates = [
+        {"dataset_id": "d1", "tables": ["t"], "source_excel": "a.xlsx", "topic": "t1"},
+        {"dataset_id": "d2", "tables": ["t"], "source_excel": "b.xlsx", "topic": "t2"},
+    ]
+
+    def fake_gate(sql, question, schema, tables, pg_params):
+        # 仅 d1 触发证据闸门重试
+        return schema == "d1", {"station_name": ["新天唐山LNG接收站"]}
+
+    fake_sql2 = "SELECT 1 WHERE station_name ILIKE '%新天唐山%'"
+    patches = _multi_patches(candidates) + [
+        # d1 首查 0 行 → 重试有结果；d2 首查有结果（共 3 次 execute_query）
+        mock.patch("scripts.rag_pipeline.execute_query",
+                   side_effect=[(["col1"], []), (["col1"], [("v", 1)]),
+                                (["col1"], [("v", 1)])]),
+        mock.patch("scripts.rag_pipeline.gate_empty_result", side_effect=fake_gate),
+        mock.patch("scripts.rag_pipeline.regenerate_sql_with_values",
+                   return_value=fake_sql2),
+    ]
+    store = TaskStore("redis://localhost:6379/15")
+    with mock.patch.object(store, "_broadcast", lambda rec: None):
+        tid = store.create("ask")
+        with _patching(patches):
+            ask_service.run_ask(tid, "酒店和网络设备各是多少？", None, store)
+    rec = store.get(tid)
+    assert rec["status"] == "success"
+    assert rec["meta"].get("sql_retried_empty") is True
+
+
+def test_run_ask_multi_schema_no_retry_meta_false():
+    """多数据集路径：两个 schema 都未重试 → 最终 meta.sql_retried_empty=False。"""
+    from app.task_store import TaskStore
+    from app import ask_service
+
+    candidates = [
+        {"dataset_id": "d1", "tables": ["t"], "source_excel": "a.xlsx", "topic": "t1"},
+        {"dataset_id": "d2", "tables": ["t"], "source_excel": "b.xlsx", "topic": "t2"},
+    ]
+    regen = mock.Mock()
+    patches = _multi_patches(candidates) + [
+        mock.patch("scripts.rag_pipeline.execute_query",
+                   return_value=(["col1"], [("v", 1)])),
+        mock.patch("scripts.rag_pipeline.gate_empty_result", return_value=(False, {})),
+        mock.patch("scripts.rag_pipeline.regenerate_sql_with_values", regen),
+    ]
+    store = TaskStore("redis://localhost:6379/15")
+    with mock.patch.object(store, "_broadcast", lambda rec: None):
+        tid = store.create("ask")
+        with _patching(patches):
+            ask_service.run_ask(tid, "酒店和网络设备各是多少？", None, store)
+    rec = store.get(tid)
+    assert rec["status"] == "success"
+    assert rec["meta"].get("sql_retried_empty") is False
+    regen.assert_not_called()

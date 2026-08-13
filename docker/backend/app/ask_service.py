@@ -201,6 +201,9 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
             # 合并 artifacts（用第一个结果的主SQL和best）
             first = all_results[0]
             store.update(task_id, stage="done", status="success",
+                         # 与单数据集路径一致：meta 记录空结果重试是否发生（Part D）
+                         meta={"sql_retried_empty":
+                               any(r.get("retried") for r in all_results)},
                          artifacts={"answer": answer,
                                     "sql": first.get("sql", ""),
                                     "columns": json_safe(first.get("cols", [])),

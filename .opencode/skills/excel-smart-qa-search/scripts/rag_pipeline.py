@@ -714,6 +714,23 @@ def validate_sql_semantics(sql, question):
     return True, ""
 
 
+def _strip_sql_fence(sql: str) -> str:
+    """去掉 LLM 输出可能带上的 Markdown 代码块围栏（``` 首行/尾行）。
+
+    仅处理以 ``` 开头的内容：去掉首行围栏行（含 ```sql 等语言标注）与
+    尾部围栏行；无围栏时原样返回。generate_sql 与 regenerate_sql_with_values
+    共用，保证重试路径与主路径对模型输出做同样处理。
+    """
+    if not sql.startswith("```"):
+        return sql
+    lines = sql.split("\n")
+    if lines and lines[0].startswith("```"):
+        lines = lines[1:]
+    if lines and lines[-1].startswith("```"):
+        lines = lines[:-1]
+    return "\n".join(lines).strip()
+
+
 def generate_sql(question, spec_content, task_id, llm_cfg, schema=None, tables=None):
     """阶段 5：LLM + 说明书生成 SQL（Design Doc §5.3 + §6 降级）。
 
@@ -760,15 +777,7 @@ def generate_sql(question, spec_content, task_id, llm_cfg, schema=None, tables=N
             max_tokens=llm_cfg.get("max_tokens", 2000),
             timeout=llm_cfg.get("timeout", 120),
         )
-        sql = sql.strip()
-        # 去除可能的 Markdown 代码块包裹
-        if sql.startswith("```"):
-            lines = sql.split("\n")
-            if lines[0].startswith("```"):
-                lines = lines[1:]
-            if lines and lines[-1].startswith("```"):
-                lines = lines[:-1]
-            sql = "\n".join(lines).strip()
+        sql = _strip_sql_fence(sql.strip())  # 去除可能的 Markdown 代码块包裹
     except Exception as exc:
         update_task(task_id, stage="failed", meta__error=f"SQL 生成失败: {exc}")
         raise RuntimeError(f"SQL 生成失败: {exc}") from exc
@@ -803,13 +812,7 @@ def generate_sql(question, spec_content, task_id, llm_cfg, schema=None, tables=N
                 max_tokens=llm_cfg.get("max_tokens", 2000),
                 timeout=llm_cfg.get("timeout", 120),
             ).strip()
-            if sql2.startswith("```"):
-                lines = sql2.split("\n")
-                if lines[0].startswith("```"):
-                    lines = lines[1:]
-                if lines and lines[-1].startswith("```"):
-                    lines = lines[:-1]
-                sql2 = "\n".join(lines).strip()
+            sql2 = _strip_sql_fence(sql2)  # 去除可能的 Markdown 代码块包裹
             if sql2 and validate_select_sql(sql2):
                 ok2, reason2 = validate_sql_semantics(sql2, question)
                 if ok2:
@@ -947,6 +950,7 @@ def regenerate_sql_with_values(question, spec_content, sql, evidence, task_id,
             temperature=0.2, max_tokens=llm_cfg.get("max_tokens", 2000),
             timeout=llm_cfg.get("timeout", 120),
         ).strip()
+        sql2 = _strip_sql_fence(sql2)  # 与 generate_sql 一致：去 Markdown 代码块围栏
     except Exception as exc:
         update_task(task_id, meta__sql_retry_error=str(exc)[:200])
         return None
