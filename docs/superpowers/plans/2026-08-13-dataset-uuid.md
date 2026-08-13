@@ -191,7 +191,13 @@ def test_prompts_contain_dual_field_rule():
 
 ---
 
-### Task 5: datasets API + 前端
+### Task 5: datasets API + 前端 + search skill 查询侧 normalize 清理
+
+**Files:**
+- Modify: `docker/backend/app/routers/datasets.py`
+- Modify: `docker/frontend/src/api.js`、`src/views/IngestPage.vue`、`src/views/AskPage.vue`
+- Modify: `.opencode/skills/excel-smart-qa-search/scripts/rag_qa.py`、`vector_search_core.py`、`vector_search_server.py`(审查发现的计划缺口: 查询侧 3 处 `normalize_dataset_id` 必须清理——写入侧已全用 uuid,查询侧还 normalize 会导致数字开头 uuid 检索 0 命中)
+- Test: 后端 `tests/test_api.py`(datasets 新格式)、search skill 测试、前端 vitest(有则加)
 
 **Files:**
 - Modify: `docker/backend/app/routers/datasets.py`
