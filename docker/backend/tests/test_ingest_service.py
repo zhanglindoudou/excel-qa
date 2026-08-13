@@ -1,9 +1,13 @@
 # docker/backend/tests/test_ingest_service.py
 import json
+import os
+
 import pytest
+from app.config import settings
 from app.ingest_service import (
     build_analysis_prompt,
     build_analysis1_field_context,
+    build_dataset_identity_context,
     run_script,
     _error_count,
     _extract_error_lines,
@@ -798,3 +802,54 @@ def test_is_entity_non_string_enum_values_handled():
         "type": "text", "unique_count": 4,
         "枚举值": ["优秀", "良好", "合格", 123],
     }, 100) is True
+
+
+# ============================================================
+# 数据集双字段标识规则（Task 4: 提示词层 uuid 化）
+# ============================================================
+
+_UUID = "1a2b3c4d5e6f7a8b"
+_CHINESE_NAME = "十五五期间原油管网项目规划表"
+
+_ALL_PROMPT_FILES = (
+    "分析1.prompt.md",
+    "分析2.prompt.md",
+    "分析2.结构骨架.prompt.md",
+    "分析2.字段细节.prompt.md",
+    "分析2.schema.prompt.md",
+    "分析2.chunk.prompt.md",
+    "修正.prompt.md",
+)
+
+
+def test_build_dataset_identity_context_injects_uuid_and_chinese_name():
+    """双字段上下文必须注入 uuid 程序标识与中文展示名，并声明一一对应。"""
+    ctx = build_dataset_identity_context(_UUID, _CHINESE_NAME)
+    assert _UUID in ctx
+    assert _CHINESE_NAME in ctx
+    assert "uuid" in ctx
+    assert "数据集名称" in ctx
+    assert "一一对应" in ctx
+
+
+def test_prompts_contain_dual_field_rule():
+    """所有提示词模板必须含双字段规则（uuid 与数据集名称），且不再有旧路径占位 work/<数据集名>。"""
+    prompts_dir = os.path.join(settings.skill_old, "prompts")
+    for fname in _ALL_PROMPT_FILES:
+        text = open(os.path.join(prompts_dir, fname), encoding="utf-8").read()
+        assert "uuid" in text, f"{fname} 缺少 uuid 双字段规则"
+        assert "数据集名称" in text, f"{fname} 缺少数据集名称双字段规则"
+        assert "work/<数据集名>" not in text, f"{fname} 仍含旧路径占位 work/<数据集名>"
+
+
+def test_analysis1_assembled_prompt_contains_dual_field_context():
+    """分析1 提示词拼装后（模板+占位替换+双字段上下文）含规则、uuid 与注入的中文名。"""
+    template = open(os.path.join(settings.skill_old, "prompts", "分析1.prompt.md"),
+                    encoding="utf-8").read()
+    struct = {"sheets": []}
+    ctx = build_dataset_identity_context(_UUID, _CHINESE_NAME)
+    prompt = build_analysis_prompt(template, struct) + ctx
+    assert _UUID in prompt
+    assert _CHINESE_NAME in prompt
+    assert "uuid" in prompt
+    assert "数据集名称" in prompt

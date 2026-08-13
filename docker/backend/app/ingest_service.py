@@ -666,6 +666,24 @@ def build_analysis_prompt(template: str, structure: dict) -> str:
     return template.replace("{结构描述 JSON}", json.dumps(structure, ensure_ascii=False))
 
 
+def build_dataset_identity_context(dataset_id: str, dataset_name: str) -> str:
+    """构建数据集双字段标识上下文，注入所有生成/修正 prompt。
+
+    双字段模型（uuid 化改造，用户明确要求）：
+    - uuid（程序标识）：查数据库/SQL/schema 名/目录等程序相关内容一律用它
+    - 数据集名称（中文名）：展示名，「数据集」类名称字段/文案一律用它
+    - uuid ↔ 数据集名称 一一对应由系统维护，LLM 禁止自行推断（尤其禁止从 work 路径猜）
+    """
+    return (
+        "\n\n# 数据集双字段标识（由 SKILL 注入，一一对应）\n"
+        f"- uuid 标识（程序标识）：`{dataset_id}`\n"
+        f"- 数据集名称（中文展示名）：`{dataset_name}`\n"
+        "- 规则：查数据库/SQL/schema/目录等程序相关内容一律用 uuid；"
+        "「数据集名称」等展示类名称字段一律用中文名；"
+        "两者映射由系统维护，禁止从文件路径推断。"
+    )
+
+
 def build_chunk_business_context(structure_path: str, a1_path: str) -> str:
     """从结构描述和分析1提取纯业务上下文，供 chunks 生成 prompt 注入。
 
@@ -913,6 +931,8 @@ async def run_ingest(task_id: str, dataset_id: str, dataset_name: str,
     """
     import time as _time
     dataset_name = dataset_name or dataset_id  # 防御：旧记录缺 dataset 时回退 uuid
+    # 双字段标识上下文：uuid（程序标识）+ 中文名（展示名），注入所有 LLM prompt
+    dataset_ctx = build_dataset_identity_context(dataset_id, dataset_name)
     t_start = _time.time()
     logger.info("入库开始 task=%s dataset_id=%s dataset=%s file=%s",
                 task_id, dataset_id, dataset_name, upload_name)
@@ -938,7 +958,7 @@ async def run_ingest(task_id: str, dataset_id: str, dataset_name: str,
         template = open(os.path.join(skill, "prompts", "分析1.prompt.md"), encoding="utf-8").read()
         struct = json.load(open(structure, encoding="utf-8"))
         a1_schema = os.path.join(skill, "templates", "schema_analysis1.json")
-        a1_prompt = build_analysis_prompt(template, struct) + _build_schema_structure_hint(a1_schema) + _ANALYSIS1_EXTRA_RULES + _JSON_INSTRUCTION
+        a1_prompt = build_analysis_prompt(template, struct) + dataset_ctx + _build_schema_structure_hint(a1_schema) + _ANALYSIS1_EXTRA_RULES + _JSON_INSTRUCTION
         a1_text = chat("你是企业级数据分析专家", a1_prompt, json_mode=True)
         open(a1, "w", encoding="utf-8").write(_strip_markdown_fences(a1_text))
         # 容错：补全 LLM 输出中可程序化修复的缺漏（如 数据处理方案[].参数 缺 字段/说明）
@@ -952,14 +972,14 @@ async def run_ingest(task_id: str, dataset_id: str, dataset_name: str,
                         validate_cmd=["scripts.validate_logical", "--structure", structure,
                                       "--analysis", a1],
                         report_dir=work, schema_path=a1_schema,
-                        extra_prompt_rules=_ANALYSIS1_EXTRA_RULES,
+                        extra_prompt_rules=_ANALYSIS1_EXTRA_RULES + dataset_ctx,
                         a1_path=a1)
 
         # ④ 分析2 四步 + merge + render
         store.update(task_id, stage="analyzing2")
         logger.info("阶段 analyzing2: 说明书/schema/Chunk 生成")
         a2_path = await _run_analysis2(skill, work, structure, a1, store, task_id,
-                                       dataset_name=dataset_name)
+                                       dataset_id=dataset_id, dataset_name=dataset_name)
 
         # ⑤ 一致性校验 + 修正循环（≤N 轮，复用 _fix_loop）
         store.update(task_id, stage="validating2")
@@ -1011,7 +1031,7 @@ async def run_ingest(task_id: str, dataset_id: str, dataset_name: str,
                                       "--chunks-dir", chunks_dir],
                         report_dir=assets,
                         extra_prompt_rules=_build_schema_structure_hint(
-                            os.path.join(skill, "templates", "schema_analysis2.json")),
+                            os.path.join(skill, "templates", "schema_analysis2.json")) + dataset_ctx,
                         a1_path=a1,
                         post_fix_hook=_post_fix,
                         programmatic_fallback=_programmatic_fallback)
@@ -1341,14 +1361,20 @@ async def _fix_loop(skill, structure, target, label, store, task_id,
 
 
 
-async def _run_analysis2(skill, work, structure, a1, store, task_id, dataset_name=None):
+async def _run_analysis2(skill, work, structure, a1, store, task_id,
+                         dataset_id=None, dataset_name=None):
     """分析2 四步流水线（严格串行，每步生成+校验+修正通过后才进入下一步）。
 
     数据依赖：fields 依赖 structure、schema 依赖 fields、chunks 不依赖前序产出
     （chunk 只参考原始结构描述和分析1，保证纯净性）。
     每步通过后将其产出注入下一步的生成 prompt，确保 LLM 有真实上下文。
-    dataset_name: 中文展示名，透传给 merge（处理说明）与 render_assets（--dataset-name）。
+    dataset_id: uuid 程序标识，注入双字段上下文（查数据库/SQL 相关内容用它）。
+    dataset_name: 中文展示名，注入双字段上下文（「数据集」类名称字段用它），
+                  并透传给 merge（处理说明）与 render_assets（--dataset-name）。
     """
+    dataset_name = dataset_name or dataset_id or os.path.basename(work)
+    dataset_ctx = build_dataset_identity_context(dataset_id or os.path.basename(work),
+                                                 dataset_name)
     parts = ["structure", "fields", "schema", "chunks"]
     prompts = {
         "structure": "分析2.结构骨架.prompt.md",
@@ -1378,11 +1404,12 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id, dataset_nam
         part_file = os.path.join(work, f"analysis2-{p}-part.json")
         logger.info("analysis2 part %s: LLM 生成", p)
         template = open(os.path.join(skill, "prompts", prompts[p]), encoding="utf-8").read()
+        # 双字段上下文：uuid（程序标识）+ 中文名（展示名），所有 part 生成均注入
         # chunks part：注入业务上下文 + 实体词表（不含表名/字段名，保持纯净性）
         if p == "chunks":
-            user_prompt = template + _ANALYSIS2_TABLE_RULES + _chunk_biz_ctx + _JSON_INSTRUCTION
+            user_prompt = template + dataset_ctx + _ANALYSIS2_TABLE_RULES + _chunk_biz_ctx + _JSON_INSTRUCTION
         else:
-            user_prompt = template + field_context + _ANALYSIS2_TABLE_RULES + _JSON_INSTRUCTION
+            user_prompt = template + dataset_ctx + field_context + _ANALYSIS2_TABLE_RULES + _JSON_INSTRUCTION
 
         # 注入前序步骤的实际产出（确保后续步骤看到的不是幻觉，而是真实数据）
         dep = _DEPENDS_ON.get(p)
@@ -1415,6 +1442,7 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id, dataset_nam
                            p, round_no, settings.fix_max_rounds, _extract_error_lines(out)[:500])
             err_lines = [_extract_error_lines(out)]
             fix_prompt = _build_fix_prompt(skill, structure, part_file, err_lines, a1_path=a1)
+            fix_prompt += dataset_ctx  # 双字段上下文：uuid（程序标识）+ 中文名（展示名）
             # chunks part：注入业务上下文（不含表名/字段名，保持纯净性）
             if p != "chunks":
                 fix_prompt += field_context  # 其他 part 注入字段清单防止再次编造
@@ -1500,7 +1528,7 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id, dataset_nam
         fields_part_file = os.path.join(work, "analysis2-fields-part.json")
         fix_prompt = _build_fix_prompt(skill, structure, fields_part_file,
                                        [out], a1_path=a1,
-                                       extra_rules=(field_context +
+                                       extra_rules=(dataset_ctx + field_context +
                                                     _build_schema_structure_hint(a2_schema_path)))
         fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
         open(fields_part_file, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
@@ -1531,6 +1559,7 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id, dataset_nam
             break
         fix_prompt = _build_fix_prompt(skill, structure, a2_path, schema_errors,
                                        a1_path=a1, schema_path=a2_schema)
+        fix_prompt += dataset_ctx  # 双字段上下文：uuid（程序标识）+ 中文名（展示名）
         fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
         open(a2_path, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
     else:
