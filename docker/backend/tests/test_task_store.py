@@ -135,6 +135,29 @@ def test_touch_pending_no_broadcast(store):
         pub.close()
 
 
+def test_touch_bumps_updated_at(store):
+    """touch 刷新单个任务 updated_at,且不广播(与 touch_pending 一致的心跳静默)。"""
+    import json
+    tid = store.create("ingest", dataset="touch-one")
+    rec = store.get(tid)
+    rec["updated_at"] = 1  # 拨到过去
+    store._r.set(f"ingest:{tid}", json.dumps(rec))
+    pub = store._r.pubsub()
+    pub.subscribe("qa:tasks")
+    try:
+        msg = pub.get_message(timeout=2)
+        assert msg and msg["type"] == "subscribe"
+        assert store.touch(tid) is True
+        assert store.get(tid)["updated_at"] > 1
+        assert pub.get_message(timeout=0.5) is None  # touch 静默,无 SSE 广播
+    finally:
+        pub.close()
+
+
+def test_touch_missing_returns_false(store):
+    assert store.touch("no_such_task") is False
+
+
 def test_list_and_touch_pending_with_nonempty_queue(store):
     """队列非空时 list/touch_pending/sweep_stale 不崩溃,队列 key 不混入任务记录。"""
     store.enqueue("ingest", "t1")

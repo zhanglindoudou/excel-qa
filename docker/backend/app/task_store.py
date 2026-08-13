@@ -188,6 +188,21 @@ class TaskStore:
             n += 1
         return n
 
+    def touch(self, task_id: str) -> bool:
+        """静默刷新单个任务 updated_at(不广播),供 worker 心跳保护运行中的任务:
+        单阶段长时间无 update(大文件+LLM 修正循环)时避免被 sweep_stale 误标失败。
+        任务不存在返回 False。"""
+        key = self._find_key(task_id)
+        if not key:
+            return False
+        raw = self._r.get(key)
+        if not raw:
+            return False
+        rec = json.loads(raw)
+        rec["updated_at"] = time.time()
+        self._r.set(key, json.dumps(rec, ensure_ascii=False), ex=self.ttl)
+        return True
+
     def _find_key(self, task_id: str) -> str | None:
         idx_key = f"task_index:{task_id}"
         kind = self._r.get(idx_key)

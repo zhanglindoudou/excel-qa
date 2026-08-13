@@ -4,6 +4,7 @@ import json
 import time
 
 import pytest
+import redis
 
 from fastapi.testclient import TestClient
 from app.main import app  # 必须先 import(触发 routers/ask → ask_service 的 sys.path.insert(skill_search))
@@ -108,6 +109,57 @@ def test_worker_skips_deleted_and_failed_tasks(store):
         assert _wait_until(lambda: len(order) == 1)
         assert order == ["ok"]
         assert store.get(failed)["status"] == "error"  # 未被重新处理
+    finally:
+        worker.stop()
+
+
+def test_worker_survives_dequeue_error(store):
+    """Redis 瞬时故障(blpop 抛 ConnectionError)不杀死 worker: 记录日志 1s 后重试。"""
+    tid = store.create("ingest", dataset="resilient", upload_path="/tmp/r.xlsx")
+    store.enqueue("ingest", tid)
+    orig_dequeue = store.dequeue
+    calls = {"n": 0}
+
+    def flaky_dequeue(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise redis.exceptions.ConnectionError("blpop 瞬时故障")
+        return orig_dequeue(*args, **kwargs)
+
+    store.dequeue = flaky_dequeue
+
+    def fake_run(tid_, dataset, path, filename, st):
+        st.update(tid_, stage="done", status="success")
+
+    worker = IngestWorker(store, run_fn=fake_run, poll_timeout=0.05)
+    worker.start()
+    try:
+        assert _wait_until(lambda: store.get(tid)["status"] == "success")
+        assert worker.running
+        assert calls["n"] >= 2  # 第一次抛错后 worker 仍继续 dequeue
+    finally:
+        worker.stop()
+
+
+def test_heartbeat_touches_running_task(store):
+    """运行中的任务在长阶段(单阶段 >30min 无 update)期间被心跳 touch,
+    防止被 sweep_stale 误标 error。"""
+    tid = store.create("ingest", dataset="long-run", upload_path="/tmp/long.xlsx")
+    store.enqueue("ingest", tid)
+    touched = []
+    store.touch = lambda task_id: touched.append(task_id) or True
+
+    def fake_run(tid_, dataset, path, filename, st):
+        st.update(tid_, stage="parsing", status="running")
+        time.sleep(0.5)  # 单阶段长时间无更新,等待心跳刷新
+        st.update(tid_, stage="done", status="success")
+
+    worker = IngestWorker(store, run_fn=fake_run, poll_timeout=0.05,
+                          heartbeat_interval=0.1)
+    worker.start()
+    try:
+        assert _wait_until(lambda: store.get(tid)["status"] == "success")
+        assert tid in touched, "运行期间心跳应 touch 当前任务"
     finally:
         worker.stop()
 

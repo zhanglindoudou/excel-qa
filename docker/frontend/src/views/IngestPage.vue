@@ -282,6 +282,11 @@ const {
   onNewFile, removeFile, onSubmitting, onSubmitted, onStage, onDone, resetForNextUpload,
 } = useIngestUpload()
 
+// 当前任务的 SSE/轮询句柄(setup 作用域): 提交新任务前必须关闭旧句柄,
+// 否则旧任务的 SSE stage/done 事件与 5s 轮询回调会覆盖新任务的「排队中」状态
+let currentEs = null
+let currentPoll = null
+
 const history = ref([])
 const failedStage = ref('')
 const lastActiveStage = ref('')
@@ -320,14 +325,19 @@ function fmtTime(ts) {
 
 async function start() {
   if (!file.value || !dataset.value || submitting.value) return
+  // 关闭/清理上一次任务的 SSE 与轮询,防止其迟到回调覆盖新任务状态
+  if (currentEs) currentEs.close()
+  if (currentPoll) { clearInterval(currentPoll); currentPoll = null }
   onSubmitting()
-  let pollTimer = null
   try {
     const { data } = await ingestApi.upload(file.value, dataset.value)
-    onSubmitted(data.task_id)
+    const myTid = data.task_id
+    onSubmitted(myTid)
     resetForNextUpload() // 清空文件,可继续选下一个排队
-    const es = ingestApi.events(data.task_id)
+    const es = ingestApi.events(myTid)
+    currentEs = es
     es.addEventListener('stage', (e) => {
+      if (taskId.value !== myTid) return // 旧任务回调: 不覆盖新任务状态
       const d = JSON.parse(e.data)
       lastActiveStage.value = d.stage
       onStage({ stage: d.stage, status: d.status, error: d.error })
@@ -338,22 +348,25 @@ async function start() {
     es.onerror = () => {
       console.warn('SSE 连接异常，启用轮询兜底')
     }
-    pollTimer = setInterval(async () => {
+    const pollTimer = setInterval(async () => {
+      if (taskId.value !== myTid) return
       try {
-        const { data: rec } = await ingestApi.get(data.task_id)
-        if (rec) {
+        const { data: rec } = await ingestApi.get(myTid)
+        if (rec && taskId.value === myTid) { // await 期间可能已切换任务
           onStage({ stage: rec.stage, status: rec.status })
           if (rec.stage === 'done' || rec.stage === 'failed') finish(rec)
         }
       } catch (e) { /* 忽略 */ }
     }, 5000)
+    currentPoll = pollTimer
     function finish(d) {
+      if (taskId.value !== myTid) return
       if (d.status === 'error') {
         failedStage.value = d.stage === 'failed' ? lastActiveStage.value : d.stage
       }
       onDone({ status: d.status, stage: d.stage, error: d.error })
-      if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
-      es.close()
+      if (currentPoll) { clearInterval(currentPoll); currentPoll = null }
+      if (currentEs) { currentEs.close(); currentEs = null }
       loadHistory()
     }
   } catch (e) {
