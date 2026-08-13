@@ -21,3 +21,11 @@ export const STAGES = [
   { key: 'vectorizing', label: '向量化', desc: '构建语义检索向量' },
   { key: 'done', label: '就绪', desc: '数据集可查询' },
 ]
+
+// 入库任务状态标签（上传队列展示用）
+export const STATUS_LABELS = {
+  pending: '排队中',
+  running: '处理中',
+  success: '完成',
+  error: '失败',
+}
