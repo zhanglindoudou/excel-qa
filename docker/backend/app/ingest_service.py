@@ -77,6 +77,47 @@ def _strip_markdown_fences(text: str) -> str:
 _FIELD_SEP_RX = re.compile(r'[,，、]+')
 
 
+def _repair_truncated_json(text: str) -> str | None:
+    """修复被 max_tokens 截断的 JSON 文本（字符串未闭合 / 括号未闭合）。
+
+    正向扫描维护字符串状态与括号栈（跳过字符串内内容）：
+    1. 扫描结束仍处于字符串内 → 末尾补闭引号
+    2. 括号栈未清空 → 按栈补全缺失的闭合括号
+    修复结果由调用方再次 json.load 验证，仍失败抛原始异常。
+    """
+    text = text.rstrip()
+    if not text:
+        return None
+
+    pairs = {')': '(', ']': '[', '}': '{'}
+    closing = {'(': ')', '[': ']', '{': '}'}
+    stack = []
+    in_str = False
+    esc = False
+    for ch in text:
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == '\\':
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in '([{':
+            stack.append(ch)
+        elif ch in ')]}':
+            if stack and stack[-1] == pairs[ch]:
+                stack.pop()
+
+    if in_str:
+        text += '"'  # 末尾补未闭合字符串的闭引号
+    for ch in reversed(stack):
+        text += closing[ch]
+    return text
+
+
 def _repair_analysis1(a1_path: str) -> None:
     """程序化补全 analysis1 中 LLM 可修复的缺漏，减少修正循环轮次。
 
@@ -86,7 +127,17 @@ def _repair_analysis1(a1_path: str) -> None:
     - 数据处理方案[].参数：缺「字段」时用目标字段名补、缺「说明」时用规则名补
     """
     with open(a1_path, encoding="utf-8") as f:
-        data = json.load(f)
+        raw = f.read()
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        # 截断兜底：LLM 输出被 max_tokens 截断时补全引号/括号后重试
+        repaired = _repair_truncated_json(raw)
+        if repaired is None:
+            raise
+        data = json.loads(repaired)
+        open(a1_path, "w", encoding="utf-8").write(repaired)
+        logger.warning("分析1 截断 JSON 已修复（%d 字符）", len(repaired))
     changed = False
 
     # 1. 业务理解 dict → 字符串
@@ -959,7 +1010,7 @@ async def run_ingest(task_id: str, dataset_id: str, dataset_name: str,
         struct = json.load(open(structure, encoding="utf-8"))
         a1_schema = os.path.join(skill, "templates", "schema_analysis1.json")
         a1_prompt = build_analysis_prompt(template, struct) + dataset_ctx + _build_schema_structure_hint(a1_schema) + _ANALYSIS1_EXTRA_RULES + _JSON_INSTRUCTION
-        a1_text = chat("你是企业级数据分析专家", a1_prompt, json_mode=True)
+        a1_text = chat("你是企业级数据分析专家", a1_prompt, json_mode=True, max_tokens=32000)
         open(a1, "w", encoding="utf-8").write(_strip_markdown_fences(a1_text))
         # 容错：补全 LLM 输出中可程序化修复的缺漏（如 数据处理方案[].参数 缺 字段/说明）
         _repair_analysis1(a1)

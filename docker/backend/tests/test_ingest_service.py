@@ -853,3 +853,46 @@ def test_analysis1_assembled_prompt_contains_dual_field_context():
     assert _CHINESE_NAME in prompt
     assert "uuid" in prompt
     assert "数据集名称" in prompt
+
+
+# ——— _repair_truncated_json ———
+
+
+def test_repair_truncated_json_unterminated_string():
+    """被截断的 JSON(字符串未闭合)修复后可以 load。"""
+    from app.ingest_service import _repair_truncated_json
+    import json
+    bad = '{"a": "未闭合'
+    repaired = _repair_truncated_json(bad)
+    assert repaired is not None
+    assert json.loads(repaired) == {"a": "未闭合"}
+
+
+def test_repair_truncated_json_unclosed_braces():
+    """括号未闭合(数组/对象)修复后可以 load。"""
+    from app.ingest_service import _repair_truncated_json
+    import json
+    bad = '{"a": [1, 2'
+    repaired = _repair_truncated_json(bad)
+    assert repaired is not None
+    assert json.loads(repaired) == {"a": [1, 2]}
+
+
+def test_repair_truncated_json_complete_passthrough():
+    """完整 JSON 原样返回(不破坏)。"""
+    from app.ingest_service import _repair_truncated_json
+    import json
+    good = '{"a": [1, 2], "b": {"c": "x"}}'
+    repaired = _repair_truncated_json(good)
+    assert repaired == good
+    assert json.loads(repaired) == json.loads(good)
+
+
+def test_repair_truncated_json_escaped_quote_not_counted():
+    """转义引号不算未闭合。"""
+    from app.ingest_service import _repair_truncated_json
+    import json
+    bad = '{"a": "say \\"hi"'
+    repaired = _repair_truncated_json(bad)
+    assert repaired is not None
+    assert json.loads(repaired) == {"a": 'say "hi'}
