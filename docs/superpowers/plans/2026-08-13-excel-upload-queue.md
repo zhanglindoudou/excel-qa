@@ -10,7 +10,19 @@
 
 ## Global Constraints
 
-- **后端测试命令**(必须从 `docker/backend` 目录执行): `PYTHONPATH=.pylib:. .venv/bin/python -m pytest tests/<文件> -q`
+- **后端测试命令**(必须从 `docker/backend` 目录执行,完整环境变量见下;`.`venv 3.12 + `.pylib`(已从 qa-backend 容器同步 py312 包,`docker cp qa-backend:/usr/local/lib/python3.12/site-packages/. .pylib/`)):
+
+```bash
+MINIO_IP=$(docker inspect my_minio --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
+SKILL_OLD=/data/excel-smart-qa/.opencode/skills/excel-smart-qa \
+SKILL_SEARCH=/data/excel-smart-qa/.opencode/skills/excel-smart-qa-search \
+PGHOST=localhost PGUSER=vector_admin PGPASSWORD='MySecurePassword123!' PGDATABASE=excel_qa \
+MINIO_ENDPOINT=$MINIO_IP:9001 MINIO_ACCESS_KEY=superadmin MINIO_SECRET_KEY='137305zhang..' \
+REDIS_URL=redis://localhost:6379/15 WORK_DIR=/tmp/qa_work ASSETS_DIR=/tmp/qa_assets \
+PYTHONPATH=.pylib:. .venv/bin/python -m pytest tests/<文件> -q
+```
+
+- **已知既有失败(基线 116 通过 / 2 失败,与本次改动无关)**: `tests/test_ingest_service.py::test_analysis1_extra_rules_contains_required_keywords` 与 `test_analysis2_table_rules_contains_required_keywords` — 断言 `dim_hotel` 等旧关键词,skill 内容已更新导致漂移。回归时如实记录,不要为了"变绿"修改这些断言。
 - **前端测试命令**(必须从 `docker/frontend` 目录执行): `npm test`(vitest run,`environment: 'node'`,无 jsdom)
 - **Redis**: 测试一律用 `redis://localhost:6379/15`(conftest 已 session 级 flushdb;wenshu-redis 需运行中)
 - **run_ingest 签名**: `async def run_ingest(task_id, dataset, excel_path, upload_name, store)`(async!worker 调用需 `asyncio.run`)
