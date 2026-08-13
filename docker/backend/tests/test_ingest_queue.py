@@ -1,7 +1,9 @@
 # docker/backend/tests/test_ingest_queue.py
 import io
 import json
+import re
 import time
+import uuid
 
 import pytest
 import redis
@@ -14,6 +16,10 @@ from app.ingest_queue import IngestWorker
 from app.task_store import TaskStore
 
 TEST_REDIS_URL = "redis://localhost:6379/15"
+
+
+def _did() -> str:
+    return uuid.uuid4().hex[:16]
 
 
 @pytest.fixture
@@ -37,15 +43,20 @@ def _wait_until(cond, timeout=10):
 
 def test_worker_processes_in_fifo_order(store):
     ids = []
+    dids = []
     for name in ("a", "b", "c"):
-        tid = store.create("ingest", dataset=name, filename=f"{name}.xlsx",
-                           upload_path=f"/tmp/{name}.xlsx")
+        did = _did()
+        tid = store.create("ingest", dataset=name, dataset_id=did,
+                           filename=f"{name}.xlsx", upload_path=f"/tmp/{name}.xlsx")
         store.enqueue("ingest", tid)
         ids.append(tid)
+        dids.append(did)
     order = []
+    got_ids = []
 
-    def fake_run(tid, dataset, path, filename, st):
+    def fake_run(tid, dataset_id, dataset, path, filename, st):
         order.append(dataset)
+        got_ids.append(dataset_id)
         st.update(tid, stage="done", status="success")
 
     worker = IngestWorker(store, run_fn=fake_run, poll_timeout=0.05)
@@ -53,6 +64,7 @@ def test_worker_processes_in_fifo_order(store):
     try:
         assert _wait_until(lambda: len(order) == 3)
         assert order == ["a", "b", "c"]
+        assert got_ids == dids, "worker 必须用任务记录的 dataset_id 跑流水线"
         for tid in ids:
             assert store.get(tid)["status"] == "success"
     finally:
@@ -62,13 +74,14 @@ def test_worker_processes_in_fifo_order(store):
 def test_worker_runs_one_task_at_a_time(store):
     import threading
     for name in ("a", "b"):
-        tid = store.create("ingest", dataset=name, upload_path=f"/tmp/{name}.xlsx")
+        tid = store.create("ingest", dataset=name, dataset_id=_did(),
+                           upload_path=f"/tmp/{name}.xlsx")
         store.enqueue("ingest", tid)
     lock = threading.Lock()
     running = 0
     max_running = 0
 
-    def fake_run(tid, dataset, path, filename, st):
+    def fake_run(tid, dataset_id, dataset, path, filename, st):
         nonlocal running, max_running
         with lock:
             running += 1
@@ -89,17 +102,17 @@ def test_worker_runs_one_task_at_a_time(store):
 
 
 def test_worker_skips_deleted_and_failed_tasks(store):
-    deleted = store.create("ingest", dataset="del")
+    deleted = store.create("ingest", dataset="del", dataset_id=_did())
     store.enqueue("ingest", deleted)
     store.delete(deleted)
-    failed = store.create("ingest", dataset="fail")
+    failed = store.create("ingest", dataset="fail", dataset_id=_did())
     store.enqueue("ingest", failed)
     store.update(failed, stage="failed", status="error", error="swept")
-    ok = store.create("ingest", dataset="ok", upload_path="/tmp/ok.xlsx")
+    ok = store.create("ingest", dataset="ok", dataset_id=_did(), upload_path="/tmp/ok.xlsx")
     store.enqueue("ingest", ok)
     order = []
 
-    def fake_run(tid, dataset, path, filename, st):
+    def fake_run(tid, dataset_id, dataset, path, filename, st):
         order.append(dataset)
         st.update(tid, stage="done", status="success")
 
@@ -115,7 +128,8 @@ def test_worker_skips_deleted_and_failed_tasks(store):
 
 def test_worker_survives_dequeue_error(store):
     """Redis 瞬时故障(blpop 抛 ConnectionError)不杀死 worker: 记录日志 1s 后重试。"""
-    tid = store.create("ingest", dataset="resilient", upload_path="/tmp/r.xlsx")
+    tid = store.create("ingest", dataset="resilient", dataset_id=_did(),
+                       upload_path="/tmp/r.xlsx")
     store.enqueue("ingest", tid)
     orig_dequeue = store.dequeue
     calls = {"n": 0}
@@ -128,7 +142,7 @@ def test_worker_survives_dequeue_error(store):
 
     store.dequeue = flaky_dequeue
 
-    def fake_run(tid_, dataset, path, filename, st):
+    def fake_run(tid_, dataset_id, dataset, path, filename, st):
         st.update(tid_, stage="done", status="success")
 
     worker = IngestWorker(store, run_fn=fake_run, poll_timeout=0.05)
@@ -144,12 +158,13 @@ def test_worker_survives_dequeue_error(store):
 def test_heartbeat_touches_running_task(store):
     """运行中的任务在长阶段(单阶段 >30min 无 update)期间被心跳 touch,
     防止被 sweep_stale 误标 error。"""
-    tid = store.create("ingest", dataset="long-run", upload_path="/tmp/long.xlsx")
+    tid = store.create("ingest", dataset="long-run", dataset_id=_did(),
+                       upload_path="/tmp/long.xlsx")
     store.enqueue("ingest", tid)
     touched = []
     store.touch = lambda task_id: touched.append(task_id) or True
 
-    def fake_run(tid_, dataset, path, filename, st):
+    def fake_run(tid_, dataset_id, dataset, path, filename, st):
         st.update(tid_, stage="parsing", status="running")
         time.sleep(1.5)  # 单阶段长时间无更新,等待心跳刷新(1.5s 保证 ≥1 次心跳余量)
         st.update(tid_, stage="done", status="success")
@@ -165,7 +180,7 @@ def test_heartbeat_touches_running_task(store):
 
 
 def test_heartbeat_keeps_pending_task_alive_against_sweep(store):
-    tid = store.create("ingest", dataset="long-wait")  # pending,不在队列中
+    tid = store.create("ingest", dataset="long-wait", dataset_id=_did())  # pending,不在队列中
     rec = store.get(tid)
     rec["updated_at"] = time.time() - 31 * 60  # 拨到 31 分钟前,超过 30min 阈值
     store._r.set(f"ingest:{tid}", json.dumps(rec))
@@ -197,9 +212,11 @@ def test_upload_endpoint_enqueues_and_worker_processes(monkeypatch, tmp_path):
     store = TaskStore(TEST_REDIS_URL)
     monkeypatch.setattr(ingest_router, "store", store)  # 路由用 db15 store
     order = []
+    got_ids = []
 
-    def fake_run(tid, dataset, path, filename, st):
+    def fake_run(tid, dataset_id, dataset, path, filename, st):
         order.append(dataset)
+        got_ids.append(dataset_id)
         time.sleep(0.5)  # 模拟真实入库耗时: 3 个上传全部落队后仍保持 pending,
         # 否则瞬时 fake_run 会在「初始 pending」断言前就被 worker 消费(竞态)
         st.update(tid, stage="done", status="success")
@@ -216,15 +233,17 @@ def test_upload_endpoint_enqueues_and_worker_processes(monkeypatch, tmp_path):
             }, data={"dataset": f"ds{i}"})
             assert r.status_code == 200, r.text
             ids.append(r.json()["task_id"])
-        # 初始 pending/queued,且带 upload_path
+        # 初始 pending/queued,且带 upload_path + uuid 格式 dataset_id
         for tid in ids:
             rec = store.get(tid)
             assert rec["status"] == "pending"
             assert rec["stage"] == "queued"
             assert rec["upload_path"].startswith(str(tmp_path))
+            assert re.fullmatch(r"[0-9a-f]{16}", rec["dataset_id"])
         # 队列按上传顺序串行处理
         assert _wait_until(lambda: len(order) == 3)
         assert order == ["ds0", "ds1", "ds2"]
+        assert all(re.fullmatch(r"[0-9a-f]{16}", g) for g in got_ids)
     finally:
         worker.stop()
         # 清理本测试的任务记录与队列残留,避免污染共享 db15 影响其他测试文件

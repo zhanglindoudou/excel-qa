@@ -1,4 +1,5 @@
 # docker/backend/tests/test_api.py
+import re
 from io import BytesIO
 
 from fastapi.testclient import TestClient
@@ -81,3 +82,18 @@ def test_ingest_dataset_english_accepted(monkeypatch, tmp_path):
     r = _ingest_post("valid_dataset-01")
     assert r.status_code != 400
     _cleanup_upload(r.json().get("task_id"))
+
+
+def test_ingest_creates_dataset_id(monkeypatch, tmp_path):
+    """上传任务必须生成 uuid 格式的 dataset_id(16 位 hex),dataset 保持中文名。"""
+    from app import config
+    monkeypatch.setattr(config.settings, "work_dir", str(tmp_path))
+    r = _ingest_post("数据集A")
+    assert r.status_code == 200
+    tid = r.json()["task_id"]
+    assert re.fullmatch(r"[0-9a-f]{16}", r.json()["dataset_id"])
+    from app.task_store import TaskStore
+    rec = TaskStore("redis://localhost:6379/15").get(tid)
+    assert rec["dataset"] == "数据集A"
+    assert re.fullmatch(r"[0-9a-f]{16}", rec["dataset_id"])
+    _cleanup_upload(tid)  # 本文件惯例：清理任务记录与队列残留，避免污染共享 db15

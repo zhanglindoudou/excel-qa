@@ -79,7 +79,9 @@ class IngestWorker:
                     continue  # 已删除或已被清扫标记失败
                 try:
                     self._current = tid
-                    result = self._run(rec["task_id"], rec["dataset"],
+                    result = self._run(rec["task_id"],
+                                       rec.get("dataset_id") or rec.get("dataset"),
+                                       rec.get("dataset"),
                                        rec.get("upload_path"), rec.get("filename"),
                                        self._store)
                     if inspect.isawaitable(result):

@@ -2,6 +2,7 @@
 import os
 import re
 import shutil
+import uuid
 
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import StreamingResponse
@@ -15,7 +16,7 @@ from app.config import settings
 from app.logging_config import get_logger
 from app.sse import sse_stream
 from app.task_store import TASK_EVENT_CHANNEL, TaskStore
-from scripts.db_utils import normalize_dataset_id, postgres_params, minio_params
+from scripts.db_utils import postgres_params, minio_params
 
 logger = get_logger(__name__)
 
@@ -40,7 +41,11 @@ async def create_ingest(file: UploadFile = File(...), dataset: str = Form(...)):
                        dataset, file.filename)
         raise HTTPException(400, "仅支持 .xlsx/.xls")
     ext = os.path.splitext(file.filename or "")[1]
-    tid = store.create("ingest", dataset=dataset, filename=file.filename)
+    # 数据集标识 uuid 化：dataset_id 为程序标识（目录/schema/MinIO 全用它），
+    # dataset 保留中文展示名，二者映射由任务记录 + PG asset_datasets 维护。
+    dataset_id = uuid.uuid4().hex[:16]
+    tid = store.create("ingest", dataset=dataset, dataset_id=dataset_id,
+                       filename=file.filename)
     upload_dir = os.path.join(settings.work_dir, "uploads")
     os.makedirs(upload_dir, exist_ok=True)
     path = os.path.join(upload_dir, f"{tid}{ext}")
@@ -48,9 +53,9 @@ async def create_ingest(file: UploadFile = File(...), dataset: str = Form(...)):
         f.write(await file.read())
     store.update(tid, upload_path=path)  # 记录落盘路径(worker 据此执行)
     store.enqueue("ingest", tid)
-    logger.info("上传入库 task=%s dataset=%s file=%s size=%s -> %s (已入队)",
-                tid, dataset, file.filename, os.path.getsize(path), path)
-    return {"task_id": tid}
+    logger.info("上传入库 task=%s dataset=%s dataset_id=%s file=%s size=%s -> %s (已入队)",
+                tid, dataset, dataset_id, file.filename, os.path.getsize(path), path)
+    return {"task_id": tid, "dataset_id": dataset_id}
 
 
 @router.get("/tasks")
@@ -97,21 +102,21 @@ def get_ingest(task_id: str):
 def delete_ingest(task_id: str):
     """级联删除数据集：PG schema+向量、asset 记录、MinIO 对象、目录、任务记录。
 
-    PG/asset/MinIO 一律用 normalize_dataset_id 规范化名（与 materialize/save_relationships/
-    upload_assets/vectorize_chunks 落点一致），目录按原始 dataset 名。
-    任一 PG/MinIO 清理失败 → 保留任务记录并返回 500，便于重试。
+    PG/asset/MinIO/目录一律按 dataset_id(uuid) 级联（与流水线落点一致），
+    同名任务各有独立 dataset_id，删除互不误伤。旧记录无 dataset_id 时
+    回退按 dataset 名级联（兼容）。任一 PG/MinIO 清理失败 → 保留任务记录
+    并返回 500，便于重试。
     """
     rec = store.get(task_id)
     if not rec or rec["kind"] != "ingest":
         raise HTTPException(404, "not found")
     if rec.get("status") == "running":
         raise HTTPException(409, "任务正在运行，无法删除")
-    dataset = rec.get("dataset", "")
-    if not dataset:
-        raise HTTPException(400, "任务缺少 dataset 字段")
-    dataset_id = normalize_dataset_id(dataset)
+    dataset_id = rec.get("dataset_id") or rec.get("dataset", "")
+    if not dataset_id:
+        raise HTTPException(400, "任务缺少 dataset_id/dataset 字段")
     errors = []
-    # 1. PostgreSQL：DROP schema + 清理 asset 记录（规范化名）
+    # 1. PostgreSQL：DROP schema + 清理 asset 记录（uuid 名）
     try:
         pg = postgres_params({})
         with psycopg.connect(dbname=pg["database"], host=pg["host"], port=pg["port"],
@@ -125,7 +130,7 @@ def delete_ingest(task_id: str):
     except Exception as e:
         logger.exception("级联删除 PG 失败 dataset=%s", dataset_id)
         errors.append(f"PG: {e}")
-    # 2. MinIO：删除数据集前缀对象（规范化名）
+    # 2. MinIO：删除数据集前缀对象（uuid 名）
     try:
         mc_cfg = minio_params({})
         mc = Minio(mc_cfg["endpoint"], access_key=mc_cfg["access_key"],
@@ -135,9 +140,9 @@ def delete_ingest(task_id: str):
     except Exception as e:
         logger.exception("级联删除 MinIO 失败 dataset=%s", dataset_id)
         errors.append(f"MinIO: {e}")
-    # 3. 本地目录（原始名；ignore_errors 不失败，继续执行）
-    shutil.rmtree(os.path.join(settings.work_dir, dataset), ignore_errors=True)
-    shutil.rmtree(os.path.join(settings.assets_dir, dataset), ignore_errors=True)
+    # 3. 本地目录（uuid 名；ignore_errors 不失败，继续执行）
+    shutil.rmtree(os.path.join(settings.work_dir, dataset_id), ignore_errors=True)
+    shutil.rmtree(os.path.join(settings.assets_dir, dataset_id), ignore_errors=True)
     # 4. 任一 PG/MinIO 清理失败 → 保留任务记录，返回 500 供重试
     if errors:
         raise HTTPException(500, "级联删除部分失败，任务记录已保留，请重试: " + "; ".join(errors))

@@ -906,13 +906,18 @@ def _cleanup_ingest_temp(work: str, assets: str, excel_path: str, success: bool)
         shutil.rmtree(assets, ignore_errors=True)
 
 
-async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: str, store: TaskStore):
+async def run_ingest(task_id: str, dataset_id: str, dataset_name: str,
+                     excel_path: str, upload_name: str, store: TaskStore):
+    """入库流水线。dataset_id 为程序标识（uuid，目录/schema/MinIO 全用它），
+    dataset_name 为中文展示名（仅日志/展示，任务记录中另有 dataset 字段）。
+    """
     import time as _time
     t_start = _time.time()
-    logger.info("入库开始 task=%s dataset=%s file=%s", task_id, dataset, upload_name)
+    logger.info("入库开始 task=%s dataset_id=%s dataset=%s file=%s",
+                task_id, dataset_id, dataset_name, upload_name)
     skill = settings.skill_old
-    work = os.path.join(settings.work_dir, dataset)
-    assets = os.path.join(settings.assets_dir, dataset)
+    work = os.path.join(settings.work_dir, dataset_id)
+    assets = os.path.join(settings.assets_dir, dataset_id)
     os.makedirs(work, exist_ok=True)
     structure = os.path.join(work, "结构描述.json")
     a1 = os.path.join(work, "analysis1.json")
@@ -923,7 +928,7 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
         store.update(task_id, stage="parsing", status="running")
         logger.info("阶段 parsing: 解析 Excel 结构")
         run_script(["scripts.parse_excel", "--input", excel_path,
-                    "--outdir", settings.work_dir, "--name", dataset,
+                    "--outdir", settings.work_dir, "--name", dataset_id,
                     "--original-name", upload_name], cwd=skill)
 
         # ② 分析1（LLM）
@@ -1010,14 +1015,14 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
         # ⑥ 落地
         store.update(task_id, stage="materializing")
         logger.info("阶段 materializing: PG 入库 + MinIO 上传 + 关联关系")
-        run_script(["scripts.materialize", "--dataset", dataset, "--excel", excel_path,
-                    "--assets-dir", os.path.join(settings.assets_dir, dataset)], cwd=skill)
+        run_script(["scripts.materialize", "--dataset", dataset_id, "--excel", excel_path,
+                    "--assets-dir", os.path.join(settings.assets_dir, dataset_id)], cwd=skill)
 
         # ⑦ 向量化
         store.update(task_id, stage="vectorizing")
         logger.info("阶段 vectorizing: Chunk 向量化入 pgvector")
-        run_script(["scripts.vectorize_chunks", "--dataset", dataset,
-                    "--assets-dir", os.path.join(settings.assets_dir, dataset),
+        run_script(["scripts.vectorize_chunks", "--dataset", dataset_id,
+                    "--assets-dir", os.path.join(settings.assets_dir, dataset_id),
                     "--embed-url", settings.embed_url,
                     "--model", settings.embed_model,
                     "--dim", str(settings.embed_dim)], cwd=skill)
@@ -1025,11 +1030,12 @@ async def run_ingest(task_id: str, dataset: str, excel_path: str, upload_name: s
         elapsed = _time.time() - t_start
         store.update(task_id, stage="done", status="success")
         success = True
-        logger.info("入库成功 task=%s dataset=%s 总耗时%.1fs", task_id, dataset, elapsed)
+        logger.info("入库成功 task=%s dataset_id=%s dataset=%s 总耗时%.1fs",
+                    task_id, dataset_id, dataset_name, elapsed)
     except Exception as exc:
         elapsed = _time.time() - t_start
-        logger.error("入库失败 task=%s dataset=%s 耗时%.1fs: %s\n%s",
-                     task_id, dataset, elapsed, exc,
+        logger.error("入库失败 task=%s dataset_id=%s 耗时%.1fs: %s\n%s",
+                     task_id, dataset_id, elapsed, exc,
                      __import__("traceback").format_exc())
         store.update(task_id, stage="failed", status="error", error=str(exc))
     finally:
