@@ -1,9 +1,7 @@
 # docker/backend/app/routers/ingest.py
-import asyncio
 import os
 import re
 import shutil
-import threading
 
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import StreamingResponse
@@ -14,7 +12,6 @@ from minio import Minio
 from psycopg.sql import Identifier
 
 from app.config import settings
-from app.ingest_service import run_ingest
 from app.logging_config import get_logger
 from app.sse import sse_stream
 from app.task_store import TASK_EVENT_CHANNEL, TaskStore
@@ -41,10 +38,10 @@ async def create_ingest(file: UploadFile = File(...), dataset: str = Form(...)):
     path = os.path.join(upload_dir, f"{tid}{ext}")
     with open(path, "wb") as f:
         f.write(await file.read())
-    logger.info("上传入库 task=%s dataset=%s file=%s size=%s -> %s",
+    store.update(tid, upload_path=path)  # 记录落盘路径(worker 据此执行)
+    store.enqueue("ingest", tid)
+    logger.info("上传入库 task=%s dataset=%s file=%s size=%s -> %s (已入队)",
                 tid, dataset, file.filename, os.path.getsize(path), path)
-    threading.Thread(target=lambda: asyncio.run(run_ingest(tid, dataset, path, file.filename, store)),
-                     daemon=True).start()
     return {"task_id": tid}
 
 

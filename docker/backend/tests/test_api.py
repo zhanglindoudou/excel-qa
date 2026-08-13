@@ -4,6 +4,7 @@ from io import BytesIO
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.task_store import TaskStore
 
 
 def test_health():
@@ -55,12 +56,22 @@ def test_ingest_dataset_slash_rejected():
     assert r.status_code == 400
 
 
+def _cleanup_upload(task_id: str) -> None:
+    """上传 API 为入队式：会创建任务记录并入队。测试后清理，避免污染共享 db15。"""
+    if not task_id:
+        return
+    st = TaskStore("redis://localhost:6379/15")
+    st._r.lrem("ingest:queue", 0, task_id)
+    st.delete(task_id)
+
+
 def test_ingest_dataset_chinese_accepted(monkeypatch, tmp_path):
     """中文数据集名应通过校验（不返回 400 表示通过 dataset 校验）。"""
     from app import config
     monkeypatch.setattr(config.settings, "work_dir", str(tmp_path))
     r = _ingest_post("智能问数测试数据_随机")
     assert r.status_code != 400
+    _cleanup_upload(r.json().get("task_id"))
 
 
 def test_ingest_dataset_english_accepted(monkeypatch, tmp_path):
@@ -69,3 +80,4 @@ def test_ingest_dataset_english_accepted(monkeypatch, tmp_path):
     monkeypatch.setattr(config.settings, "work_dir", str(tmp_path))
     r = _ingest_post("valid_dataset-01")
     assert r.status_code != 400
+    _cleanup_upload(r.json().get("task_id"))

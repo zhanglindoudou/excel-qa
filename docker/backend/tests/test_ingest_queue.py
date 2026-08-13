@@ -1,9 +1,14 @@
 # docker/backend/tests/test_ingest_queue.py
+import io
 import json
 import time
 
 import pytest
 
+from fastapi.testclient import TestClient
+from app.main import app  # 必须先 import(触发 routers/ask → ask_service 的 sys.path.insert(skill_search))
+from app.routers import ingest as ingest_router
+from app.config import settings
 from app.ingest_queue import IngestWorker
 from app.task_store import TaskStore
 
@@ -133,3 +138,44 @@ def test_start_is_idempotent_and_stop(store):
     assert worker.running
     worker.stop()
     assert not worker.running
+
+
+def test_upload_endpoint_enqueues_and_worker_processes(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "work_dir", str(tmp_path))
+    store = TaskStore(TEST_REDIS_URL)
+    monkeypatch.setattr(ingest_router, "store", store)  # 路由用 db15 store
+    order = []
+
+    def fake_run(tid, dataset, path, filename, st):
+        order.append(dataset)
+        time.sleep(0.5)  # 模拟真实入库耗时: 3 个上传全部落队后仍保持 pending,
+        # 否则瞬时 fake_run 会在「初始 pending」断言前就被 worker 消费(竞态)
+        st.update(tid, stage="done", status="success")
+
+    worker = IngestWorker(store, run_fn=fake_run, poll_timeout=0.05)
+    worker.start()
+    ids = []
+    try:
+        c = TestClient(app)
+        for i in range(3):
+            r = c.post("/api/ingest", files={
+                "file": (f"f{i}.xlsx", io.BytesIO(b"fake"),
+                         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            }, data={"dataset": f"ds{i}"})
+            assert r.status_code == 200, r.text
+            ids.append(r.json()["task_id"])
+        # 初始 pending/queued,且带 upload_path
+        for tid in ids:
+            rec = store.get(tid)
+            assert rec["status"] == "pending"
+            assert rec["stage"] == "queued"
+            assert rec["upload_path"].startswith(str(tmp_path))
+        # 队列按上传顺序串行处理
+        assert _wait_until(lambda: len(order) == 3)
+        assert order == ["ds0", "ds1", "ds2"]
+    finally:
+        worker.stop()
+        # 清理本测试的任务记录与队列残留,避免污染共享 db15 影响其他测试文件
+        for tid in ids:
+            store.delete(tid)
+        store._r.delete("ingest:queue")

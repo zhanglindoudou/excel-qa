@@ -3,7 +3,10 @@ import logging
 import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from app.config import settings
+from app.ingest_queue import ensure_started
 from app.routers import ask, datasets, ingest, qa, stats
+from app.task_store import TaskStore
 
 logger = logging.getLogger(__name__)
 
@@ -39,3 +42,20 @@ async def startup_check():
         )
     else:
         logger.info("OPENCODE_URL=%s — OpenCode 兜底诊断已启用", opencode_url)
+
+    # 重启清扫：入库/问答任务在 daemon 线程中执行，进程重启后所有在途任务
+    # 已随进程死亡，Redis 记录会永远停在 running/pending（既不能删除也无法流转）。
+    # 启动时统一标记为失败，恢复「可删除」。
+    try:
+        store = TaskStore(settings.redis_url)
+        n = store.sweep_after_restart()
+        if n:
+            logger.warning("启动清扫：%s 个在途任务已标记失败", n)
+    except Exception:
+        logger.exception("启动清扫失败（不影响服务启动）")
+
+    # 启动入库队列工作线程(幂等;失败不阻断服务启动,排队任务会停留在 pending)
+    try:
+        ensure_started()
+    except Exception:
+        logger.exception("入库队列 worker 启动失败(不影响服务启动)")
