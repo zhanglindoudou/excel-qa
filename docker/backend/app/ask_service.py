@@ -165,6 +165,8 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                         # 证据闸门 + LLM 重试（与单数据集路径一致）
                         should_retry, evidence = rag_pipeline.gate_empty_result(
                             sql, rewritten, schema, tables, pg_params)
+                        logger.info("多数据集证据闸门: schema=%s should_retry=%s evidence_cols=%s",
+                                    schema, should_retry, list(evidence.keys()) or "无")
                         if should_retry:
                             sql2 = rag_pipeline.regenerate_sql_with_values(
                                 rewritten, spec, sql, evidence, task_id, llm_cfg,
@@ -246,6 +248,8 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                 # 证据闸门: 查 WHERE 文本列真实取值,判断是否命名差异
                 should_retry, evidence = rag_pipeline.gate_empty_result(
                     sql, rewritten, schema, all_tables, pg_params)
+                logger.info("证据闸门: should_retry=%s evidence_cols=%s",
+                            should_retry, list(evidence.keys()) or "无")
                 if should_retry:
                     sql2 = rag_pipeline.regenerate_sql_with_values(
                         rewritten, spec, sql, evidence, task_id, llm_cfg,

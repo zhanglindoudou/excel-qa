@@ -25,11 +25,19 @@ store = TaskStore(settings.redis_url)
 
 @router.post("")
 async def create_ingest(file: UploadFile = File(...), dataset: str = Form(...)):
+    logger.info("上传请求: dataset=%r filename=%r content_type=%r",
+                dataset, file.filename, file.content_type)
     if not re.match(r'^[\w\u4e00-\u9fff-]+$', dataset):
+        logger.warning("上传被拒(数据集名非法): dataset=%r filename=%r",
+                       dataset, file.filename)
         raise HTTPException(400, "数据集名非法，请使用字母开头，仅含字母/数字/下划线/连字符")
     if '..' in dataset or '/' in dataset or '\\' in dataset:
+        logger.warning("上传被拒(路径字符): dataset=%r filename=%r",
+                       dataset, file.filename)
         raise HTTPException(400, "数据集名包含非法路径字符")
     if not (file.filename or "").lower().endswith((".xlsx", ".xls")):
+        logger.warning("上传被拒(文件类型): dataset=%r filename=%r",
+                       dataset, file.filename)
         raise HTTPException(400, "仅支持 .xlsx/.xls")
     ext = os.path.splitext(file.filename or "")[1]
     tid = store.create("ingest", dataset=dataset, filename=file.filename)
