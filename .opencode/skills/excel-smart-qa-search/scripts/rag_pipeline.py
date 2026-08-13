@@ -917,6 +917,122 @@ def execute_query(sql, task_id, pg_params, tables=None, schema=None, max_rows=50
     return columns, rows
 
 
+# ── 空结果证据闸门 ────────────────────────────────────────────
+# 执行 0 行 ≠ 无数据: 可能是用户口语化实体词与库值命名差异。
+# 闸门: 查 WHERE 文本列的真实取值,与用户问题做 n-gram 重叠判断,
+# 有证据才值得 LLM 重试(无证据时零额外 LLM 调用,诚实返回未找到)。
+
+_WHERE_CLAUSE_RE = re.compile(
+    r"WHERE\s+(?P<body>[\s\S]*?)(?=GROUP\s+BY|ORDER\s+BY|LIMIT\s|\Z)", re.IGNORECASE)
+_TEXT_CMP_RE = re.compile(
+    r'(?P<col>(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)(?:\s*\.\s*(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*))?)\s*'
+    r'(?P<op>=|IN|ILIKE|LIKE)\s*'
+    r'(?P<val>\'[^\']*\'|\([^)]*\)|"[^"]*")', re.IGNORECASE)
+
+
+def _extract_text_where_columns(sql):
+    """提取 WHERE 中与字符串字面量比较的列名(排除纯数字/年份字面量)。
+
+    返回去重后的列名列表(去掉 "schema"."col" 限定的 schema 部分与引号)。
+    """
+    m = _WHERE_CLAUSE_RE.search(sql)
+    if not m:
+        return []
+    cols = []
+    for cm in _TEXT_CMP_RE.finditer(m.group("body")):
+        val = cm.group("val").strip()
+        inner = val[1:-1]
+        if val.startswith("("):
+            # IN 列表：列表内含字符串字面量才视为文本比较；
+            # 纯数字列表（id IN (1,2)）与年份列表（year IN ('2025','2026')）排除
+            m_lit = re.search(r"['\"]([^'\"]*)['\"]", inner)
+            if not m_lit:
+                continue
+            literal = m_lit.group(1)
+        elif val.startswith("'") or val.startswith('"'):
+            literal = inner
+        else:
+            continue  # 数字/标识符比较
+        if not literal:
+            continue
+        if literal.isdigit() or (len(literal) >= 4 and literal[:4].isdigit()):
+            continue  # 纯数字 / 年份字符串
+        col = cm.group("col").strip().strip('"')
+        if "." in col:
+            col = col.split(".")[-1].strip('"')
+        if col and col not in cols:
+            cols.append(col)
+    return cols
+
+
+def _fetch_distinct_values(col, tables, schema, pg_params, limit=50):
+    """查某列真实取值: 对 FROM 表清单依次尝试 SELECT DISTINCT,异常跳过。
+
+    返回取值列表(字符串化);列不存在/执行失败返回空列表。
+    """
+    if not tables or not schema:
+        return []
+    sql = (f'SELECT DISTINCT "{col}" FROM "{schema}"."{tables[0]}" '
+           f'WHERE "{col}" IS NOT NULL LIMIT {limit}')
+    try:
+        with psycopg.connect(dbname=pg_params.get("database"),
+                             host=pg_params.get("host"),
+                             port=pg_params.get("port"),
+                             user=pg_params.get("user"),
+                             password=pg_params.get("password"),
+                             autocommit=True, connect_timeout=10) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SET statement_timeout = '10s'")
+                cur.execute(sql)
+                return [str(r[0]) for r in cur.fetchmany(limit)]
+    except Exception:
+        return []
+
+
+_GENERIC_TERMS = ("省", "市", "县", "年", "月", "接收站")
+
+
+def _has_entity_overlap(question, values, min_span=3):
+    """用户问题与真实取值是否存在实体级重叠(n-gram 双向包含)。
+
+    规则: 取问题所有 ≥min_span 的连续片段(3/4-gram),任一片段是某取值的子串
+    且片段不含通用词(省/市/县/年/月)→ 重叠。
+    跳过纯数字取值(防 "2025" vs "2026" 的 "202" 误判)。
+    """
+    spans = {question[i:i + n] for n in (min_span, min_span + 1)
+             for i in range(len(question) - n + 1)}
+    spans = {s for s in spans
+             if not any(g in s for g in _GENERIC_TERMS) and not s.isdigit()}
+    for v in values:
+        vs = str(v)
+        if vs.isdigit():
+            continue
+        for s in spans:
+            if s in vs:
+                return True
+    return False
+
+
+def gate_empty_result(sql, question, schema, tables, pg_params):
+    """执行返回 0 行后的证据闸门。
+
+    Returns:
+        tuple[bool, dict]: (should_retry, evidence)——should_retry=True 表示
+        有命名差异证据(问题实体词与库值部分重叠),值得一次 LLM 重试;
+        evidence 为 {列名: [真实取值...]} 供重试 prompt 注入。
+    """
+    evidence = {}
+    for col in _extract_text_where_columns(sql):
+        values = _fetch_distinct_values(col, tables, schema, pg_params)
+        if values:
+            evidence[col] = values
+    if not evidence:
+        return False, {}
+    should_retry = any(_has_entity_overlap(question, values)
+                       for values in evidence.values())
+    return should_retry, evidence
+
+
 SUMMARY_SYSTEM_PROMPT = (
     "你是一个数据分析回答助手。根据用户问题、数据信息和查询结果，"
     "用自然语言简洁回答用户问题。\n"

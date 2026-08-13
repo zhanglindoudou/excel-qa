@@ -1540,3 +1540,94 @@ def test_sql_prompt_has_fuzzy_match_rules():
     assert "核心关键词" in prompt
     assert "禁止直接用用户原话" in prompt
     assert "仅展示前" in prompt  # 截断标注 → ILIKE 规则
+
+
+# ============================================================
+# 空结果证据闸门（Task 4）
+# ============================================================
+
+class _FakeConn:
+    def __init__(self, rows): self._rows = rows
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def cursor(self):
+        return _FakeCur(self._rows)
+
+
+class _FakeCur:
+    def __init__(self, rows): self._rows = rows
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def execute(self, sql): pass
+    def fetchmany(self, n): return [(v,) for v in self._rows]
+
+
+class TestEmptyResultGate:
+    def test_extract_text_where_columns(self):
+        sql = ('SELECT * FROM t WHERE station_name IN (\'新天唐山接收站\', \'曹妃甸站\') '
+               'AND year = \'2026\' AND num > 5 AND area BETWEEN 1 AND 2')
+        cols = rag_pipeline._extract_text_where_columns(sql)
+        assert cols == ["station_name"]  # year 纯数字字符串、num/area 数字比较排除
+
+    def test_extract_text_where_columns_qualified(self):
+        sql = 'SELECT * FROM "s"."t" WHERE "s"."station_name" = \'x\''
+        assert rag_pipeline._extract_text_where_columns(sql) == ["station_name"]
+
+    def test_extract_no_where(self):
+        assert rag_pipeline._extract_text_where_columns("SELECT * FROM t") == []
+
+    def test_fetch_distinct_values(self, monkeypatch):
+        calls = []
+
+        class FakeCur:
+            def __init__(self):
+                self._rows = []
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def execute(self, sql):
+                calls.append(sql)
+                if "station_name" in sql:
+                    self._rows = [("新天唐山LNG接收站",), ("中石油唐山曹妃甸LNG接收站",)]
+            def fetchmany(self, n): return self._rows
+
+        class FakeConn:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def cursor(self): return FakeCur()
+
+        monkeypatch.setattr(rag_pipeline, "psycopg",
+                            mock.Mock(connect=lambda **kw: FakeConn()))
+        values = rag_pipeline._fetch_distinct_values("station_name", ["t"], "s", {})
+        assert values == ["新天唐山LNG接收站", "中石油唐山曹妃甸LNG接收站"]
+        assert any("station_name" in c for c in calls)
+
+    def test_fetch_distinct_values_skips_errors(self, monkeypatch):
+        def boom(**kw): raise Exception("no such column")
+        monkeypatch.setattr(rag_pipeline, "psycopg", mock.Mock(connect=boom))
+        assert rag_pipeline._fetch_distinct_values("nope", ["t"], "s", {}) == []
+
+    def test_has_entity_overlap_hit(self):
+        values = ["新天唐山LNG接收站", "中石油唐山曹妃甸LNG接收站"]
+        assert rag_pipeline._has_entity_overlap("新天唐山接收站", values) is True
+
+    def test_has_entity_overlap_year_miss(self):
+        assert rag_pipeline._has_entity_overlap("2025年进口量", ["2026", "2027"]) is False
+
+    def test_has_entity_overlap_generic_word_miss(self):
+        values = ["新天唐山LNG接收站", "中石油唐山曹妃甸LNG接收站"]
+        assert rag_pipeline._has_entity_overlap("河北省接收站情况", values) is False
+
+    def test_gate_no_text_cols(self, monkeypatch):
+        monkeypatch.setattr(rag_pipeline, "psycopg", mock.Mock())
+        ok, ev = rag_pipeline.gate_empty_result(
+            "SELECT * FROM t WHERE year = '2026'", "2026年数据", "s", ["t"], {})
+        assert ok is False and ev == {}
+
+    def test_gate_overlap_triggers_retry(self, monkeypatch):
+        monkeypatch.setattr(rag_pipeline, "psycopg",
+                            mock.Mock(connect=lambda **kw: _FakeConn(["新天唐山LNG接收站"])))
+        ok, ev = rag_pipeline.gate_empty_result(
+            "SELECT * FROM t WHERE station_name = '新天唐山接收站'",
+            "新天唐山接收站进口量", "s", ["t"], {})
+        assert ok is True
+        assert ev["station_name"] == ["新天唐山LNG接收站"]
