@@ -13,13 +13,12 @@
           <el-upload
             drag
             :auto-upload="false"
-            :limit="1"
+            :show-file-list="false"
             accept=".xlsx,.xls"
-            v-model:file-list="fileList"
             :on-change="onFile"
-            :on-exceed="onExceed"
             class="custom-upload"
           >
+            <!-- upload-zone 内容保持不变 -->
             <div class="upload-zone">
               <div class="upload-icon">
                 <svg width="40" height="40" viewBox="0 0 40 40" fill="none">
@@ -35,6 +34,17 @@
             </div>
           </el-upload>
 
+          <!-- 自绘文件 chip: 选择新文件自动替换,无需先 X 掉旧文件 -->
+          <div v-if="file" class="file-chip">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+              <path d="M3 2.5h6l3 3v8H3z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+              <path d="M9 2.5v3h3" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+            </svg>
+            <span class="file-chip-name">{{ file.name }}</span>
+            <span class="file-chip-size">{{ fmtSize(file.size) }}</span>
+            <button class="file-chip-remove" aria-label="移除文件" @click="removeFile">×</button>
+          </div>
+
           <el-form label-position="top" style="margin-top: var(--sp-5)">
             <el-form-item label="数据集名称（中文或英文均可）">
               <el-input
@@ -49,19 +59,26 @@
           <el-button
             type="primary"
             size="large"
-            :disabled="!file || !dataset || running"
+            :disabled="!file || !dataset || submitting"
             @click="start"
-            :loading="running"
+            :loading="submitting"
             class="custom-btn-primary"
           >
-            <span v-if="!running">开始入库</span>
-            <span v-else>正在入库…</span>
+            <span v-if="!submitting">开始入库</span>
+            <span v-else>提交中…</span>
           </el-button>
 
           <template v-if="taskId">
             <div style="margin-top: var(--sp-5)">
               <el-alert
-                v-if="status === 'success'"
+                v-if="status === 'queued'"
+                type="info"
+                :title="queuePos ? `已提交，排队中（第 ${queuePos} 位）` : '已提交，排队中'"
+                :closable="false"
+                show-icon
+              />
+              <el-alert
+                v-else-if="status === 'success'"
                 type="success"
                 title="入库完成"
                 :closable="false"
@@ -76,6 +93,7 @@
               />
             </div>
             <IngestProgress
+              v-if="status === 'running'"
               :stage="stage"
               :failed-stage="failedStage"
               style="margin-top: var(--sp-5)"
@@ -147,6 +165,7 @@
             <el-table-column label="阶段" width="110">
               <template #default="{ row }">
                 <span v-if="row.status === 'running' && row.stage" class="stage-pill">{{ STAGE_LABELS[row.stage] || row.stage }}</span>
+                <span v-else-if="row.status === 'pending'" class="stage-pill">排队中</span>
                 <span v-else class="stage-idle">—</span>
               </template>
             </el-table-column>
@@ -160,7 +179,7 @@
                     'tag-pill--active': row.status === 'running',
                     'tag-pill--wait': row.status && row.status !== 'success' && row.status !== 'error' && row.status !== 'running'
                   }"
-                >{{ row.status }}</span>
+                >{{ STATUS_LABELS[row.status] || row.status }}</span>
               </template>
             </el-table-column>
             <el-table-column label="修正轮次" width="100">
@@ -240,11 +259,12 @@
 </template>
 
 <script setup>
-import { onMounted, onUnmounted, reactive, ref } from 'vue'
+import { onMounted, onUnmounted, computed, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { datasetApi, ingestApi } from '../api'
 import { useTaskListLive } from '../composables/useTaskListLive'
-import { STAGE_LABELS } from '../stages'
+import { useIngestUpload, queuePosition } from '../composables/useIngestUpload'
+import { STAGE_LABELS, STATUS_LABELS } from '../stages'
 import IngestProgress from '../components/IngestProgress.vue'
 
 // SSE 实时刷新：listFn 复用 loadHistory（其 _tables 缓存逻辑保持不变）。
@@ -256,17 +276,19 @@ function onVisibility() {
   if (document.visibilityState === 'visible') refresh()
 }
 
-const fileList = ref([])
-const file = ref(null)
-const dataset = ref('')
-const taskId = ref('')
-const stage = ref('')
-const status = ref('')
-const error = ref('')
-const running = ref(false)
+// 上传文件选择 + 任务状态机: file/dataset/submitting/status/stage/error/taskId
+const {
+  file, dataset, submitting, status, stage, error, taskId,
+  onNewFile, removeFile, onSubmitting, onSubmitted, onStage, onDone, resetForNextUpload,
+} = useIngestUpload()
+
 const history = ref([])
 const failedStage = ref('')
 const lastActiveStage = ref('')
+
+const queuePos = computed(() =>
+  status.value === 'queued' ? queuePosition(history.value, taskId.value) : null,
+)
 
 const dataDialog = reactive({
   visible: false,
@@ -278,27 +300,15 @@ const dataDialog = reactive({
   error: '',
 })
 
-function onFile(f) {
-  file.value = f.raw
-  if (fileList.value.length > 1) {
-    fileList.value = [f]
-  }
-  status.value = ''
-  error.value = ''
-  taskId.value = ''
-  failedStage.value = ''
-  lastActiveStage.value = ''
+function onFile(uploadFile) {
+  onNewFile(uploadFile.raw)
 }
 
-function onExceed(files) {
-  const newest = files[files.length - 1]
-  fileList.value = [newest]
-  file.value = newest.raw
-  status.value = ''
-  error.value = ''
-  taskId.value = ''
-  failedStage.value = ''
-  lastActiveStage.value = ''
+function fmtSize(bytes) {
+  if (bytes == null) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
 function fmtTime(ts) {
@@ -309,23 +319,18 @@ function fmtTime(ts) {
 }
 
 async function start() {
-  status.value = ''
-  error.value = ''
-  taskId.value = ''
-  failedStage.value = ''
-  lastActiveStage.value = ''
-  running.value = true
-  stage.value = 'queued'
+  if (!file.value || !dataset.value || submitting.value) return
+  onSubmitting()
   let pollTimer = null
   try {
     const { data } = await ingestApi.upload(file.value, dataset.value)
-    taskId.value = data.task_id
+    onSubmitted(data.task_id)
+    resetForNextUpload() // 清空文件,可继续选下一个排队
     const es = ingestApi.events(data.task_id)
     es.addEventListener('stage', (e) => {
       const d = JSON.parse(e.data)
-      stage.value = d.stage
       lastActiveStage.value = d.stage
-      if (d.error) error.value = d.error
+      onStage({ stage: d.stage, status: d.status, error: d.error })
     })
     es.addEventListener('done', (e) => {
       finish(JSON.parse(e.data))
@@ -336,26 +341,24 @@ async function start() {
     pollTimer = setInterval(async () => {
       try {
         const { data: rec } = await ingestApi.get(data.task_id)
-        if (rec && (rec.stage === 'done' || rec.stage === 'failed')) {
-          finish(rec)
+        if (rec) {
+          onStage({ stage: rec.stage, status: rec.status })
+          if (rec.stage === 'done' || rec.stage === 'failed') finish(rec)
         }
       } catch (e) { /* 忽略 */ }
     }, 5000)
     function finish(d) {
-      status.value = d.status
-      stage.value = d.stage
       if (d.status === 'error') {
         failedStage.value = d.stage === 'failed' ? lastActiveStage.value : d.stage
-        error.value = d.error || error.value
       }
+      onDone({ status: d.status, stage: d.stage, error: d.error })
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
       es.close()
-      running.value = false
       loadHistory()
     }
   } catch (e) {
     ElMessage.error('上传失败: ' + e.message)
-    running.value = false
+    onDone({ status: 'error', stage: '', error: e.message })
   }
 }
 
@@ -708,5 +711,53 @@ onUnmounted(() => {
 
 .stage-idle {
   color: var(--muted-light);
+}
+
+/* ── File chip ─────────────────────────────────── */
+
+.file-chip {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-4);
+  padding: 8px 12px;
+  background: var(--stone);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--ink-soft);
+}
+
+.file-chip-name {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 280px;
+}
+
+.file-chip-size {
+  font-size: var(--text-xs);
+  font-family: var(--font-mono);
+  color: var(--muted-light);
+}
+
+.file-chip-remove {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: var(--muted-light);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+  transition: color var(--duration-fast) var(--ease-out);
+}
+
+.file-chip-remove:hover {
+  color: var(--danger);
+  background: var(--danger-soft, rgba(220, 60, 60, 0.1));
 }
 </style>
