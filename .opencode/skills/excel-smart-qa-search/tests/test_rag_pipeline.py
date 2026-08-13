@@ -785,6 +785,91 @@ def test_validate_select_sql_with_cte_no_main_select_fails():
 
 
 # ============================================================
+# validate_sql_semantics — 多业务维度 GROUP BY 拦截（安全网）
+# ============================================================
+
+def test_validate_sql_semantics_empty_fails():
+    """空 SQL → 拒绝"""
+    ok, _ = rag_pipeline.validate_sql_semantics("", "问题")
+    assert ok is False
+
+
+def test_validate_sql_semantics_cross_join_fails():
+    """CROSS JOIN → 拒绝（原有规则保持）"""
+    ok, reason = rag_pipeline.validate_sql_semantics(
+        "SELECT a FROM t1 CROSS JOIN t2", "问题"
+    )
+    assert ok is False
+    assert "CROSS JOIN" in reason
+
+
+def test_validate_sql_semantics_three_dim_group_by_passes():
+    """3 个业务维度同时 GROUP BY（如 酒店×渠道×会员）→ 放行
+
+    语义校验只拦 CROSS JOIN 等结构性问题；多维组合行的完整性由 SQL 生成
+    prompt（规则 7）约束 + summarize 行窗口（rows[:50]）保障，此处不硬拦。
+    """
+    sql = (
+        "SELECT hm.hotel_name, bt.booking_channel, gi.membership_level, "
+        "ROUND(SUM(bt.confirmed_revenue), 2) AS total_revenue "
+        "FROM booking_transactions bt "
+        "JOIN hotel_master hm ON bt.hotel_id = hm.hotel_id "
+        "JOIN guest_info gi ON bt.guest_id = gi.guest_id "
+        "GROUP BY hm.hotel_name, bt.booking_channel, gi.membership_level "
+        "ORDER BY total_revenue DESC"
+    )
+    ok, _ = rag_pipeline.validate_sql_semantics(sql, "主要渠道和会员等级分别是什么")
+    assert ok is True
+
+
+def test_validate_sql_semantics_two_dim_crosstab_passes():
+    """合法的 2 维交叉表（渠道×会员）→ 放行"""
+    ok, _ = rag_pipeline.validate_sql_semantics(
+        "SELECT bt.booking_channel, gi.membership_level, SUM(x) "
+        "FROM t bt JOIN g gi ON 1=1 GROUP BY bt.booking_channel, gi.membership_level",
+        "问题"
+    )
+    assert ok is True
+
+
+def test_validate_sql_semantics_dim_plus_time_passes():
+    """维度 + 时间列（渠道×日期趋势）→ 时间列不计入，放行"""
+    ok, _ = rag_pipeline.validate_sql_semantics(
+        "SELECT bt.booking_channel, bt.check_in_date, SUM(x) "
+        "FROM t bt GROUP BY bt.booking_channel, bt.check_in_date",
+        "问题"
+    )
+    assert ok is True
+
+
+def test_validate_sql_semantics_grouping_sets_passes():
+    """GROUPING SETS 多维度汇总 → 括号内整体跳过，放行"""
+    ok, _ = rag_pipeline.validate_sql_semantics(
+        "SELECT hotel_id, booking_channel, membership_level, SUM(x) "
+        "FROM t GROUP BY GROUPING SETS "
+        "((hotel_id, booking_channel), (hotel_id, membership_level), ())",
+        "问题"
+    )
+    assert ok is True
+
+
+def test_validate_sql_semantics_ordinal_group_by_passes():
+    """GROUP BY 1,2 序号列 → 不误判为维度，放行"""
+    ok, _ = rag_pipeline.validate_sql_semantics(
+        "SELECT a, b, c, SUM(x) FROM t GROUP BY 1, 2, 3", "问题"
+    )
+    assert ok is True
+
+
+def test_validate_sql_semantics_no_group_by_passes():
+    """无 GROUP BY → 放行"""
+    ok, _ = rag_pipeline.validate_sql_semantics(
+        "SELECT SUM(x) FROM t WHERE a > 0", "问题"
+    )
+    assert ok is True
+
+
+# ============================================================
 # generate_sql — success
 # ============================================================
 
@@ -1744,3 +1829,134 @@ def test_extract_table_names_dedup_keeps_order():
 def test_extract_table_names_no_from():
     """无 FROM/JOIN 的 SQL → 空列表。"""
     assert rag_pipeline.extract_table_names("SELECT 1") == []
+
+
+# ============================================================
+# compute_dimension_rollup — 多维度组合行程序汇总
+# ============================================================
+
+def test_rollup_hotel_combo_rows():
+    """酒店 渠道×会员 组合行 → 渠道/会员小计 + 占比 + 总计（全部与真值一致）"""
+    columns = ["hotel_name", "booking_channel", "membership_level", "total_revenue"]
+    rows = [
+        ["成都雅致酒店5", "美团", "银卡", 7787.50],
+        ["成都雅致酒店5", "官网", "银卡", 5871.75],
+        ["成都雅致酒店5", "美团", "普通", 5764.65],
+        ["成都雅致酒店5", "携程", "钻石", 5657.70],
+        ["成都雅致酒店5", "电话预订", "普通", 5242.50],
+        ["成都雅致酒店5", "电话预订", "金卡", 4049.40],
+        ["成都雅致酒店5", "官网", "普通", 3879.45],
+        ["成都雅致酒店5", "官网", "钻石", 3191.00],
+        ["成都雅致酒店5", "官网", "金卡", 2895.00],
+        ["成都雅致酒店5", "飞猪", "普通", 2370.25],
+        ["成都雅致酒店5", "企业协议", "钻石", 1516.20],
+        ["成都雅致酒店5", "电话预订", "银卡", 897.00],
+    ]
+    # 真实形态：WHERE 里带子查询（子查询的 SELECT 不得被误识别为主查询）
+    sql = ("SELECT hm.hotel_name, bt.booking_channel, gi.membership_level, "
+           "ROUND(SUM(bt.confirmed_revenue), 2) AS total_revenue "
+           "FROM booking_transactions bt "
+           "WHERE bt.hotel_id = (SELECT hotel_id FROM booking_transactions "
+           "GROUP BY hotel_id ORDER BY SUM(confirmed_revenue) DESC LIMIT 1) "
+           "GROUP BY 1, 2, 3")
+    out = rag_pipeline.compute_dimension_rollup(columns, rows, sql)
+    assert out is not None
+    assert "官网=15,837.20（占比32.24%）" in out
+    assert "美团=13,552.15（占比27.59%）" in out
+    assert "电话预订=10,188.90" in out
+    assert "普通=17,256.85（占比35.13%）" in out
+    assert "银卡=14,556.25" in out
+    assert "企业协议=1,516.20" in out
+    assert "总计: 49,122.40" in out
+
+
+def test_rollup_device_sales_generic():
+    """网络设备销售类数据（不同字段名）→ 同一函数同样输出，证明不依赖业务知识"""
+    columns = ["device_model", "sales_region", "payment_method", "sales_amount"]
+    rows = [
+        ["CE12800", "华东", "对公转账", 1234.50],
+        ["CE12800", "华东", "账期", 980.20],
+        ["CE12800", "华南", "对公转账", 660.30],
+        ["S12700", "华东", "对公转账", 1540.00],
+        ["S12700", "华北", "账期", 420.10],
+        ["S12700", "华北", "对公转账", 350.90],
+    ]
+    sql = ("SELECT d.device_model, s.sales_region, p.payment_method, "
+           "SUM(s.sales_amount) AS sales_amount "
+           "FROM device_sales s JOIN device_master d ON s.device_id = d.device_id "
+           "GROUP BY 1, 2, 3")
+    out = rag_pipeline.compute_dimension_rollup(columns, rows, sql)
+    assert out is not None
+    assert "sales_region: 华东=3,754.70" in out
+    assert "device_model: CE12800=2,875.00（占比55.44%）" in out
+    assert "总计: 5,186.00" in out
+
+
+def test_rollup_avg_measure_skipped():
+    """AVG 型指标不参与加总 → 返回 None（不适用则不汇总）"""
+    columns = ["region", "channel", "avg_price"]
+    rows = [["华东", "美团", 100.5], ["华东", "官网", 120.0]]
+    sql = "SELECT region, channel, AVG(price) AS avg_price FROM t GROUP BY 1, 2"
+    assert rag_pipeline.compute_dimension_rollup(columns, rows, sql) is None
+
+
+def test_rollup_single_dimension_noop():
+    """单维度结果不需要汇总 → None"""
+    columns = ["hotel_name", "total_revenue"]
+    rows = [["成都雅致酒店5", 49122.40]]
+    sql = "SELECT hm.hotel_name, SUM(x) AS total_revenue FROM t GROUP BY 1"
+    assert rag_pipeline.compute_dimension_rollup(columns, rows, sql) is None
+
+
+def test_rollup_empty_rows_noop():
+    """空结果 → None"""
+    assert rag_pipeline.compute_dimension_rollup(["a", "b"], [], "SELECT 1") is None
+
+
+def test_rollup_decimal_values():
+    """Decimal 值（psycopg 返回类型）同样可汇总"""
+    from decimal import Decimal
+    columns = ["channel", "level", "total_revenue"]
+    rows = [["美团", "银卡", Decimal("7787.50")], ["美团", "普通", Decimal("5764.65")]]
+    sql = "SELECT channel, level, SUM(x) AS total_revenue FROM t GROUP BY 1, 2"
+    out = rag_pipeline.compute_dimension_rollup(columns, rows, sql)
+    assert out is not None
+    assert "美团=13,552.15（占比100.00%）" in out
+
+
+def test_rollup_with_cte_select():
+    """WITH CTE 内也有 SELECT → 取最后一个 SELECT（主查询）识别 SUM 别名"""
+    sql = ("WITH top AS (SELECT hotel_id, SUM(x) AS inner_sum FROM t GROUP BY 1) "
+           "SELECT c.hotel_name, b.channel, SUM(b.revenue) AS total_revenue "
+           "FROM booking b JOIN top c ON b.hotel_id = c.hotel_id GROUP BY 1, 2")
+    columns = ["hotel_name", "channel", "total_revenue"]
+    rows = [["A酒店", "美团", 100.0], ["A酒店", "官网", 200.0]]
+    out = rag_pipeline.compute_dimension_rollup(columns, rows, sql)
+    assert out is not None
+    assert "美团=100.00" in out
+
+
+# ============================================================
+# summarize_answer — prompt 注入程序汇总
+# ============================================================
+
+def test_summarize_answer_injects_rollup():
+    """多维度组合行结果 → LLM 收到的 prompt 含程序计算的维度汇总"""
+    tid = _create_task("渠道和会员")
+    llm_cfg = {"url": "http://llm:8000", "model": "test-model",
+               "temperature": 0.3, "max_tokens": 2000, "timeout": 120}
+    best = {"topic": "酒店经营", "source_excel": "酒店经营V1.xlsx"}
+    columns = ["booking_channel", "membership_level", "total_revenue"]
+    rows = [["美团", "银卡", 7787.50], ["美团", "普通", 5764.65], ["官网", "银卡", 5871.75]]
+    sql = ("SELECT bt.booking_channel, gi.membership_level, "
+           "ROUND(SUM(bt.confirmed_revenue), 2) AS total_revenue "
+           "FROM booking_transactions bt GROUP BY 1, 2")
+
+    with mock.patch("scripts.rag_pipeline.db_utils.call_chat",
+                    return_value="答案") as mock_chat:
+        rag_pipeline.summarize_answer("主要渠道和会员", best, columns, rows, sql, tid, llm_cfg)
+
+    user_prompt = mock_chat.call_args.kwargs["messages"][1]["content"]
+    assert "维度汇总（程序计算，可直接引用，禁止自行重算）" in user_prompt
+    assert "美团=13,552.15" in user_prompt
+    assert "官网=5,871.75" in user_prompt

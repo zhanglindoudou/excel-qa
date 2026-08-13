@@ -70,7 +70,9 @@ def rewrite_query(query, task_id, llm_cfg):
             ],
             url=llm_cfg["url"],
             model=llm_cfg["model"],
-            temperature=llm_cfg["temperature"],
+            # 改写保持近确定性：SQL 生成本身是 0 温度，改写的随机性会直接传导成
+            # 同题不同 SQL（曾出现同题 4 跑 4 种 SQL 解释）。改写不追求创造性。
+            temperature=0.1,
             max_tokens=llm_cfg.get("max_tokens", 2000),
             timeout=llm_cfg.get("timeout", 120),
         )
@@ -635,7 +637,25 @@ SQL_SYSTEM_PROMPT = (
     "11. 做「前N排名」查询时必须处理并列：用 RANK() OVER (ORDER BY xxx DESC) 替代 LIMIT N。"
     "外层 WHERE rank <= N 取出所有并列者，不要用 LIMIT 截断导致遗漏并列数据。\n"
 "12. **表名必须与说明书完全一致，禁止添加任何前缀**（如说明书表名是 lng_import_forecast，"
-"禁止写成 fact_lng_import_forecast 或 dim_lng_import_forecast）。"
+"禁止写成 fact_lng_import_forecast 或 dim_lng_import_forecast）。\n"
+    "13. 示例（仅作结构示范，表名/列名必须换成说明书中的真实名称；问题问几个维度，"
+    "GROUP BY 就含几个维度）：\n"
+    "   问题：「2026年上半年收入最高的酒店，其主要客源渠道和会员等级分别是什么？」\n"
+    "   标准写法：子查询先定位 Top 实体，外层按问题的每个维度分组：\n"
+    "   SELECT hm.hotel_name, bt.booking_channel, gi.membership_level, "
+    "ROUND(SUM(bt.confirmed_revenue), 2) AS total_revenue\n"
+    "   FROM booking_transactions bt\n"
+    "   JOIN hotel_master hm ON bt.hotel_id = hm.hotel_id\n"
+    "   JOIN guest_info gi ON bt.guest_id = gi.guest_id\n"
+    "   WHERE bt.check_in_date >= '2026-01-01' AND bt.check_in_date < '2026-07-01'\n"
+    "     AND bt.hotel_id = (\n"
+    "       SELECT hotel_id FROM booking_transactions\n"
+    "       WHERE check_in_date >= '2026-01-01' AND check_in_date < '2026-07-01'\n"
+    "       GROUP BY hotel_id ORDER BY SUM(confirmed_revenue) DESC LIMIT 1)\n"
+    "   GROUP BY hm.hotel_name, bt.booking_channel, gi.membership_level\n"
+    "   ORDER BY total_revenue DESC\n"
+    "   ⚠️ 问题里的维度词（渠道、会员等级）是 GROUP BY 分组维度，"
+    "禁止写成 WHERE 过滤条件，也禁止省略问题的任何维度。"
 )
 
 
@@ -1110,8 +1130,102 @@ SUMMARY_SYSTEM_PROMPT = (
     "2. 金额保留2位小数（如 763,808.75元），百分比保留2位小数（如 18.21%）\n"
     "3. 不要编造数据，只根据查询结果回答\n"
     "4. 如果查询结果为空，直接说「未找到相关数据」\n"
-    "5. 回答中不要出现「根据查询结果」「数据来源」「topic」「SQL」等字样"
+    "5. 回答中不要出现「根据查询结果」「数据来源」「topic」「SQL」等字样\n"
+    "6. 优先直接引用「维度汇总（程序计算）」中的数字，禁止自行重算；"
+    "若结果标注「仅展示前N行，其余已省略」，禁止把已展示行的加总当作完整合计，"
+    "应只陈述已展示的行或说明存在省略"
 )
+
+
+def _is_numeric_value(value):
+    """值是否可转数值（int/float/Decimal 等）。"""
+    if value is None:
+        return False
+    try:
+        float(value)
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+def compute_dimension_rollup(columns, rows, sql):
+    """多维度组合行 → 各维度小计（仅加总型指标），供答案层直接引用。
+
+    适用场景：SQL 按多个维度 GROUP BY（如 酒店×渠道×会员），而问题需要
+    单维度汇总（渠道总额、会员总额）。本函数做确定性加总，不依赖任何业务
+    字段知识，对任意数据集通用：
+
+    - 非数值列 = 维度；数值列 = 指标（纯结构判断，不看值的内容）
+    - 仅 SQL 中以 SUM() 聚合的指标参与加总（AVG/COUNT/MAX/MIN 跳过——
+      求和无意义且会算错）
+    - 维度列 < 2、无线可加指标、或行数不足时返回 None（无需汇总的场景
+      行为与原先完全一致）
+
+    Args:
+        columns: 查询结果列名列表
+        rows: 查询结果行（值与列一一对应，可为 Decimal/int/float/str）
+        sql: 执行的 SQL 文本（用于识别 SUM 聚合的结果列别名）
+
+    Returns:
+        str | None: 维度汇总文本（各维度小计 + 占比 + 总计），不适用时返回 None
+    """
+    if not rows or len(rows) < 2:
+        return None
+    # ① 结构判断：数值列 = 指标，非数值列 = 维度
+    numeric_idx, dim_idx = [], []
+    for i, _col in enumerate(columns):
+        vals = [r[i] for r in rows if r[i] is not None]
+        if vals and all(_is_numeric_value(v) for v in vals):
+            numeric_idx.append(i)
+        else:
+            dim_idx.append(i)
+    if len(dim_idx) < 2 or not numeric_idx:
+        return None
+    # ② 从 SQL 提取以 SUM() 聚合的结果列别名
+    #    （取括号深度为 0 的主 SELECT，跳过 WHERE 子查询与 WITH CTE 内部；
+    #    处理 ROUND(SUM(...),2) AS x 包裹形态）
+    sum_aliases: set[str] = set()
+    main_select = None
+    for m in re.finditer(r"SELECT\s+(.*?)\s+FROM", sql, re.IGNORECASE | re.DOTALL):
+        prefix = sql[:m.start()]
+        if prefix.count("(") == prefix.count(")"):
+            main_select = m
+            break
+    if main_select:
+        select_list = main_select.group(1)
+        for item in re.split(r",(?![^()]*\))", select_list):
+            if re.search(r"\bSUM\s*\(", item, re.IGNORECASE):
+                alias = re.search(
+                    r"(?:AS\s+)?[\"']?([A-Za-z_一-鿿][A-Za-z0-9_一-鿿]*)[\"']?\s*$",
+                    item,
+                )
+                if alias:
+                    sum_aliases.add(alias.group(1).lower())
+    sum_idx = [i for i in numeric_idx if str(columns[i]).lower() in sum_aliases]
+    if not sum_idx:
+        return None
+    # ③ 逐维度分组求和 + 占比 + 总计
+    measures = [str(columns[i]) for i in sum_idx]
+    grand = {m: sum(float(r[j] or 0) for r in rows) for m, j in zip(measures, sum_idx)}
+    lines = []
+    for i in dim_idx:
+        groups: dict[str, dict[str, float]] = {}
+        for r in rows:
+            key = str(r[i] if r[i] is not None else "(空)")
+            g = groups.setdefault(key, {m: 0.0 for m in measures})
+            for m, j in zip(measures, sum_idx):
+                g[m] += float(r[j] or 0)
+        segs = []
+        for key, g in sorted(groups.items(), key=lambda kv: -kv[1][measures[0]]):
+            first = f"{key}={g[measures[0]]:,.2f}"
+            if grand[measures[0]]:
+                first += f"（占比{100 * g[measures[0]] / grand[measures[0]]:.2f}%）"
+            extra = "".join(f"，{m}={g[m]:,.2f}" for m in measures[1:])
+            segs.append(first + extra)
+        lines.append(f"{columns[i]}: " + ", ".join(segs))
+    if grand[measures[0]]:
+        lines.append(f"总计: {grand[measures[0]]:,.2f}")
+    return "\n".join(lines)
 
 
 def summarize_answer(question, best, columns, rows, sql, task_id, llm_cfg):
@@ -1132,7 +1246,16 @@ def summarize_answer(question, best, columns, rows, sql, task_id, llm_cfg):
     update_task(task_id, stage="summarizing")
     result_text = f"列: {json.dumps(columns, ensure_ascii=False)}\n行数: {len(rows)}\n"
     if rows:
-        result_text += f"数据: {json.dumps(rows[:10], ensure_ascii=False, default=str)}"
+        # 行窗口：曾经只传前 10 行，组合维度（如渠道×会员）结果被截断后 LLM
+        # 加总丢数（漏 897.00 / 1,516.20 即第 11+ 行被截断）。扩大到 50 行，
+        # 仍远低于 MAX_QUERY_ROWS(500)；超过时明确告知还有更多行，禁止加总。
+        result_text += f"数据: {json.dumps(rows[:50], ensure_ascii=False, default=str)}"
+        if len(rows) > 50:
+            result_text += "\n（结果超过 50 行，仅展示前 50 行，其余已省略）"
+        # 多维度组合行 → 程序先算好各维度小计（确定性加总，LLM 只读不重算）
+        rollup = compute_dimension_rollup(columns, rows, sql)
+        if rollup:
+            result_text += f"\n维度汇总（程序计算，可直接引用，禁止自行重算）:\n{rollup}"
 
     user_prompt = (
         f"用户问题：{question}\n"
