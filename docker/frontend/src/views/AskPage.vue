@@ -313,6 +313,7 @@
 // 数据来源区装配逻辑(纯函数, 供 vitest 直接导入测试)。
 // 与 <script setup> 共享模块作用域, setup 内可直接调用。
 import { reactive } from 'vue'
+import { rowsToObjects } from '../tableRows'
 
 /** 表名列表规范化: artifacts.tables 可能缺失(旧任务)或非数组 → 兜底为空数组 */
 export function sourceTables(tables) {
@@ -350,11 +351,8 @@ export function createSourceDialogs({ loadRows, loadSpec }) {
     try {
       const { columns, rows, total, error } = await loadRows(datasetId, table)
       dataDialog.columns = columns || []
-      dataDialog.rows = (rows || []).map((r) => {
-        const obj = {}
-        ;(dataDialog.columns).forEach((c, i) => { obj[c] = r[i] })
-        return obj
-      })
+      // rows 数组的数组 → 对象数组(复用 tableRows.rowsToObjects, 与右侧查询结果区同一转换)
+      dataDialog.rows = rowsToObjects(dataDialog.columns, rows || [])
       dataDialog.total = total || 0
       if (error) dataDialog.error = error
     } catch (e) {
@@ -383,6 +381,19 @@ export function createSourceDialogs({ loadRows, loadSpec }) {
 
   return { dataDialog, specDialog, openTableData, openSpec }
 }
+
+/**
+ * 生产接线(与 <script setup> 实际使用一致, 测试同样走此路径):
+ * 解包 axios 响应的 .data —— datasetApi.rows/spec 返回 { data: payload, status, ... },
+ * payload 在 .data 上。若不去 .data, 弹窗将拿到顶层 axios 包装对象,
+ * columns/rows/spec 恒为 undefined → 表数据弹窗"0 行"、说明书"暂无内容"(静默失败)。
+ */
+export function createAskSourceDialogs(api) {
+  return createSourceDialogs({
+    loadRows: (datasetId, table) => api.rows(datasetId, table).then((r) => r.data),
+    loadSpec: (datasetId) => api.spec(datasetId).then((r) => r.data),
+  })
+}
 </script>
 
 <script setup>
@@ -405,11 +416,8 @@ const current = ref({})
 const stage = ref('')
 const chatRef = ref(null)
 
-// 数据来源区两个弹窗(表数据 / 数据库说明书): loadRows/loadSpec 注入真实 API
-const { dataDialog, specDialog, openTableData, openSpec } = createSourceDialogs({
-  loadRows: (datasetId, table) => datasetApi.rows(datasetId, table),
-  loadSpec: (datasetId) => datasetApi.spec(datasetId),
-})
+// 数据来源区两个弹窗(表数据 / 数据库说明书): 生产接线自动解包 axios 响应的 .data
+const { dataDialog, specDialog, openTableData, openSpec } = createAskSourceDialogs(datasetApi)
 
 // 「表」行装配: 无 dataset_id 或无量名时兜底显示 —
 // (current.tables 可能缺失——旧任务 artifacts 无该字段, sourceTables 兜底为空)
