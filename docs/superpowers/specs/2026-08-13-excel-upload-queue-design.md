@@ -104,7 +104,7 @@ Idle → 提交中(loading)→ 排队中(第 N 位)→ 正在入库…(stage 进
        按钮解锁 ↑(提交成功即可继续传下一个)  └ 队位: 历史列表 created_at 更早的 pending 任务数 + 1
 ```
 
-- 状态切换信号: 现有 per-task SSE + 5s 轮询兜底保持不变;SSE 首次 stage 事件 = 已开始处理。
+- 状态切换信号: 现有 per-task SSE + 5s 轮询兜底保持不变;SSE 首次 stage 事件 = 已开始处理。轮询兜底在现有"仅 done/failed 收尾"基础上,增加对 `status === 'running'` 的检测,使无 SSE 环境下也能从「排队中」切换到「正在入库…」。
 - 历史表: 状态列 pending→「排队中」、running→「处理中」标签映射;阶段列 pending 时显示「排队中」pill。
 - 队位随 SSE 全局事件刷新实时更新(useTaskListLive 已有此能力)。
 
