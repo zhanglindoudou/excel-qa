@@ -342,7 +342,7 @@ def test_render_spec_md_includes_enum_values(tmp_path):
 
 
 def test_build_enum_map_skips_noise_columns():
-    """枚举映射跳过 ID/名称/日期/纯数字/超长列表（只保留业务枚举）。"""
+    """枚举映射跳过 ID/日期/纯数字/超长列表（「名称」类与 31 值不再跳过）。"""
     from scripts.render_assets import _build_enum_map
     structure = {
         "sheets": [{
@@ -353,13 +353,15 @@ def test_build_enum_map_skips_noise_columns():
                 {"name": "订单状态", "col_idx": 2},
                 {"name": "单价", "col_idx": 3},
                 {"name": "销售渠道", "col_idx": 4},
+                {"name": "站名", "col_idx": 5},
             ],
             "fields": {
                 "订单编号": {"枚举值": ["SO001", "SO002"]},
                 "产品类别": {"枚举值": ["网络设备", "软件产品", "云服务"]},
                 "订单状态": {"枚举值": ["处理中", "已完成"]},
                 "单价": {"枚举值": [100, 200]},
-                "销售渠道": {"枚举值": [str(i) for i in range(30)]},  # 超长列表
+                "销售渠道": {"枚举值": [f"渠道{i}" for i in range(31)]},  # 31 个值(原超长跳过用例)
+                "站名": {"枚举值": ["新天唐山LNG接收站", "中石油唐山曹妃甸LNG接收站"]},
             },
         }]
     }
@@ -370,12 +372,71 @@ def test_build_enum_map_skips_noise_columns():
             {"字段名": "order_status", "源列": "订单状态"},
             {"字段名": "unit_price", "源列": "单价"},
             {"字段名": "sales_channel", "源列": "销售渠道"},
+            {"字段名": "station_name", "源列": "站名"},
         ],
     }]}}
-    enum_map = _build_enum_map(structure, analysis2)
+    enum_map, totals = _build_enum_map(structure, analysis2)
     assert enum_map.get("product_category") == ["网络设备", "软件产品", "云服务"]
     assert enum_map.get("order_status") == ["处理中", "已完成"]
+    # 「名称」类字段(站名)纳入
+    assert enum_map.get("station_name") == ["新天唐山LNG接收站", "中石油唐山曹妃甸LNG接收站"]
     # 噪音列不注入
     assert "order_id" not in enum_map
     assert "unit_price" not in enum_map
-    assert "sales_channel" not in enum_map  # 超长列表跳过
+    # 31 值不再跳过(上限 200 内注入)
+    assert "sales_channel" in enum_map
+    assert len(enum_map["sales_channel"]) == 31
+    assert totals == {}  # 未达上限不产生截断标注
+
+
+def test_build_enum_map_truncates_at_200():
+    """超过 MAX_ENUM_VALUES 的枚举截断到 200，并记录真实总数。"""
+    from scripts.render_assets import _build_enum_map, MAX_ENUM_VALUES
+    values = [f"站{i}" for i in range(210)]  # 210 个去重值
+    structure = {
+        "sheets": [{
+            "name": "主表",
+            "columns": [{"name": "站名", "col_idx": 0}],
+            "fields": {
+                "站名": {"枚举值": values, "unique_count": 210},
+            },
+        }]
+    }
+    analysis2 = {"数据库schema与入库材料": {"tables": [{
+        "表名": "dim_station", "columns": [
+            {"字段名": "station_name", "源列": "站名"},
+        ],
+    }]}}
+    enum_map, totals = _build_enum_map(structure, analysis2)
+    assert MAX_ENUM_VALUES == 200
+    assert len(enum_map["station_name"]) == 200
+    assert totals["station_name"] == 210  # 全量去重数（unique_count 兜底）
+
+
+def test_spec_md_truncation_marker():
+    """截断字段的字段说明应标注「共N个，仅展示前200，可能不全」。"""
+    from scripts.render_assets import _render_database_spec_md
+    analysis2 = {
+        "数据库说明书": {
+            "整体说明": "测试数据集",
+            "表清单与粒度": [{"表名": "dim_station", "表说明": "站点表", "粒度": "站点"}],
+            "字段说明与用户说法映射": [
+                {"表名": "dim_station", "字段名": "station_name", "字段说明": "站名",
+                 "用户说法": ["站点"], "单位": None},
+            ],
+            "表关系": [],
+            "字段分类": [],
+            "统计口径": [],
+            "特殊数据处理": [],
+            "指标计算规则": [],
+            "时间字段": [],
+            "业务词映射": [],
+            "SQL生成规则": [],
+        },
+        "检索Chunk": [],
+    }
+    enum_map = {"station_name": [f"站{i}" for i in range(200)]}
+    md = _render_database_spec_md(analysis2, enum_map, totals={"station_name": 210})
+    assert "仅展示前200" in md
+    assert "共210个" in md
+    assert "可能不全" in md

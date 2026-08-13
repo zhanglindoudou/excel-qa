@@ -41,6 +41,8 @@ _SKILL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(_SKILL_ROOT)))
 DEFAULT_ASSET_OUTPUT = os.path.join(REPO_ROOT, "data", "knowledge-assets")
 
+MAX_ENUM_VALUES = 200  # 说明书注入枚举值上限；超过截断并标注
+
 
 def _load_template(name):
     with open(os.path.join(TEMPLATE_DIR, name), "r", encoding="utf-8") as f:
@@ -50,19 +52,17 @@ def _load_template(name):
 # ---- 渲染逻辑（纯函数，便于单测）----
 
 def _build_enum_map(structure, analysis2):
-    """构建 字段名 → 枚举值列表 映射（通用，供说明书注入真实取值）。
+    """构建 字段名 → 枚举值列表 映射。
 
-    从结构描述按「源列名」匹配 analysis2 字段名——源列是 Excel 中文列名，
-    字段名是英文标识符，通过 schema 的 columns[].源列 建立桥接。
-    只注入**业务语义枚举**：类别/状态/渠道/等级等离散枚举（值数 2-20），
-    跳过 ID/名称/日期/纯数字/超长列表（避免说明书噪音与 token 膨胀）。
-    返回 {字段名: [业务枚举值...]}。
+    返回 (enum_map, totals): enum_map 为 {字段名: [值...]}(截断到 MAX_ENUM_VALUES);
+    totals 为 {字段名: 全量去重数}(仅截断字段有)——渲染时标注「共N个,仅展示前200」,
+    让 LLM 知道取值可能不全,应走 ILIKE 兜底。
+    实体类字段(站名/名称/公司等)纳入;仍跳过纯数字/日期/编号/ID 等噪音列。
     """
-    # 噪音列名：不注入枚举
-    noise_cols = ("ID", "编号", "日期", "名称", "备注", "时间", "价格", "金额",
-                  "成本", "额度", "数量", "目标", "单位", "未命名列")
-    # 1. 收集 Excel 列 → 去重后的业务枚举值
+    noise_cols = ("ID", "编号", "日期", "备注", "时间", "价格", "金额",
+                  "成本", "额度", "数量", "目标", "单位", "未命名列")  # 「名称」已移除
     col_enums = {}
+    col_totals = {}
     for sheet in structure.get("sheets", []):
         for col in sheet.get("columns", []):
             cname = col["name"]
@@ -78,12 +78,17 @@ def _build_enum_map(structure, analysis2):
                     continue  # 日期/年份
                 if s not in biz:
                     biz.append(s)
-            if 1 < len(biz) <= 20:  # 只注入 2-20 值的离散枚举
-                col_enums[cname] = biz
+            if len(biz) > 1:
+                col_enums[cname] = biz[:MAX_ENUM_VALUES]
+                # 达到上限即可能被 parse 截断(parse 上限=200 与 render 相同,
+                # 故用「>=」而非「>」): 总数用 fields 的 unique_count(无上限的全量去重数)
+                if len(biz) >= MAX_ENUM_VALUES:
+                    col_totals[cname] = (sheet.get("fields", {}).get(cname, {})
+                                         .get("unique_count")) or len(biz)
     if not col_enums:
-        return {}
-    # 2. 通过 schema 的 源列 桥接：字段名 ← 源列
+        return {}, {}
     field_enums = {}
+    field_totals = {}
     for t in analysis2.get("数据库schema与入库材料", {}).get("tables", []):
         for c in t.get("columns", []):
             src = c.get("源列")
@@ -92,14 +97,17 @@ def _build_enum_map(structure, analysis2):
                 for v in col_enums[src]:
                     if v not in field_enums[c.get("字段名")]:
                         field_enums[c.get("字段名")].append(v)
-    return field_enums
+                if src in col_totals:
+                    field_totals[c.get("字段名")] = col_totals[src]
+    return field_enums, field_totals
 
 
-def _render_database_spec_md(analysis2, enum_map=None, dataset_name=None):
+def _render_database_spec_md(analysis2, enum_map=None, totals=None, dataset_name=None):
     """说明书人读版 Markdown（双语：中文 + English）。
 
     enum_map: {字段名: [枚举值...]}——附加到字段说明，让 LLM 生成 SQL 时
     能看到真实取值（如产品类别=网络设备/软件产品），避免用错枚举值。
+    totals: {字段名: 全量去重数}——仅截断字段有；标注「共N个,仅展示前200,可能不全」。
     dataset_name: 中文数据集名，用于从 datasets-mapping.json 获取英文映射。
     """
     enum_map = enum_map or {}
@@ -152,7 +160,11 @@ def _render_database_spec_md(analysis2, enum_map=None, dataset_name=None):
             desc += f" / {desc_en}"
         enums = enum_map.get(f["字段名"])
         if enums:
-            desc += f"（取值：{'、'.join(enums)}）"
+            total = (totals or {}).get(f["字段名"])
+            if total:
+                desc += f"（取值：{'、'.join(enums)}，共{total}个，仅展示前{MAX_ENUM_VALUES}个，可能不全）"
+            else:
+                desc += f"（取值：{'、'.join(enums)}）"
         lines.append(
             f"| {f['表名']} | {f['字段名']} | {desc} | {'、'.join(f['用户说法'])} | {unit} |"
         )
@@ -362,8 +374,8 @@ def render(structure, analysis1, analysis2, output_dir, dataset_name):
 
     source_excel = structure["file"]["name"]
     # 构建 字段名 → 枚举值 映射（通用：按 Excel 列名匹配字段，供说明书注入）
-    enum_map = _build_enum_map(structure, analysis2)
-    spec_md = _render_database_spec_md(analysis2, enum_map, dataset_name)
+    enum_map, totals = _build_enum_map(structure, analysis2)
+    spec_md = _render_database_spec_md(analysis2, enum_map, totals=totals, dataset_name=dataset_name)
     metadata = analysis2["数据库说明书"]
     cleaning_rules = _cleaning_rules_map(analysis2)
     schema = _render_database_schema(analysis2, dataset_name, cleaning_rules)
