@@ -21,6 +21,8 @@ export const askApi = {
   get: (id) => http.get(`/ask/${id}`),
   events: (id) => new EventSource(`/api/ask/${id}/events`),
   list: () => http.get('/ask/tasks'),
+  // 人工问答知识保存（问题+SQL → 向量库 chunk）
+  saveKnowledge: (id) => http.post(`/ask/${encodeURIComponent(id)}/knowledge`),
 }
 
 export const statsApi = {

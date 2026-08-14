@@ -160,6 +160,13 @@
           <div class="card-header">
             <span>SQL</span>
             <el-button
+              v-if="canSaveKnowledge(current)"
+              text
+              size="small"
+              class="custom-btn-ghost"
+              @click="saveKnowledge"
+            >存入知识库</el-button>
+            <el-button
               v-if="current.sql"
               text
               size="small"
@@ -321,6 +328,11 @@ export function sourceTables(tables) {
   return tables.filter((t) => typeof t === 'string' && t.trim().length > 0)
 }
 
+/** 保存知识按钮可用性：有 SQL 且有数据集归属才可保存 */
+export function canSaveKnowledge(current) {
+  return Boolean(current && current.sql && current.dataset_id)
+}
+
 /** 说明书/表数据入口可用性: 无 dataset_id(uuid)时无法定位数据集 → 显示 — */
 export function canViewSpec(datasetId) {
   return Boolean(datasetId)
@@ -471,6 +483,7 @@ async function send() {
   let pollTimer = null
   try {
     const { data } = await askApi.ask(q, dataset.value || null)
+    lastTaskId.value = data.task_id
     localStorage.setItem(LAST_TASK_KEY, data.task_id)
     const es = askApi.events(data.task_id)
     es.addEventListener('stage', (e) => {
@@ -527,6 +540,19 @@ function copySQL() {
   }
 }
 
+// 最近完成任务 id（发送或点击历史后指向的保存对象）
+const lastTaskId = ref('')
+
+// 存入知识库: 问题+SQL 交给后端生成向量库 chunk
+function saveKnowledge() {
+  if (!lastTaskId.value) return
+  askApi.saveKnowledge(lastTaskId.value).then(() => {
+    ElMessage.success('已存入知识库')
+  }).catch((e) => {
+    ElMessage.error('保存失败：' + (e?.response?.data?.detail || e.message))
+  })
+}
+
 async function loadHistory() {
   const { data } = await askApi.list()
   history.value = data
@@ -550,7 +576,10 @@ function applyRecord(rec) {
 
 function viewHistory(h) {
   applyRecord(h)
-  if (h.task_id) localStorage.setItem(LAST_TASK_KEY, h.task_id)
+  if (h.task_id) {
+    lastTaskId.value = h.task_id
+    localStorage.setItem(LAST_TASK_KEY, h.task_id)
+  }
 }
 
 // 切窗/刷新后恢复最近任务：拉详情回填视图；进行中任务续上轮询监听
