@@ -133,6 +133,10 @@ cd docker/frontend && npx vitest run
 - `SQL 生成 prompt:` — 完整生成提示词（含说明书与参考 SQL）
 - `执行 SQL:` / `查询返回 rows=N` — 执行明细
 
+## 技术文档
+
+完整技术文档套件见 [`docs/tech/`](docs/tech/README.md)：总体架构与数据流、REST API 参考、后端内部机制（任务存储/SSE/队列/清扫）、入库管线详解（校验错误码全集/修正循环/三级兜底）、问答管线详解（检索/SQL 校验/证据闸门/降级矩阵）、数据模型（PG/Redis/MinIO/磁盘布局）、前端架构、部署运维与日志排障、测试体系。
+
 ## 开发流程
 
 - 设计与实施文档见 `docs/superpowers/`（specs 设计 → plans 实施计划 → 任务执行）
