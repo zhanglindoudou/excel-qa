@@ -23,6 +23,8 @@ export const askApi = {
   list: () => http.get('/ask/tasks'),
   // 人工问答知识保存（问题+SQL → 向量库 chunk）
   saveKnowledge: (id) => http.post(`/ask/${encodeURIComponent(id)}/knowledge`),
+  // 删除历史问答任务记录（无级联）
+  remove: (id) => http.delete(`/ask/${encodeURIComponent(id)}`),
 }
 
 export const statsApi = {

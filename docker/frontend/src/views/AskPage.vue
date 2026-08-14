@@ -406,6 +406,35 @@ export function createAskSourceDialogs(api) {
     loadSpec: (datasetId) => api.spec(datasetId).then((r) => r.data),
   })
 }
+
+/**
+ * 历史列表操作工厂：删除（确认后调 API，删除当前任务时清空视图）与新建（清空会话）。
+ * api/confirm/getState/setState/lastTaskKey/onChanged 全部注入，供 vitest 测试。
+ * 清空会话 = messages/current/stage/lastTaskId 置空 + localStorage 移除。
+ */
+export function createHistoryActions({ api, confirm, getState, setState, lastTaskKey, onChanged }) {
+  function clearSession() {
+    setState({ messages: [], current: {}, stage: '', lastTaskId: '' })
+    if (lastTaskKey) localStorage.removeItem(lastTaskKey)
+  }
+
+  async function deleteTask(h) {
+    const ok = await confirm()
+    if (!ok) return false
+    await api.remove(h.task_id)
+    const state = getState()
+    if (h.task_id === state.lastTaskId) clearSession()
+    if (onChanged) onChanged()
+    return true
+  }
+
+  function newChat() {
+    clearSession()
+    if (onChanged) onChanged()
+  }
+
+  return { deleteTask, newChat }
+}
 </script>
 
 <script setup>
