@@ -110,7 +110,8 @@ def search(query, dataset=None, top_k=5, threshold=0.6,
                 sql = """
                     SELECT dataset_id, topic, chunk_id, content,
                            tables, files, source_excel,
-                           1 - (embedding <=> %s::vector) AS similarity
+                           1 - (embedding <=> %s::vector) AS similarity,
+                           answer_sql, raw
                     FROM public.asset_chunk_vectors
                     WHERE dataset_id = COALESCE(%s, dataset_id)
                     ORDER BY embedding <=> %s::vector
@@ -136,6 +137,8 @@ def search(query, dataset=None, top_k=5, threshold=0.6,
                         "tables": tables,
                         "files": files,
                         "source_excel": source_excel,
+                        "answer_sql": row[8],
+                        "raw": row[9],
                         "trace_available": trace_available,
                     })
     except psycopg.Error as exc:

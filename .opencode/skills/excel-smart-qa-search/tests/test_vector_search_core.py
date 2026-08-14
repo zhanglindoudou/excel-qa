@@ -100,7 +100,8 @@ def _mock_search_flow(monkeypatch, vector_rows, join_tables=None, join_files=Non
 def test_search_chinese_query_hit(monkeypatch):
     """中文查询命中：返回正确结构与相似度"""
     row = ("test_ds", "总览", "chunk_001", "管道总里程 15000 公里",
-           ["管道里程明细"], ["chunks/总览/chunk.json"], "test.xlsx", 0.85)
+           ["管道里程明细"], ["chunks/总览/chunk.json"], "test.xlsx",
+           0.85, None, None)  # answer_sql/raw：Excel chunk 恒为 NULL
     _mock_search_flow(monkeypatch, [row])
 
     results = vector_search_core.search(
@@ -120,7 +121,7 @@ def test_search_chinese_query_hit(monkeypatch):
 def test_search_dataset_filter_uses_raw_uuid(monkeypatch):
     """查询侧不再 normalize：数字开头 uuid 原样作为 dataset_id 过滤参数（不加 ds_ 前缀）。"""
     uuid = "1a2b3c4d5e6f7890"
-    row = (uuid, "总览", "chunk_001", "内容", [], [], "", 0.9)
+    row = (uuid, "总览", "chunk_001", "内容", [], [], "", 0.9, None, None)
     cursor_holder = {}
 
     def _fake_connect(*a, **kw):
@@ -146,9 +147,9 @@ def test_search_dataset_filter_uses_raw_uuid(monkeypatch):
 def test_search_threshold_filter(monkeypatch):
     """相似度低于阈值被过滤"""
     rows = [
-        ("ds1", "T1", "c1", "内容1", [], [], "", 0.85),
-        ("ds1", "T2", "c2", "内容2", [], [], "", 0.35),  # below threshold
-        ("ds1", "T3", "c3", "内容3", [], [], "", 0.55),  # below threshold
+        ("ds1", "T1", "c1", "内容1", [], [], "", 0.85, None, None),
+        ("ds1", "T2", "c2", "内容2", [], [], "", 0.35, None, None),  # below threshold
+        ("ds1", "T3", "c3", "内容3", [], [], "", 0.55, None, None),  # below threshold
     ]
     _mock_search_flow(monkeypatch, rows)
 
@@ -172,7 +173,8 @@ def test_search_no_hit_empty_snapshots(monkeypatch):
 def test_search_snapshot_priority(monkeypatch):
     """行内快照非空直接使用，不触发 JOIN"""
     row = ("ds1", "T1", "c1", "内容",
-           ["表A", "表B"], ["path/to/file.json"], "src.xlsx", 0.9)
+           ["表A", "表B"], ["path/to/file.json"], "src.xlsx",
+           0.9, None, None)
     _mock_search_flow(monkeypatch, [row])
 
     results = vector_search_core.search(
@@ -187,7 +189,7 @@ def test_search_snapshot_priority(monkeypatch):
 
 def test_search_fallback_to_join(monkeypatch):
     """快照全空 → 回退 JOIN asset_* 元数据表"""
-    row = ("ds1", "T1", "c1", "内容", [], [], "", 0.9)
+    row = ("ds1", "T1", "c1", "内容", [], [], "", 0.9, None, None)
     _mock_search_flow(
         monkeypatch, [row],
         join_tables=[("业务表1",), ("业务表2",)],
@@ -207,7 +209,7 @@ def test_search_fallback_to_join(monkeypatch):
 
 def test_search_trace_unavailable(monkeypatch):
     """JOIN 表不存在 → trace_available: false"""
-    row = ("ds1", "T1", "c1", "内容", [], [], "", 0.9)
+    row = ("ds1", "T1", "c1", "内容", [], [], "", 0.9, None, None)
     _mock_search_flow(
         monkeypatch, [row],
         join_error=True,
@@ -237,3 +239,18 @@ def test_search_db_unavailable(monkeypatch):
         vector_search_core.search(
             "查询", top_k=5, threshold=0.6,
             params={"database": "excel_qa", "host": "localhost"})
+
+
+def test_search_returns_answer_sql_and_raw(monkeypatch):
+    """检索结果必须携带 answer_sql/raw 字段（供 SQL 生成参考注入）。"""
+    row = ("test_ds", "总览", "chunk_001", "管道总里程 15000 公里",
+           ["管道里程明细"], ["chunks/总览/chunk.json"], "test.xlsx",
+           0.85, "SELECT 1", {"标题": "x"})
+    _mock_search_flow(monkeypatch, [row])
+
+    results = vector_search_core.search(
+        "管道总里程是多少", dataset="test_ds", top_k=5, threshold=0.6,
+        params={"database": "excel_qa", "host": "localhost"})
+    assert len(results) == 1
+    assert results[0]["answer_sql"] == "SELECT 1"
+    assert results[0]["raw"] == {"标题": "x"}

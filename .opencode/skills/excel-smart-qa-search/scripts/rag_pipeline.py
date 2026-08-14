@@ -258,7 +258,7 @@ def keyword_retrieve(query: str, dataset: str | None, pg_params: dict,
                     params.insert(0, dataset)
                 sql = f"""
                     SELECT dataset_id, topic, chunk_id, content,
-                           tables, files, source_excel,
+                           tables, files, source_excel, answer_sql,
                            ({'+'.join(['(CASE WHEN content ILIKE %s THEN 1 ELSE 0 END)'] * len(terms))}) AS hit_count
                     FROM public.asset_chunk_vectors
                     WHERE {conds}
@@ -270,8 +270,8 @@ def keyword_retrieve(query: str, dataset: str | None, pg_params: dict,
                     results.append({
                         "dataset_id": row[0], "topic": row[1], "chunk_id": row[2],
                         "content": row[3], "tables": row[4], "files": row[5],
-                        "source_excel": row[6], "similarity": float(row[7] or 0),
-                        "_from": "keyword",
+                        "source_excel": row[6], "answer_sql": row[7],
+                        "similarity": float(row[8] or 0), "_from": "keyword",
                     })
     except Exception:
         pass  # 关键词召回失败不影响向量召回

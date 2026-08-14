@@ -2031,3 +2031,26 @@ def test_locate_spec_direct_by_schema_no_candidates():
     # 直连路径用 schema 构造的假候选调用读取逻辑
     called_candidates = m.call_args[0][0]
     assert called_candidates[0]["dataset_id"] == "ds_direct"
+
+
+def test_keyword_retrieve_returns_answer_sql(monkeypatch):
+    """关键词召回候选必须携带 answer_sql 字段。"""
+    import psycopg
+    captured = {}
+    class FakeCur:
+        def execute(self, sql, params=None):
+            captured["sql"] = sql
+        def fetchall(self):
+            return [("ds1", "总览", "c1", "内容", ["t1"], ["f1"], "x.xlsx",
+                     "SELECT 1", 2)]  # 末位 hit_count
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+    class FakeConn:
+        def cursor(self): return FakeCur()
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+    monkeypatch.setattr(psycopg, "connect",
+                        lambda **kw: FakeConn())
+    from scripts import rag_pipeline
+    results = rag_pipeline.keyword_retrieve("总览", None, {})
+    assert results[0]["answer_sql"] == "SELECT 1"
