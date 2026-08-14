@@ -1,5 +1,4 @@
 # docker/backend/app/routers/datasets.py
-import json
 import os
 import re
 import sys
@@ -149,37 +148,39 @@ def get_dataset_spec(dataset_id: str):
 
 @router.get("/{dataset_id}/chunks")
 def get_dataset_chunks(dataset_id: str):
-    """返回数据集检索 Chunk 列表（topic/标题/内容/用途说明/可回答问题）。
+    """读取 PG asset_chunk_vectors 表返回 chunk 列表（Excel/人工 chunk 统一可见）。
 
-    读取 /assets/{dataset_id}/chunks/*/chunk.json（settings.assets_dir）；
-    无 chunks 目录或解析失败 → 404。
+    展示字段从 raw JSONB 解析（标题/内容/可回答问题），raw 缺失（旧数据）
+    时用 content/topic 兜底。数据集无 chunk 返回空列表。
     """
     _validate_dataset_id(dataset_id)
-    name = _dataset_display_name(dataset_id)
-    chunks_dir = os.path.join(settings.assets_dir, dataset_id, "chunks")
-    if not os.path.isdir(chunks_dir):
-        raise HTTPException(status_code=404, detail="Chunk 不存在")
+    name = _dataset_display_name(dataset_id)  # 从 asset_datasets 查展示名（复用现有逻辑）
+    try:
+        from scripts.db_utils import postgres_params, connect
+        pg = postgres_params({})
+        conn = connect(pg)
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT topic, content, raw FROM public.asset_chunk_vectors "
+            "WHERE dataset_id = %s ORDER BY topic",
+            (dataset_id,))
+        rows = cur.fetchall()
+        cur.close()
+        conn.close()
+    except Exception as exc:
+        logger.warning("读取 chunks 失败 dataset=%s: %s", dataset_id, exc)
+        return {"dataset_id": dataset_id, "name": name, "chunks": []}
 
     chunks = []
-    try:
-        for topic in sorted(os.listdir(chunks_dir)):
-            chunk_path = os.path.join(chunks_dir, topic, "chunk.json")
-            if not os.path.isfile(chunk_path):
-                continue
-            with open(chunk_path, encoding="utf-8") as f:
-                data = json.load(f)
-            chunks.append({
-                "topic": data.get("topic", topic),
-                "标题": data.get("标题", ""),
-                "内容": data.get("内容", ""),
-                "用途说明": data.get("用途说明", ""),
-                "可回答问题": data.get("可回答问题", []),
-            })
-    except OSError as e:
-        logger.warning("读取 chunks %s 失败: %s", chunks_dir, e)
-        raise HTTPException(status_code=404, detail="Chunk 不存在") from e
-    if not chunks:
-        raise HTTPException(status_code=404, detail="Chunk 不存在")
+    for topic, content, raw in rows:
+        raw_data = raw if isinstance(raw, dict) else {}
+        chunks.append({
+            "topic": topic,
+            "标题": raw_data.get("标题") or topic,
+            "内容": raw_data.get("内容") or content or "",
+            "用途说明": raw_data.get("用途说明", ""),
+            "可回答问题": raw_data.get("可回答问题") or [],
+        })
     return {"dataset_id": dataset_id, "name": name, "chunks": chunks}
 
 

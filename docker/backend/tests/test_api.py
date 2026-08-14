@@ -30,12 +30,13 @@ class _FakeCursor:
     """按最后一条 SQL 内容路由结果的假 cursor(覆盖 datasets 三个接口的查询流程)。"""
 
     def __init__(self, rows=None, dataset_name=None, columns=None,
-                 count=0, data_rows=None):
+                 count=0, data_rows=None, chunks_rows=None):
         self.rows = rows or []           # list_datasets 的 fetchall / list_tables 的表行
         self.dataset_name = dataset_name  # asset_datasets SELECT 的 fetchone 结果
         self.columns = columns or []      # information_schema.columns 的 fetchall 结果
         self.count = count                # COUNT(*) 的 fetchone 结果
         self.data_rows = data_rows or []  # 数据 SELECT 的 fetchall 结果
+        self.chunks_rows = chunks_rows or []  # chunks 接口行 (asset_chunk_vectors)
         self.executed = []
 
     def execute(self, sql, params=None):
@@ -47,6 +48,8 @@ class _FakeCursor:
             return self.columns
         if "INFORMATION_SCHEMA.TABLES" in u or "ASSET_DATASETS" in u:
             return self.rows
+        if "ASSET_CHUNK_VECTORS" in u:
+            return self.chunks_rows
         return self.data_rows  # 数据 SELECT
 
     def fetchone(self):
@@ -344,39 +347,55 @@ def test_datasets_spec_rejects_illegal_chars(monkeypatch, tmp_path):
 # ============================================================
 
 def test_datasets_chunks_returns_list(monkeypatch, tmp_path):
-    """chunks API: 本地 assets 有 chunks/*/chunk.json → 返回列表。"""
+    """chunks API 改读 PG：raw 解析出标题/内容/可回答问题。"""
     from app import config
-    ds_dir = tmp_path / "1a2b3c4d5e6f7890"
-    cdir = ds_dir / "chunks" / "总览"
-    cdir.mkdir(parents=True)
-    (cdir / "chunk.json").write_text(json.dumps({
-        "topic": "总览", "标题": "数据集总览", "内容": "覆盖全部管线数据",
-        "用途说明": "回答总览问题", "可回答问题": ["总长度是多少"],
-    }, ensure_ascii=False), encoding="utf-8")
     monkeypatch.setattr(config.settings, "assets_dir", str(tmp_path))
-    _patch_db_connect(monkeypatch, _FakeCursor(dataset_name="展示名X"))
+    cursor = _FakeCursor(
+        dataset_name="展示名X",
+        chunks_rows=[("总览", "覆盖全部管线数据",
+                      {"标题": "数据集总览", "内容": "覆盖全部管线数据",
+                       "可回答问题": ["总长度是多少"]})],
+    )
+    _patch_db_connect(monkeypatch, cursor)
     c = TestClient(app)
     r = c.get("/api/datasets/1a2b3c4d5e6f7890/chunks")
     assert r.status_code == 200
     data = r.json()
-    assert data["dataset_id"] == "1a2b3c4d5e6f7890"
     assert len(data["chunks"]) == 1
     ch = data["chunks"][0]
     assert ch["topic"] == "总览"
+    assert ch["标题"] == "数据集总览"
     assert ch["内容"] == "覆盖全部管线数据"
     assert ch["可回答问题"] == ["总长度是多少"]
 
 
-def test_datasets_chunks_404_when_missing(monkeypatch, tmp_path):
-    """无 chunks 目录 → 404。"""
+def test_datasets_chunks_raw_missing_falls_back_content(monkeypatch, tmp_path):
+    """raw 为空（旧数据）→ content 文本兜底。"""
     from app import config
-    ds_dir = tmp_path / "1a2b3c4d5e6f7890"
-    ds_dir.mkdir()
     monkeypatch.setattr(config.settings, "assets_dir", str(tmp_path))
-    _patch_db_connect(monkeypatch, _FakeCursor(dataset_name=None))
+    cursor = _FakeCursor(
+        dataset_name="展示名X",
+        chunks_rows=[("总览", "拼接后的内容文本", None)],
+    )
+    _patch_db_connect(monkeypatch, cursor)
     c = TestClient(app)
     r = c.get("/api/datasets/1a2b3c4d5e6f7890/chunks")
-    assert r.status_code == 404
+    assert r.status_code == 200
+    ch = r.json()["chunks"][0]
+    assert ch["标题"] == "总览"            # raw 缺失 → topic 兜底
+    assert ch["内容"] == "拼接后的内容文本"
+
+
+def test_datasets_chunks_empty_returns_empty_list(monkeypatch, tmp_path):
+    """数据集无 chunk → 200 + 空列表（前端 empty-state 处理）。"""
+    from app import config
+    monkeypatch.setattr(config.settings, "assets_dir", str(tmp_path))
+    cursor = _FakeCursor(dataset_name="展示名X", chunks_rows=[])
+    _patch_db_connect(monkeypatch, cursor)
+    c = TestClient(app)
+    r = c.get("/api/datasets/1a2b3c4d5e6f7890/chunks")
+    assert r.status_code == 200
+    assert r.json()["chunks"] == []
 
 
 def test_datasets_chunks_path_traversal_rejected(monkeypatch, tmp_path):
