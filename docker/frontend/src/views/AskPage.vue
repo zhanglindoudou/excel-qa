@@ -597,6 +597,7 @@ async function restoreLastTask() {
           const { data: r2 } = await askApi.get(tid)
           if (!r2) return
           applyRecord(r2)
+          lastTaskId.value = tid // 轮询覆盖视图时同步保存目标, 防止与 viewHistory 切换的目标错位
           if (r2.stage === 'done' || r2.stage === 'failed') {
             clearInterval(timer)
             loadHistory()
