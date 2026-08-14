@@ -389,3 +389,71 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
         store.update(task_id, stage="failed", status="error", error=str(exc))
     finally:
         stop.set()
+
+
+def save_knowledge(task_id, store):
+    """把人工认可的问答（问题+SQL）保存为向量库新 chunk。
+
+    读取任务记录的 artifacts：sql/dataset_id/tables/source_excel，
+    topic=原始问题、chunk_id='manual-qa'，embedding=问题向量。
+    撞键（同数据集同问题）→ ON CONFLICT DO UPDATE 更新。
+
+    Raises:
+        ValueError: 任务无 SQL / 无 dataset_id / SQL 未通过安全校验
+        RuntimeError: embedding 或数据库异常
+    """
+    from scripts import db_utils, rag_pipeline
+    rec = store.get(task_id)
+    if not rec or rec.get("kind") != "ask":
+        raise ValueError("问答任务不存在")
+    arts = rec.get("artifacts") or {}
+    sql = arts.get("sql") or ""
+    dataset_id = arts.get("dataset_id") or ""
+    if not sql or not dataset_id:
+        raise ValueError("该问答无可用 SQL")
+    if not rag_pipeline.validate_select_sql(sql):
+        raise ValueError("SQL 未通过安全校验，拒绝保存")
+    question = rec.get("question") or ""
+    if not question.strip():
+        raise ValueError("问题为空，拒绝保存")
+
+    embed_cfg = db_utils.embedding_params({})
+    embedding = db_utils.call_embedding(question, embed_cfg["url"],
+                                        embed_cfg["model"])
+    raw = json.dumps({"标题": question, "内容": question,
+                      "可回答问题": [question]}, ensure_ascii=False)
+    tables = json.dumps(arts.get("tables") or [], ensure_ascii=False)
+    files = json.dumps([], ensure_ascii=False)
+    pg = db_utils.postgres_params({})
+    try:
+        import psycopg
+        with psycopg.connect(
+            dbname=pg.get("database", "excel_qa"),
+            host=pg.get("host", "localhost"),
+            port=pg.get("port", "5432"),
+            user=pg.get("user", "postgres"),
+            password=pg.get("password", ""),
+            connect_timeout=5,
+        ) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO public.asset_chunk_vectors "
+                    "(dataset_id, topic, chunk_id, content, embedding, "
+                    " tables, files, source_excel, answer_sql, raw) "
+                    "VALUES (%s, %s, %s, %s, %s::vector, %s::jsonb, "
+                    "        %s::jsonb, %s, %s, %s::jsonb) "
+                    "ON CONFLICT (dataset_id, topic, chunk_id) DO UPDATE "
+                    "SET answer_sql = EXCLUDED.answer_sql, "
+                    "    embedding = EXCLUDED.embedding, "
+                    "    content = EXCLUDED.content, "
+                    "    raw = EXCLUDED.raw, "
+                    "    tables = EXCLUDED.tables, "
+                    "    files = EXCLUDED.files, "
+                    "    source_excel = EXCLUDED.source_excel",
+                    (dataset_id, question, "manual-qa", question, embedding,
+                     tables, files, arts.get("source_excel") or "",
+                     sql, raw),
+                )
+    except Exception as exc:
+        raise RuntimeError(f"保存知识失败: {exc}") from exc
+    return {"saved": True, "dataset_id": dataset_id, "topic": question}

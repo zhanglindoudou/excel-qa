@@ -4,7 +4,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from app.ask_service import run_ask
+from app.ask_service import run_ask, save_knowledge
 from app.config import settings
 from app.logging_config import get_logger
 from app.sse import sse_stream
@@ -42,6 +42,21 @@ def get_ask(task_id: str):
     if not rec or rec["kind"] != "ask":
         raise HTTPException(404, "not found")
     return rec
+
+
+@router.post("/{task_id}/knowledge")
+def save_ask_knowledge(task_id: str):
+    """把人工认可的问答保存为向量库 chunk（问题+SQL）。"""
+    rec = store.get(task_id)
+    if not rec or rec.get("kind") != "ask":
+        raise HTTPException(404, "not found")
+    try:
+        result = save_knowledge(task_id, store)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(500, str(exc))
+    return result
 
 
 @router.get("/{task_id}/events")
