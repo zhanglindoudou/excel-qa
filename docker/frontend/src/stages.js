@@ -29,3 +29,43 @@ export const STATUS_LABELS = {
   success: '完成',
   error: '失败',
 }
+
+// ── 问答流水线阶段（AskPage 处理流水线展示共用）──
+export const Q_STAGES = [
+  { key: 'rewriting', label: '改写' },
+  { key: 'retrieving', label: '检索' },
+  { key: 'reranking', label: '精排' },
+  { key: 'generating_sql', label: '生成SQL' },
+  { key: 'executing_sql', label: '执行' },
+  { key: 'summarizing', label: '总结' },
+  { key: 'done', label: '完成' },
+]
+
+const Q_ORDER = Object.fromEntries(Q_STAGES.map((s, i) => [s.key, i]))
+
+/**
+ * 计算问答流水线各阶段展示状态。
+ * 规则：failed → 全部 error；done → 全部 success（含"完成"自身——修复
+ * "回答完成但完成按钮持续闪烁"：done 与最后标签 order 相等曾被算成
+ * process 而无限 pulse）；进行中 → 已完成 success / 当前唯一 process / 后续 wait；
+ * 未知/空阶段 → 全部 wait（安全降级，无动画）。
+ */
+export function computeStageTags(stage) {
+  return Q_STAGES.map(s => {
+    let state
+    if (stage === 'failed') {
+      state = 'error'
+    } else if (stage === 'done') {
+      state = 'success'
+    } else if (Q_ORDER[stage] == null) {
+      state = 'wait'
+    } else if (Q_ORDER[stage] > Q_ORDER[s.key]) {
+      state = 'success'
+    } else if (Q_ORDER[stage] === Q_ORDER[s.key]) {
+      state = 'process'
+    } else {
+      state = 'wait'
+    }
+    return { ...s, state }
+  })
+}

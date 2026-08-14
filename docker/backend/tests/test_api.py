@@ -1,4 +1,6 @@
 # docker/backend/tests/test_api.py
+import os
+import json
 import re
 from io import BytesIO
 
@@ -182,7 +184,7 @@ def _cleanup_upload(task_id: str) -> None:
     """上传 API 为入队式：会创建任务记录并入队。测试后清理，避免污染共享 db15。"""
     if not task_id:
         return
-    st = TaskStore("redis://localhost:6379/15")
+    st = TaskStore(os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15"))
     st._r.lrem("ingest:queue", 0, task_id)
     st.delete(task_id)
 
@@ -214,7 +216,7 @@ def test_ingest_creates_dataset_id(monkeypatch, tmp_path):
     tid = r.json()["task_id"]
     assert re.fullmatch(r"[0-9a-f]{16}", r.json()["dataset_id"])
     from app.task_store import TaskStore
-    rec = TaskStore("redis://localhost:6379/15").get(tid)
+    rec = TaskStore(os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15")).get(tid)
     assert rec["dataset"] == "数据集A"
     assert re.fullmatch(r"[0-9a-f]{16}", rec["dataset_id"])
     _cleanup_upload(tid)  # 本文件惯例：清理任务记录与队列残留，避免污染共享 db15
@@ -336,3 +338,52 @@ def test_datasets_spec_rejects_illegal_chars(monkeypatch, tmp_path):
     assert r.json() == {"detail": "说明书不存在"}
     r2 = c.get("/api/datasets/a/b/spec")   # 字面斜杠: 路径段数不匹配,路由层 404
     assert r2.status_code == 404
+
+
+# datasets chunks API — chunk 查看（数据集列表页操作列）
+# ============================================================
+
+def test_datasets_chunks_returns_list(monkeypatch, tmp_path):
+    """chunks API: 本地 assets 有 chunks/*/chunk.json → 返回列表。"""
+    from app import config
+    ds_dir = tmp_path / "1a2b3c4d5e6f7890"
+    cdir = ds_dir / "chunks" / "总览"
+    cdir.mkdir(parents=True)
+    (cdir / "chunk.json").write_text(json.dumps({
+        "topic": "总览", "标题": "数据集总览", "内容": "覆盖全部管线数据",
+        "用途说明": "回答总览问题", "可回答问题": ["总长度是多少"],
+    }, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(config.settings, "assets_dir", str(tmp_path))
+    _patch_db_connect(monkeypatch, _FakeCursor(dataset_name="展示名X"))
+    c = TestClient(app)
+    r = c.get("/api/datasets/1a2b3c4d5e6f7890/chunks")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["dataset_id"] == "1a2b3c4d5e6f7890"
+    assert len(data["chunks"]) == 1
+    ch = data["chunks"][0]
+    assert ch["topic"] == "总览"
+    assert ch["内容"] == "覆盖全部管线数据"
+    assert ch["可回答问题"] == ["总长度是多少"]
+
+
+def test_datasets_chunks_404_when_missing(monkeypatch, tmp_path):
+    """无 chunks 目录 → 404。"""
+    from app import config
+    ds_dir = tmp_path / "1a2b3c4d5e6f7890"
+    ds_dir.mkdir()
+    monkeypatch.setattr(config.settings, "assets_dir", str(tmp_path))
+    _patch_db_connect(monkeypatch, _FakeCursor(dataset_name=None))
+    c = TestClient(app)
+    r = c.get("/api/datasets/1a2b3c4d5e6f7890/chunks")
+    assert r.status_code == 404
+
+
+def test_datasets_chunks_path_traversal_rejected(monkeypatch, tmp_path):
+    """chunk 接口同样拒绝路径穿越 dataset_id。"""
+    from app import config
+    monkeypatch.setattr(config.settings, "assets_dir", str(tmp_path))
+    _patch_db_connect(monkeypatch, _FakeCursor(dataset_name=None))
+    c = TestClient(app)
+    r = c.get("/api/datasets/../etc/passwd/chunks")
+    assert r.status_code == 404

@@ -70,14 +70,16 @@ def test_rewrite_query_success():
     assert mock_update.call_count >= 2
     # 第一次调用：stage="rewriting"
     mock_update.assert_any_call(tid, stage="rewriting")
-    # 第二次调用：artifacts__rewritten_query + meta__rewrite_ok
+    # 第二次调用：artifacts__rewritten_query + artifacts__rewrite_entities + meta__rewrite_ok
     mock_update.assert_any_call(tid, artifacts__rewritten_query=rewritten_text,
+                                artifacts__rewrite_entities=[],
                                 meta__rewrite_ok=True)
 
     # 验证 task store 中实际状态
     task = rag_task_store.get_task(tid)
     assert task["stage"] == "rewriting"
     assert task["artifacts"]["rewritten_query"] == rewritten_text
+    assert task["artifacts"].get("rewrite_entities", []) == []
     assert task["meta"]["rewrite_ok"] is True
 
 
@@ -202,7 +204,7 @@ def test_retrieve_top5_success():
     assert call_kwargs["query"] == "北京市 2025 年 GDP 总量"
     assert call_kwargs["dataset"] == "my_dataset"
     assert call_kwargs["top_k"] == 10   # 向量路扩大召回
-    assert call_kwargs["threshold"] == 0.0  # 不设绝对阈值，靠融合+rerank
+    assert call_kwargs["threshold"] == 0.45  # 低相似度噪声过滤（串扰靠实体闸门）
     assert call_kwargs["params"] == pg_params
     assert call_kwargs["embed_url"] == "http://embed:9000"
     assert call_kwargs["model"] == "test-embed"
@@ -867,6 +869,53 @@ def test_validate_sql_semantics_no_group_by_passes():
         "SELECT SUM(x) FROM t WHERE a > 0", "问题"
     )
     assert ok is True
+
+
+def test_validate_sql_semantics_unbalanced_quotes_fails():
+    """双引号数量为奇数（引号未闭合，如 "import_volume 丢右引号）→ 拒绝"""
+    ok, reason = rag_pipeline.validate_sql_semantics(
+        'SELECT "station_name", "year", "import_volume\nFROM t', "问题"
+    )
+    assert ok is False
+    assert "引号" in reason
+
+
+def test_validate_sql_semantics_balanced_quotes_passes():
+    """双引号成对 → 放行"""
+    ok, _ = rag_pipeline.validate_sql_semantics(
+        'SELECT "station_name" FROM "schema"."tbl"', "问题"
+    )
+    assert ok is True
+
+
+def test_regenerate_sql_with_error_success():
+    """注入 PG 错误 → LLM 修复 SQL → 通过校验返回"""
+    tid = _create_task("LNG排名")
+    llm_cfg = {"url": "http://llm:8000", "model": "test-model",
+               "temperature": 0.2, "max_tokens": 2000, "timeout": 120}
+    fixed_sql = 'SELECT "station_name", "year", "import_volume" FROM "s"."lng_import_forecast"'
+    with mock.patch("scripts.rag_pipeline.db_utils.call_chat",
+                    return_value=fixed_sql) as mock_chat:
+        result = rag_pipeline.regenerate_sql_with_error(
+            "排名问题", "说明书", 'SELECT "x" FROM "s"."t"',
+            'trailing junk after numeric literal', tid, llm_cfg,
+            schema="s", tables=["lng_import_forecast"])
+    assert result == fixed_sql
+    prompt = mock_chat.call_args.kwargs["messages"][1]["content"]
+    assert "trailing junk" in prompt  # PG 错误信息已注入重试 prompt
+
+
+def test_regenerate_sql_with_error_bad_sql_returns_none():
+    """重试仍生成非法 SQL → None（调用方回退原错误信息）"""
+    tid = _create_task("排名")
+    llm_cfg = {"url": "http://llm:8000", "model": "test-model",
+               "temperature": 0.2, "max_tokens": 2000, "timeout": 120}
+    with mock.patch("scripts.rag_pipeline.db_utils.call_chat",
+                    return_value="DROP TABLE t"):
+        result = rag_pipeline.regenerate_sql_with_error(
+            "问题", "说明书", "SELECT 1", "err", tid, llm_cfg,
+            schema="s", tables=["t"])
+    assert result is None
 
 
 # ============================================================
@@ -1960,3 +2009,25 @@ def test_summarize_answer_injects_rollup():
     assert "维度汇总（程序计算，可直接引用，禁止自行重算）" in user_prompt
     assert "美团=13,552.15" in user_prompt
     assert "官网=5,871.75" in user_prompt
+
+
+# ============================================================
+# locate_spec — dataset 指定直连（跳过检索，2026-08-14）
+# ============================================================
+
+def test_locate_spec_direct_by_schema_no_candidates():
+    """无检索候选（dataset 指定直连）：按 schema 构造候选直接定位说明书。
+
+    背景：前端选数据集后跳过 RAG 检索，locate_spec 需支持 candidates 为空
+    时按 schema 从 MinIO/本地 data/{schema}/database-spec.md 读取。
+    """
+    tid = _create_task("管线问题", dataset="ds_direct")
+
+    with mock.patch("scripts.rag_pipeline._locate_spec_from",
+                    return_value="# spec 直连内容") as m:
+        result = rag_pipeline.locate_spec([], tid, minio_cfg=None, schema="ds_direct")
+
+    assert result == "# spec 直连内容"
+    # 直连路径用 schema 构造的假候选调用读取逻辑
+    called_candidates = m.call_args[0][0]
+    assert called_candidates[0]["dataset_id"] == "ds_direct"

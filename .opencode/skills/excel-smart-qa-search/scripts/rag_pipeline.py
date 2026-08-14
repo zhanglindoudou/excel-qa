@@ -13,14 +13,21 @@ import psycopg
 import os as _os
 
 from scripts import db_utils
-from scripts.rag_task_store import update_task
+from scripts.rag_task_store import get_task, update_task
 
 REWRITE_SYSTEM_PROMPT = (
     "你是一个数据分析查询改写助手。将用户的自然语言问题改写为适合数据库检索与SQL生成的查询描述，"
     "保留核心业务语义（如地区、指标、时间范围、对象），去除无关语气词，"
     "并适当扩写：补充业务同义词与描述性上下文（如「确认收入/营业收入/营收」「区域/地区/大区」），"
-    "使改写结果能覆盖更广的检索表达。"
-    "输出一段 40-120 字的中文检索描述，不要任何解释。"
+    "使改写结果能覆盖更广的检索表达。\n"
+    "只输出 JSON，不要任何解释或 Markdown：\n"
+    "{\n"
+    "  \"query\": \"改写后的检索描述，40-120 字中文\",\n"
+    "  \"entities\": [\"核心业务专有实体词1\", \"核心业务专有实体词2\"]\n"
+    "}\n"
+    "entities 规则：只提取**业务专有实体**（产品名/行业/机构名/数据集主题词，如「网络设备」「LNG」「酒店」），"
+    "用于检索后相关性校验。禁止提取：指标名（收入、毛利、销售额）、时间词（2026、上半年）、"
+    "通用维度词（地区、区域、客户）、动作词（分析、对比、排名）。无专有实体时 entities 输出空数组 []。"
 )
 
 # SQL 生成专用温度：SQL 是确定性任务（表名/列名/结构必须精确），
@@ -50,8 +57,81 @@ def filter_tables_for_schema(candidates, schema):
     return sorted(tables)
 
 
+def _parse_rewrite_json(text):
+    """解析改写 LLM 输出：优先取 JSON 中的 query + entities。
+
+    容错：整体非 JSON 或字段缺失时返回 (原文, [])，保证下游始终拿到文本。
+    """
+    stripped = text.strip()
+    try:
+        data = json.loads(stripped)
+        if isinstance(data, dict):
+            q = str(data.get("query", "")).strip()
+            ents = data.get("entities", [])
+            if isinstance(ents, list):
+                ents = [str(e).strip() for e in ents if str(e).strip()]
+            else:
+                ents = []
+            if q:
+                return q, ents
+    except (json.JSONDecodeError, ValueError):
+        pass
+    return stripped, []
+
+
+def _get_task_rewrite_entities(task_id):
+    """从 task store 读取改写阶段提取的业务专有实体词；读不到返回空列表。"""
+    try:
+        task = get_task(task_id)
+        if not task:
+            return []
+        return task.get("artifacts", {}).get("rewrite_entities") or []
+    except Exception:
+        return []
+
+
+def filter_candidates_by_entity_gate(candidates, entities):
+    """实体词相关性闸门：剔除与问题核心实体零共现的跨数据集候选。
+
+    背景：跨数据集检索（threshold=0 无过滤 + embedding 语义匹配）会把无关
+    数据集 chunk（如 LNG）混入「网络设备」问题的候选，汇总时造成串扰。
+    本闸门用改写阶段提取的业务专有实体词做内容共现校验。
+
+    规则（宁松勿误删，保底优先）：
+    1. entities 为空 → 原样返回（实体提取失败不拦）
+    2. 候选来自 ≤1 个数据集 → 原样返回（单数据集不拦，防提取不全误删）
+    3. 跨数据集 → 只保留至少命中 1 个实体词的候选（content 子串匹配）
+    4. 全部被滤 → 回退原候选（宁可保留也不让检索空转）
+
+    Args:
+        candidates: retrieve_top5 返回的候选列表（含 dataset_id/content）
+        entities: 改写阶段提取的业务专有实体词列表（可为空）
+
+    Returns:
+        list[dict]: 过滤后的候选（保底规则下可能与输入相同）
+    """
+    if not entities or not candidates:
+        return candidates
+    datasets = {c.get("dataset_id") for c in candidates if c.get("dataset_id")}
+    if len(datasets) <= 1:
+        return candidates
+
+    def _hits(candidate) -> int:
+        content = str(candidate.get("content") or "")
+        return sum(1 for e in entities if e and e in content)
+
+    filtered = [c for c in candidates if _hits(c) > 0]
+    if not filtered:
+        return candidates  # 保底：全滤则回退
+    return filtered
+
+
 def rewrite_query(query, task_id, llm_cfg):
     """阶段 1：LLM 改写查询文本（Design Doc §6 降级：失败回退原始 query）。
+
+    改写输出 JSON（query + entities），entities 为业务专有实体词，写入
+    artifacts__rewrite_entities 供检索后相关性闸门使用；非 JSON 输出降级为
+    整段文本 + 空实体。
 
     Args:
         query: 原始用户问题
@@ -76,13 +156,15 @@ def rewrite_query(query, task_id, llm_cfg):
             max_tokens=llm_cfg.get("max_tokens", 2000),
             timeout=llm_cfg.get("timeout", 120),
         )
-        rewritten = rewritten.strip()
+        rewritten, entities = _parse_rewrite_json(rewritten.strip())
         if not rewritten:
             raise RuntimeError("LLM 改写返回空内容")
-        update_task(task_id, artifacts__rewritten_query=rewritten, meta__rewrite_ok=True)
+        update_task(task_id, artifacts__rewritten_query=rewritten,
+                    artifacts__rewrite_entities=entities, meta__rewrite_ok=True)
         return rewritten
     except Exception as exc:
-        update_task(task_id, artifacts__rewritten_query=query, meta__rewrite_ok=False,
+        update_task(task_id, artifacts__rewritten_query=query,
+                    artifacts__rewrite_entities=[], meta__rewrite_ok=False,
                      meta__error=f"改写失败（使用原始查询）: {exc}")
         return query
 
@@ -232,12 +314,12 @@ def retrieve_top5(query, dataset, task_id, pg_params, embed_cfg,
     limit = top_k or 5
     vec_limit = max(limit * 2, 10)  # 向量路多召回，给融合留空间
 
-    # 路 1：向量召回（无阈值过滤，取 top-N；分数仅用于排序）
+    # 路 1：向量召回（默认 0.45 阈值滤低相似度噪声；串扰拦截靠实体词闸门）
     vector_cands = search(
         query=query,
         dataset=dataset,
         top_k=vec_limit,
-        threshold=0.0 if threshold is None else threshold,
+        threshold=0.45 if threshold is None else threshold,
         params=pg_params,
         embed_url=embed_cfg["url"],
         model=embed_cfg["model"],
@@ -263,6 +345,15 @@ def retrieve_top5(query, dataset, task_id, pg_params, embed_cfg,
     candidates = [key_to_cand[k] for k in fused_keys if k in key_to_cand][:limit]
     if not candidates:
         candidates = vector_cands[:limit] or keyword_cands[:limit]
+
+    # 实体词相关性闸门：改写阶段提取的业务专有实体词，剔除跨数据集零共现候选
+    # （防串扰：如「网络设备」问题混入 LNG 数据集 chunk）。单数据集/无实体不拦。
+    entities = _get_task_rewrite_entities(task_id)
+    if entities:
+        candidates = filter_candidates_by_entity_gate(candidates, entities)
+        update_task(task_id, artifacts__candidates=candidates,
+                    meta__entity_gate=f"entities={entities} kept={len(candidates)}")
+
     update_task(task_id, artifacts__candidates=candidates,
                 meta__retrieval=f"vector={len(vector_cands)} keyword={len(keyword_cands)}")
     return candidates
@@ -380,7 +471,10 @@ def summarize_multi(all_results, question, task_id, llm_cfg):
         f"用户问题：{question}\n\n"
         f"以下是从不同数据源查询的结果，请汇总成一个连贯的业务回答。"
         f"直接回答用户问题即可，不要标注「数据集」「数据来源」「SQL」等技术细节，"
-        f"也不要用 Markdown 标题区分不同数据源。\n\n"
+        f"也不要用 Markdown 标题区分不同数据源。\n"
+        f"⚠️ **跨数据源隔离**：每个「## 数据源」块来自独立数据源，只允许引用"
+        f"与用户问题直接对应的数据；不同数据源的数据禁止混用、禁止互相引用"
+        f"（例如销售类数据源的回答中不得引用进口量类数据）。\n\n"
         f"{data_text}"
     )
 
@@ -433,6 +527,13 @@ def locate_spec(candidates, task_id, minio_cfg=None, schema=None):
         scoped = list(candidates)
     if scoped:
         content = _locate_spec_from(scoped, task_id, minio_cfg, _skill_root)
+        if content:
+            return content
+    if schema and not scoped:
+        # 直连：dataset 指定跳过检索（无候选），按 schema 直接定位说明书
+        content = _locate_spec_from(
+            [{"dataset_id": schema, "source_excel": ""}],
+            task_id, minio_cfg, _skill_root)
         if content:
             return content
     if schema:
@@ -629,6 +730,23 @@ SQL_SYSTEM_PROMPT = (
     "      - 禁止把完整用户短语塞进 ILIKE（如 '%新天唐山接收站%' 无法匹配"
     "「新天唐山LNG接收站」，必须用 '%新天唐山%'）\n"
     "   c) 说明书取值标注「仅展示前N」时，取值可能不全，一律走 ILIKE\n"
+    "   d) 说明书字段说明带匹配方式标注时，按标注执行：\n"
+    "      - 标注「用 = / IN」（枚举完整）：用标注的取值精确匹配——单个值用 =，"
+    "多个值用 IN（多值 OR）；标注「含空值NULL」时补 OR 列名 IS NULL；\n"
+    "      - 标注「用 LIKE」（自由文本）：参考标注中的示例值提取核心关键词做 ILIKE 匹配"
+    "（示例值即库内标准写法，可从中取与用户说法一致者做精确匹配）；\n"
+    "      - 标注「日期格式：YYYY-MM-DD」等：日期过滤按标注格式写"
+    "（如 col >= 'YYYY-MM-DD' AND col < 'YYYY-MM-DD'）；\n"
+    "      - 字段标注「无效值：…，统计默认排除」时：收入/业绩/统计类查询"
+    "默认排除无效值（多值用 NOT IN，单值用 <>）；"
+    "仅当问题明确要求「全部/包括」时才不排除。\n"
+    "      - 禁止从精确词派生更短关键词泛化匹配（如 L485M 禁止拆出 L485、X70M 禁止拆出 X70）"
+    "——不同枚举值（L485M(X70M) 与 L485(X70)）是不同的实体，不得混入；"
+    "用户问精确牌号/型号时优先用标注取值精确匹配。\n"
+    "   e) **禁止自行发明过滤条件**：WHERE 过滤只能来自 ① 用户问题明确要求 "
+    "② 说明书标注的取值（枚举值/无效值）。备注/说明/备注类自由文本列的内容"
+    "（如备注「质量问题退货」）**不得**作为过滤依据，除非用户问题明确提及该内容；"
+    "不得根据数据内容猜测性过滤。\n"
     "9. **先判断用户意图再决定 SQL 结构**：\n"
     "   用户问「是多少」「共有多少」「总计」「合计」→ 只做 SUM/COUNT 聚合，"
     "不加 GROUP BY，不加 ORDER BY，不加 LIMIT，直接返回一个总数。\n"
@@ -638,7 +756,13 @@ SQL_SYSTEM_PROMPT = (
     "外层 WHERE rank <= N 取出所有并列者，不要用 LIMIT 截断导致遗漏并列数据。\n"
 "12. **表名必须与说明书完全一致，禁止添加任何前缀**（如说明书表名是 lng_import_forecast，"
 "禁止写成 fact_lng_import_forecast 或 dim_lng_import_forecast）。\n"
-    "13. 示例（仅作结构示范，表名/列名必须换成说明书中的真实名称；问题问几个维度，"
+    "13. **比率/完成率口径**：计算完成率、占比、比率等指标时，分子与分母必须"
+    "分别独立聚合（各自子查询或先按维度去重），禁止跨表 JOIN 后直接 SUM 目标/总数列"
+    "——JOIN 会把一行的目标值随明细行重复计数多次，导致比率虚低"
+    "（如订单明细按地区 JOIN 月度目标后 SUM(销售目标) 会被订单行数放大）。\n"
+    "   正确写法示例：完成率 = (SELECT SUM(实际列) FROM 明细表 WHERE 条件) "
+    "/ (SELECT SUM(目标列) FROM 目标表 WHERE 条件)，分母不得来自 JOIN 后的重复行。\n"
+    "14. 示例（仅作结构示范，表名/列名必须换成说明书中的真实名称；问题问几个维度，"
     "GROUP BY 就含几个维度）：\n"
     "   问题：「2026年上半年收入最高的酒店，其主要客源渠道和会员等级分别是什么？」\n"
     "   标准写法：子查询先定位 Top 实体，外层按问题的每个维度分组：\n"
@@ -737,11 +861,15 @@ def extract_table_names(sql: str) -> list[str]:
 
 
 def validate_sql_semantics(sql, question):
-    """SQL 语义校验：禁 CROSS JOIN。
+    """SQL 语义校验：禁 CROSS JOIN + 引号闭合检查。
 
     口径一致性由 SQL 生成 prompt（规则 6/7）保证，此处不做关键词匹配——
     关键词匹配依赖硬编码的领域词表，无法通用。如果 LLM 违反了口径规则，
     结果仍会正确（只是排序字段不同），属于可用性降级而非安全风险。
+
+    引号检查针对实际故障：模型偶发丢右引号（如 "import_volume 未闭合），
+    未闭合的双引号会把后续 SQL 吞入标识符，执行时报
+    「trailing junk after numeric literal」等费解错误。
 
     Args:
         sql: 生成的 SQL 文本
@@ -755,6 +883,9 @@ def validate_sql_semantics(sql, question):
     upper = sql.upper()
     if "CROSS JOIN" in upper:
         return False, "SQL 含 CROSS JOIN（多维度下钻应用独立 GROUP BY 查询）"
+    if sql.count('"') % 2 != 0:
+        return False, ("SQL 双引号数量为奇数（引号未闭合）：通常是列名/表名引用丢了右引号，"
+                       "会把后续 SQL 吞入字符串导致执行失败，请检查所有双引号成对")
     return True, ""
 
 
@@ -794,6 +925,15 @@ def generate_sql(question, spec_content, task_id, llm_cfg, schema=None, tables=N
     """
     update_task(task_id, stage="generating_sql")
     user_prompt = f"用户问题：{question}\n\n"
+    # 核心业务实体词必须体现在 WHERE 过滤（防漏过滤：问「网络设备」却查全品类）
+    entities = _get_task_rewrite_entities(task_id)
+    if entities:
+        user_prompt += (
+            f"问题的核心业务实体词（必须用说明书中对应字段/取值做 WHERE 过滤，"
+            f"如 product_category = '网络设备'）：{'、'.join(entities)}\n"
+            f"说明书中能找到对应字段/枚举值的实体词必须作为过滤条件，禁止遗漏；"
+            f"说明书不存在的实体词忽略（可能属于其他数据集）。\n\n"
+        )
     if schema:
         user_prompt += (
             f"数据表位于 PostgreSQL schema「{schema}」下。"
@@ -1006,6 +1146,48 @@ def regenerate_sql_with_values(question, spec_content, sql, evidence, task_id,
     return sql2
 
 
+def regenerate_sql_with_error(question, spec_content, sql, error, task_id,
+                              llm_cfg, schema=None, tables=None,
+                              retry_model=None):
+    """SQL 执行失败后的 LLM 重试：注入 PG 错误信息，修复语法后重新生成。
+
+    针对实际故障：模型偶发生成畸形 SQL（如引号未闭合），执行失败后
+    ask_service 注入错误信息让 LLM 修复，避免「未找到相关数据（查询未能
+    执行）」的费解死路。
+
+    返回通过校验的新 SQL；校验失败/LLM 异常返回 None（调用方回退原错误信息）。
+    """
+    update_task(task_id, stage="generating_sql")
+    retry_prompt = (
+        f"用户问题：{question}\n\n"
+        f"上次生成的 SQL 执行失败，PostgreSQL 错误信息：\n{(error or '')[:500]}\n\n"
+        f"出错的 SQL：\n{sql}\n\n"
+        f"请修复 SQL 的语法问题（如引号未闭合、标识符拼写、数字字面量、"
+        f"关键字缺失等），保持查询意图完全不变，重新生成。只输出 SQL。"
+    )
+    try:
+        sql2 = db_utils.call_chat(
+            messages=[
+                {"role": "system", "content": SQL_SYSTEM_PROMPT},
+                {"role": "user", "content": retry_prompt},
+            ],
+            url=llm_cfg.get("url"), model=retry_model or llm_cfg.get("model"),
+            temperature=0.2, max_tokens=llm_cfg.get("max_tokens", 2000),
+            timeout=llm_cfg.get("timeout", 120),
+        ).strip()
+        sql2 = _strip_sql_fence(sql2)  # 与 generate_sql 一致：去 Markdown 代码块围栏
+    except Exception as exc:
+        update_task(task_id, meta__sql_retry_error=str(exc)[:200])
+        return None
+    if not sql2 or not validate_select_sql(sql2):
+        return None
+    ok, _ = validate_sql_tables(sql2, tables or [], schema)
+    if not ok:
+        return None
+    update_task(task_id, artifacts__sql=sql2, meta__sql_retried=True)
+    return sql2
+
+
 # ── 空结果证据闸门 ────────────────────────────────────────────
 # 执行 0 行 ≠ 无数据: 可能是用户口语化实体词与库值命名差异。
 # 闸门: 查 WHERE 文本列的真实取值,与用户问题做 n-gram 重叠判断,
@@ -1123,15 +1305,19 @@ def gate_empty_result(sql, question, schema, tables, pg_params):
 
 
 SUMMARY_SYSTEM_PROMPT = (
-    "你是一个数据分析回答助手。根据用户问题、数据信息和查询结果，"
-    "用自然语言简洁回答用户问题。\n"
+    "你是一个数据整理助手，负责把查询结果整理成自然语言回答，**不是计算器**。"
+    "SQL 已完成全部计算，你只做表述整理。\n"
     "规则：\n"
     "1. 只输出对用户问题的业务回答，不要输出 SQL、数据来源、topic、Excel 文件名等任何技术细节\n"
     "2. 金额保留2位小数（如 763,808.75元），百分比保留2位小数（如 18.21%）\n"
-    "3. 不要编造数据，只根据查询结果回答\n"
-    "4. 如果查询结果为空，直接说「未找到相关数据」\n"
-    "5. 回答中不要出现「根据查询结果」「数据来源」「topic」「SQL」等字样\n"
-    "6. 优先直接引用「维度汇总（程序计算）」中的数字，禁止自行重算；"
+    "3. **禁止自行计算**：回答中出现的所有数字必须直接来自查询结果；"
+    "禁止计算或推导 SQL 未返回的任何指标（如占比、比率、毛利率、合计、换算口径）"
+    "——需要计算的指标应在 SQL 中查询；数字表述只做格式转换（如 1746468.21 → 174.65万元）\n"
+    "4. 不要编造数据，只根据查询结果回答；问题要求但查询结果未包含的指标/维度，"
+    "明确说「未查询/无法提供」，禁止用其他指标替代或自行计算\n"
+    "5. 如果查询结果为空，直接说「未找到相关数据」\n"
+    "6. 回答中不要出现「根据查询结果」「数据来源」「topic」「SQL」等字样\n"
+    "7. 优先直接引用「维度汇总（程序计算）」中的数字，禁止自行重算；"
     "若结果标注「仅展示前N行，其余已省略」，禁止把已展示行的加总当作完整合计，"
     "应只陈述已展示的行或说明存在省略"
 )

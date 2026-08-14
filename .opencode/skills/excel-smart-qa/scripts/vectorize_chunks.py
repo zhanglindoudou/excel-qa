@@ -119,10 +119,17 @@ def collect_chunks(assets_dir):
         except Exception as exc:
             print(f"警告: 跳过无法解析的 chunk 文件 {chunk_path}: {exc}", file=sys.stderr)
             continue
-        # chunk.json 包含 topic / 标题 / 内容 等字段
+        # chunk.json 包含 topic / 标题 / 内容 / 可回答问题 等字段
         chunk_content = data.get("内容", "")
         if not chunk_content:
             chunk_content = data.get("content", "")
+        # 拼接「可回答问题」（用户 query 的天然形态），提升检索命中率；
+        # 非数组/空数组/缺失时静默跳过，保持原有行为
+        answerable = data.get("可回答问题", [])
+        if isinstance(answerable, list) and answerable:
+            questions = [str(q).strip() for q in answerable if str(q).strip()]
+            if questions:
+                chunk_content = chunk_content + "。可回答的问题：" + "；".join(questions[:3])
         chunk_id = topic  # 以 topic 为 chunk_id
         result.append((topic, chunk_id, chunk_content))
     return result

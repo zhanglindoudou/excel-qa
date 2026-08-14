@@ -54,6 +54,14 @@ def validate_part(part_name, data, structure, analysis1):
         for c in data.get("检索Chunk", []):
             if not c.get("topic"):
                 errors.append(_error("EMPTY_TOPIC", "Chunk topic 为空"))
+            # 可回答问题必填（向量化拼接进 embedding 文本提升检索命中）
+            qa = c.get("可回答问题")
+            if not isinstance(qa, list) or not [q for q in qa if str(q).strip()]:
+                errors.append(_error(
+                    "EMPTY_ANSWERABLE",
+                    f"Chunk「{c.get('topic', '?')}」缺少可回答问题：必须给 2-3 条"
+                    "用户原话形态的问题（如「2026年哪个地区收入最高？」），"
+                    "该字段会拼接进向量化文本用于检索匹配。"))
     return errors
 
 

@@ -47,6 +47,18 @@ DEFAULT_ASSET_OUTPUT = os.path.join(REPO_ROOT, "data", "knowledge-assets")
 
 MAX_ENUM_VALUES = 200  # 说明书注入枚举值上限；超过截断并标注
 
+# 哨兵：structure 该字段无「枚举判定」（旧结构）——渲染回退旧枚举映射注入
+_NO_FIELD = object()
+
+# 日期格式推断形态表（顺序即优先级；samples 各形态计数后取最多者）
+_DATE_FORMAT_PATTERNS = [
+    (re.compile(r"^\d{4}$"), "YYYY"),
+    (re.compile(r"^\d{4}-\d{1,2}-\d{1,2}$"), "YYYY-MM-DD"),
+    (re.compile(r"^\d{4}/\d{1,2}/\d{1,2}$"), "YYYY/MM/DD"),
+    (re.compile(r"^\d{4}年\d{1,2}月\d{1,2}日$"), "YYYY年MM月DD日"),
+    (re.compile(r"^\d{4}年\d{1,2}月$"), "YYYY年MM月"),
+]
+
 
 def _load_template(name):
     with open(os.path.join(TEMPLATE_DIR, name), "r", encoding="utf-8") as f:
@@ -56,12 +68,16 @@ def _load_template(name):
 # ---- 渲染逻辑（纯函数，便于单测）----
 
 def _build_enum_map(structure, analysis2):
-    """构建 字段名 → 枚举值列表 映射。
+    """构建 字段名 → 枚举值列表 映射（旧结构兼容路径，2026-08-14 起降级）。
 
     返回 (enum_map, totals): enum_map 为 {字段名: [值...]}(截断到 MAX_ENUM_VALUES);
     totals 为 {字段名: 全量去重数}(仅截断字段有)——渲染时标注「共N个,仅展示前200」,
     让 LLM 知道取值可能不全,应走 ILIKE 兜底。
     实体类字段(站名/名称/公司等)纳入;仍跳过纯数字/日期/编号/ID 等噪音列。
+
+    注意: Task 3 后字段标注改由 structure.fields「枚举判定」数据驱动
+    (_build_field_annotations/_field_annotation), 本函数仅用于 fields 无
+    「枚举判定」的旧结构——noise_cols 列名猜测不再是主判据, 仅作旧数据兜底。
     """
     noise_cols = ("ID", "编号", "日期", "备注", "时间", "价格", "金额",
                   "成本", "额度", "数量", "目标", "单位", "未命名列")  # 「名称」已移除
@@ -106,13 +122,97 @@ def _build_enum_map(structure, analysis2):
     return field_enums, field_totals
 
 
-def _render_database_spec_md(analysis2, enum_map=None, totals=None, dataset_name=None):
-    """说明书人读版 Markdown（双语：中文 + English）。
+def _build_field_annotations(structure, analysis2):
+    """构建 字段名 → 结构字段画像 映射（仅含带「枚举判定」的列）。
+
+    Task 3 数据驱动标注: 按 structure.fields「枚举判定」生成匹配方式标注,
+    取代旧的列名黑名单(noise_cols)猜测。旧 structure(fields 无「枚举判定」)
+    返回空映射 → 渲染走旧逻辑, 行为不变。
+    """
+    col_fields = {}
+    for sheet in structure.get("sheets", []):
+        for col in sheet.get("columns", []):
+            fd = sheet.get("fields", {}).get(col["name"])
+            if isinstance(fd, dict) and fd.get("枚举判定") is not None:
+                col_fields[col["name"]] = fd
+    if not col_fields:
+        return {}
+    field_annotations = {}
+    for t in analysis2.get("数据库schema与入库材料", {}).get("tables", []):
+        for c in t.get("columns", []):
+            src = c.get("源列")
+            if src in col_fields:
+                field_annotations.setdefault(c.get("字段名"), col_fields[src])
+    return field_annotations
+
+
+def _infer_date_format(samples):
+    """从字段 samples(非空值)统计日期形态出现次数, 取最多者; 无匹配 → 未识别格式。
+
+    形态表见 _DATE_FORMAT_PATTERNS: 纯年份/短横线/斜杠/中文年月日等; 平局时
+    先统计到者优先(形态表顺序稳定)。
+    """
+    counts = {}
+    for s in samples:
+        s = str(s).strip()
+        if not s:
+            continue
+        for pat, label in _DATE_FORMAT_PATTERNS:
+            if pat.match(s):
+                counts[label] = counts.get(label, 0) + 1
+                break
+    if not counts:
+        return "未识别格式"
+    return max(counts, key=counts.get)
+
+
+def _field_annotation(fd):
+    """按「枚举判定」生成字段说明标注文本; 无需标注返回 None。
+
+    - enum: （取值：…，共N个[，含空值NULL]，用 = / IN）——N=unique_count
+    - free_text: （自由文本：示例…(≤5个)，用 LIKE）
+    - skip+date: （日期格式：…）——格式从 samples 推断, 推断不出标「未识别格式」
+    - skip+number: （数值范围：min ~ max）——min/max 缺失省略标注
+    - 其余(skip 其他类型等): 不标注
+    """
+    judgement = fd.get("枚举判定")
+    if judgement == "enum":
+        values = [str(v) for v in (fd.get("枚举值") or [])]
+        if not values:
+            return None
+        n = fd.get("unique_count") or len(values)
+        empty = "，含空值NULL" if fd.get("含空值") else ""
+        invalids = [str(v) for v in (fd.get("无效值") or [])]
+        invalid_part = "，无效值：{}，统计默认排除".format("、".join(invalids)) if invalids else ""
+        return "（取值：{}，共{}个{}{}，用 = / IN）".format(
+            "、".join(values), n, empty, invalid_part)
+    if judgement == "free_text":
+        samples = [str(v) for v in (fd.get("枚举值") or [])][:5]
+        if not samples:
+            return None
+        return "（自由文本：示例{}，用 LIKE）".format("、".join(samples))
+    if judgement == "skip" and fd.get("type") == "date":
+        # 只标注日期时间格式（数值范围对 SQL 生成无指导价值，用户确认不需要）
+        return "（日期格式：{}）".format(_infer_date_format(fd.get("samples") or []))
+    return None
+
+
+def _render_database_spec_md(analysis2, enum_map=None, totals=None, annotations=None,
+                             dataset_name=None, dataset_id=None):
+    """说明书 Markdown（双语：中文 + English）——LLM 写 SQL 的数据库字典。
+
+    定位：本说明书注入 SQL 生成 prompt，LLM 必须据此写出
+    "schema"."表名" 完整限定 SQL——因此数据集部分**必须自述 schema uuid**
+    （不能只给中文名，否则字典无法支撑脱离外部注入的 SQL 生成）。
 
     enum_map: {字段名: [枚举值...]}——附加到字段说明，让 LLM 生成 SQL 时
     能看到真实取值（如产品类别=网络设备/软件产品），避免用错枚举值。
     totals: {字段名: 全量去重数}——仅截断字段有；标注「共N个,仅展示前200,可能不全」。
+    annotations: {字段名: 结构字段画像}——按「枚举判定」生成标注（enum 用 = / IN、
+    free_text 用 LIKE、日期标格式、数字标范围）；字段在结构中有「枚举判定」即
+    以判定为准（None 标注即不追加），无「枚举判定」的旧结构字段回退 enum_map 注入。
     dataset_name: 中文数据集名，用于从 datasets-mapping.json 获取英文映射。
+    dataset_id: 数据集内部标识（uuid）——即 PostgreSQL schema 名，写入说明书。
     """
     enum_map = enum_map or {}
     spec = analysis2["数据库说明书"]
@@ -132,6 +232,9 @@ def _render_database_spec_md(analysis2, enum_map=None, totals=None, dataset_name
         "",
         f"- 中文名：{dataset_name or spec.get('数据集', '')}",
     ]
+    if dataset_id:
+        # schema uuid 自述：LLM 生成 SQL 用 "schema"."表名" 限定
+        lines.append(f"- 数据集ID（schema）：{dataset_id}")
     if en_name:
         lines.append(f"- English: {en_name}")
     if desc_en:
@@ -162,13 +265,21 @@ def _render_database_spec_md(analysis2, enum_map=None, totals=None, dataset_name
         desc_en = f.get("字段说明_en", "")
         if desc_en:
             desc += f" / {desc_en}"
-        enums = enum_map.get(f["字段名"])
-        if enums:
-            total = (totals or {}).get(f["字段名"])
-            if total:
-                desc += f"（取值：{'、'.join(enums)}，共{total}个，仅展示前{MAX_ENUM_VALUES}个，可能不全）"
-            else:
-                desc += f"（取值：{'、'.join(enums)}）"
+        fd = (annotations or {}).get(f["字段名"], _NO_FIELD)
+        if fd is _NO_FIELD:
+            # 旧结构（fields 无「枚举判定」）兼容：沿用枚举映射注入（列名猜测兜底）
+            enums = enum_map.get(f["字段名"])
+            if enums:
+                total = (totals or {}).get(f["字段名"])
+                if total:
+                    desc += f"（取值：{'、'.join(enums)}，共{total}个，仅展示前{MAX_ENUM_VALUES}个，可能不全）"
+                else:
+                    desc += f"（取值：{'、'.join(enums)}）"
+        else:
+            # 「枚举判定」数据驱动标注（None = 判定明确无需标注，不走旧列名猜测）
+            anno = _field_annotation(fd)
+            if anno:
+                desc += anno
         lines.append(
             f"| {f['表名']} | {f['字段名']} | {desc} | {'、'.join(f['用户说法'])} | {unit} |"
         )
@@ -353,8 +464,12 @@ def _render_index(analysis2, source_excel, name, dataset_name=None):
 
 
 def _clean_chunk_meta(chunk, source_excel):
-    """Chunk 元数据：携带来源 Excel 与关联说明书（内容保持业务描述）。"""
-    return {
+    """Chunk 元数据：携带来源 Excel 与关联说明书（内容保持业务描述）。
+
+    透传「可回答问题」（chunk 生成提示词必填，向量化时拼接进 embedding
+    文本提升检索命中）；旧 chunk 无该字段时不伪造。
+    """
+    meta = {
         "topic": chunk["topic"],
         "标题": chunk["标题"],
         "内容": chunk["内容"],
@@ -362,6 +477,9 @@ def _clean_chunk_meta(chunk, source_excel):
         "来源Excel": source_excel,
         "关联说明书": "database-spec.md",
     }
+    if chunk.get("可回答问题"):
+        meta["可回答问题"] = chunk["可回答问题"]
+    return meta
 
 
 def _cleaning_rules_map(analysis2):
@@ -389,10 +507,12 @@ def render(structure, analysis1, analysis2, output_dir, name, dataset_name=None)
 
     display_name = dataset_name or name
     source_excel = structure["file"]["name"]
-    # 构建 字段名 → 枚举值 映射（通用：按 Excel 列名匹配字段，供说明书注入）
+    # 字段标注映射（「枚举判定」数据驱动）+ 枚举值映射（旧结构兼容路径）
+    field_annotations = _build_field_annotations(structure, analysis2)
     enum_map, totals = _build_enum_map(structure, analysis2)
     spec_md = _render_database_spec_md(analysis2, enum_map, totals=totals,
-                                       dataset_name=display_name)
+                                       annotations=field_annotations,
+                                       dataset_name=display_name, dataset_id=name)
     metadata = analysis2["数据库说明书"]
     cleaning_rules = _cleaning_rules_map(analysis2)
     schema = _render_database_schema(analysis2, display_name, cleaning_rules)

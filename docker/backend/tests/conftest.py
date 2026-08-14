@@ -6,10 +6,13 @@
 僵尸记录会出现在生产 UI 中且无法删除。这里统一改用 db 15 并在会话
 开始/结束时清空，保证测试自包含、可重复。
 """
+import os
+
 import pytest
 import redis
 
-TEST_REDIS_URL = "redis://localhost:6379/15"
+# 支持环境变量覆盖（容器内无 localhost Redis 时指向 my_redis）
+TEST_REDIS_URL = os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15")
 
 
 @pytest.fixture(scope="session", autouse=True)

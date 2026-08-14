@@ -57,7 +57,47 @@ def test_valid_parts_pass():
                                 "columns": [{"字段名": "a", "字段类型": "VARCHAR", "是否可空": True,
                                              "主键": False, "默认值": None, "说明": "x", "源列": "a"}],
                                 "表关系": []}], "清洗规则": []}),
-        ("chunks", {"检索Chunk": [{"topic": "t", "标题": "h", "内容": "业务描述", "用途说明": "u"}]}),
+        ("chunks", {"检索Chunk": [{"topic": "t", "标题": "h", "内容": "业务描述", "用途说明": "u",
+                                   "可回答问题": ["哪个地区运量最大", "运量排名前10的地区"]}]}),
     ]:
         errs = validate_analysis2_parts.validate_part(name, data, st, a1)
         assert not any(e["severity"] == "error" for e in errs), f"{name}: {errs}"
+
+
+# ---- chunks part：可回答问题必填（2026-08-14 向量化拼接前置）----
+
+def test_chunks_part_requires_answerable_questions():
+    """chunk 缺「可回答问题」（2-3 条用户原话问题）→ 校验报错。
+
+    背景：向量化时拼接「可回答问题」提升检索命中，提示词已要求必填，
+    但校验器未兜底——LLM 漏写时修正循环不会触发，拼接逻辑空转。
+    """
+    data = {"检索Chunk": [{
+        "topic": "总览", "标题": "总览",
+        "内容": "本数据集为天然气管线信息，覆盖各所属主体",
+        "用途说明": "总览",
+    }]}
+    errs = validate_analysis2_parts.validate_part("chunks", data, _structure(), _analysis1())
+    assert any("可回答问题" in e["message"] for e in errs)
+
+
+def test_chunks_part_answerable_questions_empty_fails():
+    """可回答问题为空数组 → 同样报错（必填而非可选）。"""
+    data = {"检索Chunk": [{
+        "topic": "总览", "标题": "总览",
+        "内容": "天然气管线信息",
+        "可回答问题": [],
+    }]}
+    errs = validate_analysis2_parts.validate_part("chunks", data, _structure(), _analysis1())
+    assert any("可回答问题" in e["message"] for e in errs)
+
+
+def test_chunks_part_answerable_questions_valid_passes():
+    """可回答问题 2-3 条 → 校验通过。"""
+    data = {"检索Chunk": [{
+        "topic": "总览", "标题": "总览",
+        "内容": "天然气管线信息",
+        "可回答问题": ["2026年哪个地区运量最大", "运量排名前10的地区是哪些"],
+    }]}
+    errs = validate_analysis2_parts.validate_part("chunks", data, _structure(), _analysis1())
+    assert not any("可回答问题" in e["message"] for e in errs)

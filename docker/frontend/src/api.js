@@ -35,4 +35,6 @@ export const datasetApi = {
     http.get(`/datasets/${encodeURIComponent(datasetId)}/tables/${encodeURIComponent(table)}/rows`, { params: { limit } }),
   // 数据库说明书全文 ({dataset_id, name, spec}), spec 为 markdown
   spec: (datasetId) => http.get(`/datasets/${encodeURIComponent(datasetId)}/spec`),
+  // 检索 Chunk 列表 ({dataset_id, name, chunks: [{topic, 标题, 内容, 用途说明, 可回答问题}]})
+  chunks: (datasetId) => http.get(`/datasets/${encodeURIComponent(datasetId)}/chunks`),
 }

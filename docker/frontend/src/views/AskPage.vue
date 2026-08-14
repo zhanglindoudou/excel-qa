@@ -455,30 +455,11 @@ function scrollToBottom() {
 watch(() => messages.value.length, () => scrollToBottom())
 watch(() => busy.value, () => scrollToBottom())
 
-const STAGES = [
-  { key: 'rewriting', label: '改写' },
-  { key: 'retrieving', label: '检索' },
-  { key: 'reranking', label: '精排' },
-  { key: 'generating_sql', label: '生成SQL' },
-  { key: 'executing_sql', label: '执行' },
-  { key: 'summarizing', label: '总结' },
-  { key: 'done', label: '完成' },
-]
-const order = Object.fromEntries(STAGES.map((s, i) => [s.key, i]))
+import { computeStageTags } from '../stages'
 
-const stageTags = computed(() =>
-  STAGES.map(s => ({
-    ...s,
-    state:
-      stage.value === 'failed'
-        ? 'error'
-        : order[stage.value] > order[s.key]
-          ? 'success'
-          : order[stage.value] === order[s.key]
-            ? 'process'
-            : 'wait',
-  }))
-)
+// 流水线状态：computeStageTags 处理 done→全部 success（完成按钮不闪）、
+// failed→全 error、进行中→前 success/当前 process/后 wait
+const stageTags = computed(() => computeStageTags(stage.value))
 
 async function send() {
   if (!question.value.trim() || busy.value) return
@@ -490,6 +471,7 @@ async function send() {
   let pollTimer = null
   try {
     const { data } = await askApi.ask(q, dataset.value || null)
+    localStorage.setItem(LAST_TASK_KEY, data.task_id)
     const es = askApi.events(data.task_id)
     es.addEventListener('stage', (e) => {
       const d = JSON.parse(e.data)
@@ -549,21 +531,53 @@ async function loadHistory() {
   const { data } = await askApi.list()
   history.value = data
 }
-function viewHistory(h) {
-  const arts = { ...(h.artifacts || {}) }
-  // 历史记录 rows 同样转为对象数组（右侧查询结果表格用）
+
+// 最近查看的任务（切窗/刷新后恢复会话用）
+const LAST_TASK_KEY = 'qa.last.task'
+
+// 把任务记录应用到视图：流水线阶段 + 消息区 + 数据来源区
+// （历史点击与切窗恢复共用；rows 转对象数组供查询结果表格）
+function applyRecord(rec) {
+  stage.value = rec.stage || ''
+  const arts = { ...(rec.artifacts || {}) }
   if (arts.columns && arts.rows) arts.rows = rowsToObjects(arts.columns, arts.rows)
   current.value = arts
   messages.value = [
-    { role: 'user', text: h.question },
-    {
-      role: 'assistant',
-      text: arts.answer || '',
-    },
+    { role: 'user', text: rec.question || '' },
+    { role: 'assistant', text: arts.answer || '' },
   ]
 }
 
-onMounted(() => { loadDatasets(); loadHistory() })
+function viewHistory(h) {
+  applyRecord(h)
+  if (h.task_id) localStorage.setItem(LAST_TASK_KEY, h.task_id)
+}
+
+// 切窗/刷新后恢复最近任务：拉详情回填视图；进行中任务续上轮询监听
+async function restoreLastTask() {
+  const tid = localStorage.getItem(LAST_TASK_KEY)
+  if (!tid) return
+  try {
+    const { data: rec } = await askApi.get(tid)
+    if (!rec) return
+    applyRecord(rec)
+    if (rec.stage !== 'done' && rec.stage !== 'failed') {
+      const timer = setInterval(async () => {
+        try {
+          const { data: r2 } = await askApi.get(tid)
+          if (!r2) return
+          applyRecord(r2)
+          if (r2.stage === 'done' || r2.stage === 'failed') {
+            clearInterval(timer)
+            loadHistory()
+          }
+        } catch (e) { /* 忽略 */ }
+      }, 5000)
+    }
+  } catch (e) { /* 忽略 */ }
+}
+
+onMounted(() => { loadDatasets(); loadHistory(); restoreLastTask() })
 </script>
 
 <style scoped>

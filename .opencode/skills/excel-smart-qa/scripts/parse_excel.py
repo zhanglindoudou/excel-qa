@@ -24,6 +24,40 @@ import pandas as pd
 from scripts import common
 
 MAX_PARSE_ENUM_VALUES = 200  # 字段枚举值注入上限(与 render_assets 对齐;全列去重完整,仅截断)
+ENUM_JUDGE_LIMIT = 100  # 枚举判定阈值: 文本字段 unique_count<=100 视为可枚举,否则自由文本
+FREE_TEXT_ENUM_PREVIEW = 50  # free_text 字段枚举值示例上限(排序后仅取前 50)
+
+# 无效值识别（通用，不针对任何表）：状态类枚举中语义明确否定的值。
+# 仅强否定词族——弱词（关闭/终止/过期等正常终态）不识别，避免误排。
+_INVALID_VALUE_WORDS = (
+    "取消", "删除", "作废", "失效", "失败", "拒绝", "退货", "撤销", "拒付", "吊销", "注销",
+    "canceled", "cancelled", "deleted", "invalid", "failed", "returned",
+    "void", "rejected",
+)
+# 前缀例外：未/非/待/在 开头不算无效（未取消=有效、待审核=处理中、在售=有效）
+_INVALID_EXCLUDE_PREFIXES = ("未", "非", "待", "在")
+
+# 状态类列名词族：只有状态语义的列才做无效值识别。
+# 背景：备注列的「质量问题退货」命中关键词「退货」被误判为无效值，说明书
+# 标注「统计默认排除」导致 LLM 错误过滤——备注/类别等非状态列不得识别。
+_STATUS_COLUMN_WORDS = ("状态", "status", "阶段", "phase", "审核", "审批",
+                        "生命周期", "lifecycle")
+
+
+def _is_status_column(col_name: str) -> bool:
+    """列名是否属于状态语义（通用词族，不针对任何表）。"""
+    low = str(col_name).lower()
+    return any(w in low for w in _STATUS_COLUMN_WORDS)
+
+
+def _is_invalid_value(value) -> bool:
+    """值是否属于「无效」语义（状态枚举的通用语言规律）。"""
+    s = str(value).strip().lower()
+    if not s:
+        return False
+    if any(s.startswith(p) for p in _INVALID_EXCLUDE_PREFIXES):
+        return False
+    return any(w in s for w in _INVALID_VALUE_WORDS)
 
 # 允许的清洗规则白名单（Task 3/4 校验共用）
 ALLOWED_CLEANING_RULES = {
@@ -46,9 +80,15 @@ def _is_empty(v):
 
 
 def _serialize(v):
-    """将单元格值转为 JSON 可序列化形式。"""
+    """将单元格值转为 JSON 可序列化形式（字符串 strip 首尾空格）。
+
+    与入库 strip（load_to_db._adapt_value）两端统一：'L360M(X52M) ' 与
+    'L360M(X52M)' 合并为同一枚举值，避免 = 精确匹配漏数据。
+    """
     if isinstance(v, (datetime, date)):
         return v.isoformat()
+    if isinstance(v, str):
+        return v.strip()
     return v
 
 
@@ -79,6 +119,18 @@ def _infer_type(values):
         if counts[t] == nonempty:
             return t
     return "mixed"
+
+
+def _judge_enum(field_type, unique_count):
+    """字段枚举判定：enum|free_text|skip。
+
+    - text 且 unique_count<=100 → enum（可完整枚举）
+    - text 且 unique_count>100 → free_text（取值多, 仅示例）
+    - 其他类型(number/date/bool 等) → skip（不产出枚举值）
+    """
+    if field_type == "text":
+        return "enum" if unique_count <= ENUM_JUDGE_LIMIT else "free_text"
+    return "skip"
 
 
 def _header_heuristic(matrix):
@@ -137,7 +189,11 @@ def _header_heuristic(matrix):
             total += sum(1 for c in r if not _is_empty(c))
         return total
 
-    selected = max(candidates, key=_data_completeness)
+    # 主序：表头特征分（likeness）——真实表头的值几乎不在下方重复（≈1.0），
+    # 半行说明/枚举说明行（如「所属主体: 中石化,中石油…」）likeness 显著更低。
+    # 决胜：数据完整性——likeness 相同时（如真实表头与其下方数据行），
+    # 靠上的候选包含更多后续数据（含真表头行自身），完整性更高者胜出。
+    selected = max(candidates, key=lambda i: (_header_likeness(i), _data_completeness(i)))
     return selected, candidates
 
 
@@ -184,18 +240,35 @@ def _build_sheet(name, matrix, merged_ranges):
             for v in nonempty_values
             if isinstance(v, (int, float)) and not isinstance(v, bool)
         ]
+        unique_vals = sorted({_serialize(v) for v in nonempty_values}, key=str)
+        field_type = _infer_type(values)
+        unique_count = len(unique_vals)
+        judgement = _judge_enum(field_type, unique_count)
+        # 枚举值按判定输出: enum 完整注入(≤100 不触发 200 截断);
+        # free_text 排序后取前 50 示例; skip 清空(数字/日期等不再注入截断枚举)
+        if judgement == "enum":
+            enum_values = unique_vals[:MAX_PARSE_ENUM_VALUES] if unique_vals else None
+        elif judgement == "free_text":
+            enum_values = unique_vals[:FREE_TEXT_ENUM_PREVIEW]
+        else:
+            enum_values = []
         fields[col["name"]] = {
-            "type": _infer_type(values),
+            "type": field_type,
             "samples": [_serialize(v) for v in nonempty_values[:3]],
             "null_rate": round(
                 sum(1 for v in values if _is_empty(v)) / len(values), 4
             ) if values else 1.0,
-            "unique_count": len({_serialize(v) for v in nonempty_values}),
+            "unique_count": unique_count,
             "min": min(numeric_values) if numeric_values else None,
             "max": max(numeric_values) if numeric_values else None,
-            "枚举值": sorted({_serialize(v) for v in nonempty_values}, key=str)[:MAX_PARSE_ENUM_VALUES]
-            if 0 < len({_serialize(v) for v in nonempty_values})
-            else None,
+            "枚举判定": judgement,
+            "含空值": any(_is_empty(v) for v in values),
+            "枚举值": enum_values,
+            # 无效值识别（仅状态类枚举字段有意义）：状态列的否定语义值，
+            # 供说明书标注「统计默认排除」与 SQL 生成按标注过滤；
+            # 备注/类别等非状态列不做识别（防备注值被误当无效状态过滤）
+            "无效值": [v for v in unique_vals if _is_invalid_value(v)]
+            if judgement == "enum" and _is_status_column(col["name"]) else [],
         }
 
     # 数据区域（1-based 坐标）

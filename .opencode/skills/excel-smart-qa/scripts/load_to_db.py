@@ -11,6 +11,7 @@ columns[].源列 从 Excel 读取数据并 INSERT。全部确定性处理，无 
 
 import argparse
 import os
+import re
 import sqlite3
 import sys
 from collections import Counter
@@ -29,6 +30,9 @@ def _adapt_value(v, field_name, field_type):
     """按库字段类型适配 Excel 单元格值。"""
     if v is None or (isinstance(v, str) and v.strip() == ""):
         return None
+    if field_type == "VARCHAR" and isinstance(v, str):
+        # 文本值 strip 首尾空格（对齐已 strip 的枚举值，精确匹配不漏数据）
+        return v.strip()
     if field_type == "VARCHAR" and isinstance(v, (int, float)) and not isinstance(v, bool):
         # 数字年份等转字符串（如 2026 -> "2026"）
         return str(int(v)) if float(v).is_integer() else str(v)
@@ -480,6 +484,74 @@ def _unpivot_rows(excel_path, table_name, table_def):
     return rows, field_order, None
 
 
+def _strip_column_constraint(create_sql, col_name):
+    """从 CREATE TABLE 语句中移除指定列的列级 PRIMARY KEY / UNIQUE 约束。
+
+    列定义形如 `pipeline_name VARCHAR(100) PRIMARY KEY`、`name VARCHAR(50) UNIQUE`，
+    替换为去掉尾部约束关键字的版本。未匹配到（约束已不存在）时原样返回。
+    """
+    esc = re.escape(col_name)
+    pattern = re.compile(
+        r'("?' + esc + r'"?\s+[^,]+?)\s+(PRIMARY KEY|UNIQUE)(?=\s*,|\s*\)|\s*$)',
+        re.IGNORECASE,
+    )
+    return pattern.sub(r"\1", create_sql)
+
+
+def _demote_nonunique_constraints(create_sql, table, field_order, batches):
+    """主键/UNIQUE 列在数据中不唯一时，从建表 SQL 回退该约束。
+
+    背景：LLM 生成 schema 常把名称类列标为主键（如「管线名称」），真实数据
+    可能同一名称多段重复（如同一管道多段记录），INSERT 触发 duplicate key
+    导致整批入库中止。回退后列定义保留，仅去掉 PRIMARY KEY/UNIQUE。
+
+    判定规则：
+    - 只检查 schema 中 主键=true 或 索引=unique 的列
+    - 主键列（隐式 NOT NULL）：存在 NULL 值或重复值即回退
+    - UNIQUE 列：仅重复值回退（PG 中 UNIQUE 允许多个 NULL）
+    - 任一行触发即回退该列约束
+
+    Args:
+        create_sql: 原始 CREATE TABLE 语句（已 qualify）
+        table: 表定义（含 columns）
+        field_order: 字段顺序（与 batches 行对齐）
+        batches: 待插入数据行
+
+    Returns:
+        str: 回退后的 create_sql（无约束冲突时原样返回）
+    """
+    constrained = [
+        c["字段名"] for c in table.get("columns", [])
+        if c.get("主键") or c.get("索引") == "unique"
+    ]
+    demoted = False
+    for col in constrained:
+        if col not in field_order:
+            continue
+        idx = field_order.index(col)
+        is_pk = bool(next(
+            (c.get("主键") for c in table.get("columns", [])
+             if c.get("字段名") == col), False))
+        seen = set()
+        for row in batches:
+            v = row[idx]
+            if v is None:
+                # 主键隐式 NOT NULL：NULL 值必致 INSERT 失败，直接回退
+                if is_pk:
+                    create_sql = _strip_column_constraint(create_sql, col)
+                    demoted = True
+                    break
+                continue
+            if v in seen:
+                create_sql = _strip_column_constraint(create_sql, col)
+                demoted = True
+                break
+            seen.add(v)
+    if demoted:
+        print("  警告: 约束列存在重复/NULL 数据，已回退建表约束（PRIMARY KEY/UNIQUE）")
+    return create_sql
+
+
 def load_postgres(schema_path, excel_path, dataset, params, dataset_name=None):
     """多表入库 PostgreSQL：DROP→CREATE→索引→INSERT→回读统计。返回统计 dict。
 
@@ -499,8 +571,6 @@ def load_postgres(schema_path, excel_path, dataset, params, dataset_name=None):
         for table in schema["tables"]:
             table_name = table["表名"]
             create_sql = db_utils.qualify_create_sql(table["create_sql"], schema_name)
-            cur.execute(f'DROP TABLE IF EXISTS "{schema_name}"."{table_name}"')
-            cur.execute(create_sql)
 
             # ── 透视表展开路径（仅当 schema 显式指定 unpivot 时触发）──
             unpivot = table.get("unpivot")
@@ -524,6 +594,13 @@ def load_postgres(schema_path, excel_path, dataset, params, dataset_name=None):
                         fname, ftype = field_map[src]
                         adapted.append(_adapt_value(val, fname, ftype))
                     batches.append(adapted)
+
+            # 约束降级：主键/UNIQUE 列数据不唯一时回退（防 duplicate key 整批中止）
+            create_sql = _demote_nonunique_constraints(
+                create_sql, table, field_order, batches)
+
+            cur.execute(f'DROP TABLE IF EXISTS "{schema_name}"."{table_name}"')
+            cur.execute(create_sql)
 
             if batches:
                 placeholders = ",".join(["%s"] * len(batches[0]))

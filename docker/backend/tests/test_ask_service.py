@@ -103,6 +103,52 @@ def test_run_ask_explicit_dataset():
             p.stop()
 
 
+def test_run_ask_explicit_dataset_skips_retrieval():
+    """dataset 指定走直连：跳过检索/精排，保留改写（实体提取），直接用说明书生成 SQL。
+
+    背景：前端选数据集后不再需要 RAG 检索——候选/说明书/SQL 全部围绕
+    指定数据集，杜绝跨数据集串扰且省时；改写保留是为了提取核心实体词
+    （供 SQL 生成注入「必须过滤」要求）。
+    """
+    from app import ask_service
+
+    patches = [
+        mock.patch("scripts.rag_pipeline.rewrite_query",
+                   return_value="网络设备经营情况"),
+        mock.patch("scripts.rag_pipeline.retrieve_top5",
+                   side_effect=AssertionError("直连不应检索")),
+        mock.patch("scripts.rag_pipeline.rerank_top1",
+                   side_effect=AssertionError("直连不应精排")),
+        mock.patch("app.ask_service._fetch_dataset_meta",
+                   return_value={"dataset_id": "demo", "topic": "测试数据集",
+                                 "source_excel": "demo.xlsx"}),
+        mock.patch("app.ask_service._tables_from_schema_json",
+                   return_value=["orders"]),
+        mock.patch("scripts.rag_pipeline.locate_spec", return_value="# spec"),
+        mock.patch("scripts.rag_pipeline.generate_sql", return_value="SELECT 1"),
+        mock.patch("scripts.rag_pipeline.execute_query",
+                   return_value=(["col"], [("v",)])),
+        mock.patch("scripts.rag_pipeline.summarize_answer",
+                   return_value="直连回答"),
+    ]
+    for p in patches:
+        p.start()
+    try:
+        store = mock.Mock()
+        run_ask("tid_direct", "问题", "demo", store)
+    finally:
+        for p in patches:
+            p.stop()
+
+    # locate_spec 以空候选 + 指定 schema 直连调用
+    locate_calls = [c for c in store.update.call_args_list
+                    if c.kwargs.get("artifacts")]
+    assert locate_calls, "应有 done artifacts"
+    arts = locate_calls[-1].kwargs["artifacts"]
+    assert arts["answer"] == "直连回答"
+    assert arts["dataset_id"] == "demo"
+
+
 def test_run_ask_failure_captures_error():
     """rag_pipeline 抛异常时 store.update 记录 error。"""
     with mock.patch("scripts.rag_pipeline.rewrite_query",
@@ -137,7 +183,7 @@ def test_run_ask_empty_rows_with_evidence_retries():
         mock.patch("scripts.rag_pipeline.execute_query",
                    side_effect=[(["col1"], []), (["col1"], rows2)]),
     ]
-    store = TaskStore("redis://localhost:6379/15")
+    store = TaskStore(os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15"))
     with mock.patch.object(store, "_broadcast", lambda rec: None):
         tid = store.create("ask")
         with _patching(patches):
@@ -162,7 +208,7 @@ def test_run_ask_empty_rows_no_evidence_no_retry():
         mock.patch("scripts.rag_pipeline.gate_empty_result", side_effect=fake_gate),
         mock.patch("scripts.rag_pipeline.regenerate_sql_with_values", regen),
     ]
-    store = TaskStore("redis://localhost:6379/15")
+    store = TaskStore(os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15"))
     with mock.patch.object(store, "_broadcast", lambda rec: None):
         tid = store.create("ask")
         with ExitStack() as st:
@@ -189,7 +235,7 @@ def test_run_ask_empty_rows_retry_still_empty_keeps_markers():
         mock.patch("scripts.rag_pipeline.execute_query",
                    side_effect=[(["col1"], []), (["col1"], [])]),  # 首次与重试都空
     ]
-    store = TaskStore("redis://localhost:6379/15")
+    store = TaskStore(os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15"))
     with mock.patch.object(store, "_broadcast", lambda rec: None):
         tid = store.create("ask")
         with _patching(patches):
@@ -245,7 +291,7 @@ def test_run_ask_multi_schema_retry_sets_meta():
         mock.patch("scripts.rag_pipeline.regenerate_sql_with_values",
                    return_value=fake_sql2),
     ]
-    store = TaskStore("redis://localhost:6379/15")
+    store = TaskStore(os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15"))
     with mock.patch.object(store, "_broadcast", lambda rec: None):
         tid = store.create("ask")
         with _patching(patches):
@@ -271,7 +317,7 @@ def test_run_ask_multi_schema_no_retry_meta_false():
         mock.patch("scripts.rag_pipeline.gate_empty_result", return_value=(False, {})),
         mock.patch("scripts.rag_pipeline.regenerate_sql_with_values", regen),
     ]
-    store = TaskStore("redis://localhost:6379/15")
+    store = TaskStore(os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15"))
     with mock.patch.object(store, "_broadcast", lambda rec: None):
         tid = store.create("ask")
         with _patching(patches):
@@ -297,7 +343,7 @@ def test_run_ask_success_artifacts_contain_tables():
         sql='SELECT * FROM "pipeline_mileage"."mileage"',
         columns=["col1"], rows=[("v1",)],
     )
-    store = TaskStore("redis://localhost:6379/15")
+    store = TaskStore(os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15"))
     with mock.patch.object(store, "_broadcast", lambda rec: None):
         tid = store.create("ask")
         with _patching(patches):
@@ -317,7 +363,7 @@ def test_run_ask_empty_rows_artifacts_contain_tables():
     ) + [
         mock.patch("scripts.rag_pipeline.gate_empty_result", return_value=(False, {})),
     ]
-    store = TaskStore("redis://localhost:6379/15")
+    store = TaskStore(os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15"))
     with mock.patch.object(store, "_broadcast", lambda rec: None):
         tid = store.create("ask")
         with _patching(patches):
@@ -342,7 +388,7 @@ def test_run_ask_multi_schema_artifacts_contain_main_sql_tables():
                    return_value=(["col1"], [("v", 1)])),
         mock.patch("scripts.rag_pipeline.gate_empty_result", return_value=(False, {})),
     ]
-    store = TaskStore("redis://localhost:6379/15")
+    store = TaskStore(os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15"))
     with mock.patch.object(store, "_broadcast", lambda rec: None):
         tid = store.create("ask")
         with _patching(patches):
@@ -350,3 +396,43 @@ def test_run_ask_multi_schema_artifacts_contain_main_sql_tables():
     rec = store.get(tid)
     assert rec["status"] == "success"
     assert rec["artifacts"]["tables"] == ["t"]
+
+
+def test_run_ask_generate_sql_uses_original_question():
+    """generate_sql 必须使用用户原始问题（而非改写扩写文本）。
+
+    背景：rewrite 为检索做同义词扩写（网络设备→通信设备/数据通信产品），
+    扩写文本污染 SQL 生成导致 LLM 用不存在的枚举值过滤。
+    """
+    from app import ask_service
+
+    captured = {}
+    patches = [
+        mock.patch("scripts.rag_pipeline.rewrite_query",
+                   return_value="2026年上半年网络设备通信设备经营情况分析收入毛利地区目标完成率"),
+        mock.patch("scripts.rag_pipeline.retrieve_top5",
+                   side_effect=AssertionError("直连不应检索")),
+        mock.patch("scripts.rag_pipeline.rerank_top1",
+                   side_effect=AssertionError("直连不应精排")),
+        mock.patch("app.ask_service._fetch_dataset_meta",
+                   return_value={"dataset_id": "demo", "topic": "t", "source_excel": "x.xlsx"}),
+        mock.patch("app.ask_service._tables_from_schema_json", return_value=["orders"]),
+        mock.patch("scripts.rag_pipeline.locate_spec", return_value="# spec"),
+    ]
+    def _fake_generate_sql(question, spec, task_id, llm_cfg, **kw):
+        captured["question"] = question
+        return "SELECT 1"
+    patches.append(mock.patch("scripts.rag_pipeline.generate_sql", side_effect=_fake_generate_sql))
+    patches.append(mock.patch("scripts.rag_pipeline.execute_query",
+                              return_value=(["c"], [("v",)])))
+    patches.append(mock.patch("scripts.rag_pipeline.summarize_answer", return_value="答"))
+    for p in patches:
+        p.start()
+    try:
+        store = mock.Mock()
+        run_ask("tid_q", "请分析2026年上半年网络设备经营情况", "demo", store)
+    finally:
+        for p in patches:
+            p.stop()
+
+    assert captured["question"] == "请分析2026年上半年网络设备经营情况"

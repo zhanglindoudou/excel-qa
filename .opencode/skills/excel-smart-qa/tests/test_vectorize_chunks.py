@@ -408,3 +408,117 @@ def test_vectorize_default_assets_dir_without_override(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError) as excinfo:
         vectorize_chunks.vectorize("no_such_ds", args)
     assert "data/knowledge-assets/no_such_ds" in str(excinfo.value)
+
+
+# ---- 向量化文本拼接「可回答问题」----
+
+def test_vectorize_appends_answerable_questions(monkeypatch, tmp_path):
+    """chunk 带「可回答问题」数组 → embedding 文本拼接问题原文。
+
+    背景：chunk.json 的「可回答问题」是用户 query 的天然形态，此前未参与
+    向量化，导致检索时仅靠「内容」匹配。拼接后提升 query 命中率。
+    """
+    base = _build_assets_dir(
+        tmp_path, "qa_ds",
+        chunks_data={"总览": {"topic": "总览", "标题": "总览",
+                              "内容": "LNG接收站进口量预测数据覆盖11省",
+                              "可回答问题": [
+                                  "2026年哪个接收站进口量最大",
+                                  "各省份LNG进口量是多少",
+                                  "进口量排名前10的接收站",
+                              ]}},
+    )
+    conn = FakeConn()
+    monkeypatch.setattr(vectorize_chunks.db_utils, "connect", lambda params: conn)
+
+    embedded_texts = []
+    def _capture(text, url, model):
+        embedded_texts.append(text)
+        return _fake_embedding(text)
+    monkeypatch.setattr(vectorize_chunks, "call_embedding", _capture)
+
+    args = mock.Mock()
+    args.assets_dir = str(base)
+    args.dataset = "qa_ds"
+    args.embed_url = "http://localhost:8006"
+    args.model = "gemma3:4b"
+    args.dim = 768
+    args.database = "excel_qa"
+    args.host = "localhost"
+    args.port = "5432"
+    args.user = "postgres"
+    args.password = ""
+
+    count = vectorize_chunks.vectorize("qa_ds", args)
+    assert count == 1
+    assert len(embedded_texts) == 1
+    assert "LNG接收站进口量预测数据覆盖11省" in embedded_texts[0]
+    assert "哪个接收站进口量最大" in embedded_texts[0]
+    assert "进口量排名前10的接收站" in embedded_texts[0]
+
+
+def test_vectorize_without_answerable_questions(monkeypatch, tmp_path):
+    """chunk 无「可回答问题」字段 → 只编码「内容」，行为不变。"""
+    base = _build_assets_dir(
+        tmp_path, "noqa_ds",
+        chunks_data={"T1": {"topic": "T1", "标题": "T1", "内容": "管道总里程为 15000 公里"}},
+    )
+    conn = FakeConn()
+    monkeypatch.setattr(vectorize_chunks.db_utils, "connect", lambda params: conn)
+
+    embedded_texts = []
+    def _capture(text, url, model):
+        embedded_texts.append(text)
+        return _fake_embedding(text)
+    monkeypatch.setattr(vectorize_chunks, "call_embedding", _capture)
+
+    args = mock.Mock()
+    args.assets_dir = str(base)
+    args.dataset = "noqa_ds"
+    args.embed_url = "http://localhost:8006"
+    args.model = "gemma3:4b"
+    args.dim = 768
+    args.database = "excel_qa"
+    args.host = "localhost"
+    args.port = "5432"
+    args.user = "postgres"
+    args.password = ""
+
+    vectorize_chunks.vectorize("noqa_ds", args)
+    # 主流程对内容加 topic 前缀（既有行为），无「可回答问题」时不含问题拼接
+    assert embedded_texts == ["T1 管道总里程为 15000 公里"]
+
+
+def test_vectorize_answerable_questions_wrong_type(monkeypatch, tmp_path):
+    """「可回答问题」为字符串/空数组等异常形态 → 不崩溃，只编码内容。"""
+    base = _build_assets_dir(
+        tmp_path, "badqa_ds",
+        chunks_data={"T1": {"topic": "T1", "标题": "T1", "内容": "内容A",
+                            "可回答问题": "不是数组"},
+                     "T2": {"topic": "T2", "标题": "T2", "内容": "内容B",
+                            "可回答问题": []}},
+    )
+    conn = FakeConn()
+    monkeypatch.setattr(vectorize_chunks.db_utils, "connect", lambda params: conn)
+
+    embedded_texts = []
+    def _capture(text, url, model):
+        embedded_texts.append(text)
+        return _fake_embedding(text)
+    monkeypatch.setattr(vectorize_chunks, "call_embedding", _capture)
+
+    args = mock.Mock()
+    args.assets_dir = str(base)
+    args.dataset = "badqa_ds"
+    args.embed_url = "http://localhost:8006"
+    args.model = "gemma3:4b"
+    args.dim = 768
+    args.database = "excel_qa"
+    args.host = "localhost"
+    args.port = "5432"
+    args.user = "postgres"
+    args.password = ""
+
+    count = vectorize_chunks.vectorize("badqa_ds", args)
+    assert count == 2
+    assert embedded_texts == ["T1 内容A", "T2 内容B"]

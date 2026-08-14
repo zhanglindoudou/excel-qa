@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """阶段四 知识资产生成渲染的测试（TDD Task 5）。"""
+import copy
 import json
 import os
 import sys
@@ -192,6 +193,7 @@ def test_rendered_output_layout(tmp_path):
 def test_render_with_uuid_name_and_chinese_dataset_name(tmp_path):
     """--name 传 uuid（目录），--dataset-name 传中文名（展示）：
     说明书「数据集」标题/database_name/索引「数据集」为中文名；dataset_id 为 uuid。
+    说明书数据集区同时自述 schema uuid（LLM 写 SQL 的字典必须自包含）。
     """
     out = tmp_path / "output"
     uuid_name = "3f9a8fe712c24e79"
@@ -199,11 +201,10 @@ def test_render_with_uuid_name_and_chinese_dataset_name(tmp_path):
                          str(out), uuid_name, dataset_name="管道里程")
     ds_dir = out / uuid_name
     assert ds_dir.is_dir()  # 输出目录用 uuid
-    # 说明书「数据集」标题为中文名
+    # 说明书「数据集」标题为中文名 + schema uuid 自述
     md = (ds_dir / "database-spec.md").read_text(encoding="utf-8")
     assert "中文名：管道里程" in md
-    dataset_section = md.split("## 数据集 / Dataset", 1)[1].split("## 整体说明", 1)[0]
-    assert uuid_name not in dataset_section  # 展示名区不得出现 uuid
+    assert f"数据集ID（schema）：{uuid_name}" in md
     # database_name 为中文名
     schema = json.loads((ds_dir / "database_schema.json").read_text(encoding="utf-8"))
     assert schema["database_name"] == "管道里程"
@@ -467,3 +468,202 @@ def test_spec_md_truncation_marker():
     assert "仅展示前200" in md
     assert "共210个" in md
     assert "可能不全" in md
+
+
+# ---- 可回答问题透传（向量化拼接前置字段，2026-08-14）----
+
+def test_render_chunk_json_keeps_answerable_questions(tmp_path):
+    """chunk.json 渲染必须保留「可回答问题」字段（向量化拼接用）。
+
+    背景：chunk 生成提示词已要求「可回答问题」必填 2-3 条（用户 query 天然
+    形态，向量化时拼接进 embedding 文本），但 _clean_chunk_meta 写死字段
+    集合将其丢弃，导致拼接逻辑空转。
+    """
+    import copy
+
+    a2 = copy.deepcopy(_analysis2())
+    a2["检索Chunk"][0]["可回答问题"] = [
+        "2026年哪个地区运量最大",
+        "运量排名前10的地区是哪些",
+    ]
+    out_dir = tmp_path / "output"
+    render_assets.render(_structure(), _analysis1(), a2, str(out_dir), "数据集A")
+
+    chunk = json.loads((out_dir / "数据集A" / "chunks" / "运量概览" / "chunk.json")
+                       .read_text(encoding="utf-8"))
+    assert chunk["可回答问题"] == [
+        "2026年哪个地区运量最大",
+        "运量排名前10的地区是哪些",
+    ]
+
+
+def test_render_chunk_json_answerable_absent_ok(tmp_path):
+    """无「可回答问题」字段的旧 chunk → 渲染不崩溃、不伪造字段。"""
+    chunk = render_assets._clean_chunk_meta(
+        {"topic": "t", "标题": "h", "内容": "c", "用途说明": "u"}, "x.xlsx")
+    assert chunk["topic"] == "t"
+    assert "可回答问题" not in chunk
+
+
+# ---- 说明书自包含 schema uuid（LLM 写 SQL 的数据库字典，2026-08-14）----
+
+def test_render_spec_md_contains_dataset_id(tmp_path):
+    """说明书必须包含数据集 ID（schema uuid）——LLM 写 SQL 需要它定位表。
+
+    背景：说明书是注入 SQL 生成 prompt 的数据库字典，此前只有中文名，
+    schema 全靠外部注入。字典自述 schema 后 LLM 才能脱离外部拼接写准确
+    的限定 SQL（"schema"."表名"）。
+    """
+    uuid_ds = "2f2e16efda594a8f"
+    out_dir = tmp_path / "output"
+    render_assets.render(_structure(), _analysis1(), _analysis2(),
+                         str(out_dir), uuid_ds, dataset_name="计算机周边设备销售")
+    md = (out_dir / uuid_ds / "database-spec.md").read_text(encoding="utf-8")
+    assert f"- 数据集ID（schema）：{uuid_ds}" in md
+    assert "计算机周边设备销售" in md  # 中文名保留（给人看的展示名）
+
+
+# ---- Task 3 (enum-analysis-plan): 说明书字段标注（「枚举判定」数据驱动，2026-08-14）----
+
+
+def _structure_with_fields(fields):
+    """构造带「枚举判定」的 structure：fields 按 {列名: 字段画像} 传入。"""
+    return {
+        "file": {"path": "t.xlsx", "name": "t.xlsx"},
+        "sheets": [{
+            "name": "主表", "header_row": 1,
+            "columns": [{"name": cname, "col_idx": i} for i, cname in enumerate(fields)],
+            "data_range": {"start_row": 2, "end_row": 3, "start_col": 1, "end_col": len(fields)},
+            "merged_cells": [],
+            "fields": fields,
+        }],
+        "total_rows": 2,
+    }
+
+
+def _field_profile(judgement, ftype="text", values=None, unique_count=None, has_null=False,
+                   samples=None, min=None, max=None, invalid_values=None):
+    """字段画像（键与 parse_excel._build_sheet 产出一致，含「枚举判定」）。"""
+    return {
+        "type": ftype, "samples": samples or [], "null_rate": 0.0,
+        "unique_count": unique_count, "min": min, "max": max,
+        "枚举判定": judgement, "含空值": has_null, "枚举值": values,
+        "无效值": invalid_values or [],
+    }
+
+
+def _a2_for_fields(field_map):
+    """analysis2：字段说明映射 + schema 列（字段名 ↔ 源列 对应 structure 列名）。"""
+    a2 = copy.deepcopy(_analysis2())
+    a2["数据库说明书"]["字段说明与用户说法映射"] = [
+        {"表名": "运量表", "字段名": fn, "字段说明": meta.get("说明", fn),
+         "用户说法": meta.get("用户说法", [fn]), "单位": None}
+        for fn, meta in field_map.items()
+    ]
+    a2["数据库schema与入库材料"]["tables"] = [{
+        "表名": "运量表", "表说明": "各地区运量",
+        "columns": [
+            {"字段名": fn, "字段类型": "VARCHAR", "是否可空": True, "主键": False,
+             "默认值": None, "说明": meta.get("说明", fn), "源列": meta["源列"]}
+            for fn, meta in field_map.items()
+        ],
+        "表关系": [],
+    }]
+    return a2
+
+
+def _render_spec_md_with(structure, a2, tmp_path):
+    """渲染并返回 database-spec.md 内容（字段标注断言语料）。"""
+    out_dir = tmp_path / "output"
+    render_assets.render(structure, _analysis1(), a2, str(out_dir), "数据集A")
+    return (out_dir / "数据集A" / "database-spec.md").read_text(encoding="utf-8")
+
+
+def test_spec_annotation_enum_field(tmp_path):
+    """判定=enum：标注（取值：…，共N个，含空值NULL，用 = / IN）——N=unique_count。"""
+    st = _structure_with_fields({
+        "订单状态": _field_profile("enum", values=["处理中", "已完成"],
+                                   unique_count=2, has_null=True),
+    })
+    a2 = _a2_for_fields({"status": {"源列": "订单状态", "说明": "订单状态"}})
+    md = _render_spec_md_with(st, a2, tmp_path)
+    assert "（取值：处理中、已完成，共2个，含空值NULL，用 = / IN）" in md
+
+
+def test_spec_annotation_free_text_field(tmp_path):
+    """判定=free_text：标注（自由文本：示例…，用 LIKE），示例最多取 5 个。"""
+    values = [f"长文本{i}" for i in range(8)]  # 8 个示例 > 5
+    st = _structure_with_fields({
+        "备注": _field_profile("free_text", values=values, unique_count=8),
+    })
+    a2 = _a2_for_fields({"note": {"源列": "备注", "说明": "备注"}})
+    md = _render_spec_md_with(st, a2, tmp_path)
+    assert "（自由文本：示例长文本0、长文本1、长文本2、长文本3、长文本4，用 LIKE）" in md
+    assert "长文本5" not in md  # 示例不超过 5 个
+
+
+@pytest.mark.parametrize("samples, expected", [
+    (["2026-08-14", "2026-08-15"], "YYYY-MM-DD"),
+    (["2026", "2026"], "YYYY"),
+    (["未知格式"], "未识别格式"),
+])
+def test_spec_annotation_date_format(tmp_path, samples, expected):
+    """判定=skip + type=date：日期格式从 samples 推断；推断不出标「未识别格式」。"""
+    st = _structure_with_fields({
+        "日期": _field_profile("skip", ftype="date", samples=samples),
+    })
+    a2 = _a2_for_fields({"dt": {"源列": "日期", "说明": "日期"}})
+    md = _render_spec_md_with(st, a2, tmp_path)
+    assert f"（日期格式：{expected}）" in md
+
+
+def test_spec_annotation_numeric_no_range(tmp_path):
+    """判定=skip + type=number：不标注数值范围（用户确认不需要取值范围标注）。
+
+    只保留日期时间格式类标注；数字字段的范围对 SQL 生成无指导价值。
+    """
+    st = _structure_with_fields({
+        "单价": _field_profile("skip", ftype="number", min=90, max=120),
+    })
+    a2 = _a2_for_fields({"price": {"源列": "单价", "说明": "单价"}})
+    md = _render_spec_md_with(st, a2, tmp_path)
+    assert "数值范围" not in md
+    assert "90 ~ 120" not in md
+
+
+def test_spec_annotation_no_enum_noise_colname_guess(tmp_path):
+    """列名含「编号」但判定=enum：仍按枚举标注（数据驱动，列名黑名单不再作主判据）。
+
+    旧的 noise_cols 过滤会把「订单编号」直接跳过；数据驱动后只要判定=enum
+    就注入取值标注——验证列名猜测逻辑已废弃。
+    """
+    st = _structure_with_fields({
+        "订单编号": _field_profile("enum", values=["SO001", "SO002"], unique_count=2),
+    })
+    a2 = _a2_for_fields({"order_id": {"源列": "订单编号", "说明": "订单编号"}})
+    md = _render_spec_md_with(st, a2, tmp_path)
+    assert "（取值：SO001、SO002，共2个，用 = / IN）" in md
+
+
+# ---- 无效值标注（状态枚举统计默认排除，2026-08-14）----
+
+def test_spec_annotation_invalid_values(tmp_path):
+    """枚举字段含「无效值」→ 说明书标注无效值 + 统计默认排除。"""
+    st = _structure_with_fields({
+        "订单状态": _field_profile("enum", values=["处理中", "已取消", "已完成", "退货"],
+                                    unique_count=4, invalid_values=["已取消", "退货"]),
+    })
+    a2 = _a2_for_fields({"order_status": {"源列": "订单状态", "说明": "订单状态"}})
+    md = _render_spec_md_with(st, a2, tmp_path)
+    assert "无效值：已取消、退货" in md
+    assert "统计默认排除" in md
+
+
+def test_spec_annotation_no_invalid_values(tmp_path):
+    """无无效值 → 不标注无效值段。"""
+    st = _structure_with_fields({
+        "等级": _field_profile("enum", values=["主干层", "干线层"], unique_count=2),
+    })
+    a2 = _a2_for_fields({"level": {"源列": "等级", "说明": "等级"}})
+    md = _render_spec_md_with(st, a2, tmp_path)
+    assert "无效值" not in md

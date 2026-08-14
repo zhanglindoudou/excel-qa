@@ -350,3 +350,220 @@ def test_load_postgres_skips_summary_rows(monkeypatch, tmp_path):
     provinces = [r[0] for r in rows]
     assert provinces == ["北京", "上海", "广州"], f"provinces: {provinces}"
     assert stats["tables"]["管道里程明细"]["inserted"] == 3
+
+
+# ---- 约束降级：主键/唯一列在数据中不唯一（天然气管线入库失败复现）----
+
+def test_duplicate_primary_key_demoted(monkeypatch, tmp_path):
+    """主键列数据不唯一（如管线名称多段）→ 建表时回退 PRIMARY KEY，入库成功。
+
+    复现「全国已建及规划天然气管线信息表.xlsx」落地失败：
+    schema 把「管线名称」标为主键，但同一条管道（如中俄东线）有 11 段记录，
+    INSERT 触发 duplicate key → 整批入库中止。
+    """
+    schema = {
+        "tables": [{
+            "表名": "gas_pipeline_info",
+            "create_sql": (
+                'CREATE TABLE IF NOT EXISTS gas_pipeline_info '
+                '(pipeline_name VARCHAR(100) PRIMARY KEY, length_km DECIMAL);'
+            ),
+            "columns": [
+                {"字段名": "pipeline_name", "字段类型": "VARCHAR", "源列": "管线名称", "主键": True},
+                {"字段名": "length_km", "字段类型": "DECIMAL", "源列": "管线长度（公里）"},
+            ],
+        }],
+        "索引语句": [],
+    }
+    schema_path = tmp_path / "database_schema.json"
+    schema_path.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
+    excel_path = _write_real_xlsx(tmp_path, {
+        "管线信息": [
+            ["管线名称", "管线长度（公里）"],
+            ["中俄东线天然气管道", 1110],
+            ["中俄东线天然气管道", 1061.11],  # 重复主键
+            ["丁山页岩气外输管道", 32.1],
+        ],
+    })
+
+    conn = FakeConn()
+    monkeypatch.setattr(db_utils, "ensure_database", lambda params: None)
+    monkeypatch.setattr(db_utils, "connect", lambda params: conn)
+
+    stats = load_to_db.load_postgres(str(schema_path), excel_path, "gas_ds",
+                                     {"database": "excel_qa", "host": "h"})
+
+    assert stats["tables"]["gas_pipeline_info"]["inserted"] == 3
+
+    # 建表 SQL 必须回退 PRIMARY KEY（否则重复主键必然冲突）
+    create_sqls = [c[0] for c in conn.cursor_.calls if "CREATE TABLE" in c[0]]
+    assert create_sqls, "未执行建表"
+    assert "PRIMARY KEY" not in create_sqls[0], f"主键应被回退: {create_sqls[0]}"
+
+
+def test_unique_primary_key_kept(monkeypatch, tmp_path):
+    """主键列数据唯一 → 保留 PRIMARY KEY 约束（不误伤正常数据）。"""
+    schema = {
+        "tables": [{
+            "表名": "station",
+            "create_sql": (
+                'CREATE TABLE IF NOT EXISTS station '
+                '(station_id VARCHAR(20) PRIMARY KEY, name VARCHAR(50));'
+            ),
+            "columns": [
+                {"字段名": "station_id", "字段类型": "VARCHAR", "源列": "站点编号", "主键": True},
+                {"字段名": "name", "字段类型": "VARCHAR", "源列": "站点名称"},
+            ],
+        }],
+        "索引语句": [],
+    }
+    schema_path = tmp_path / "database_schema.json"
+    schema_path.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
+    excel_path = _write_real_xlsx(tmp_path, {
+        "站点": [
+            ["站点编号", "站点名称"],
+            ["S001", "大鹏站"],
+            ["S002", "如东站"],
+        ],
+    })
+
+    conn = FakeConn()
+    monkeypatch.setattr(db_utils, "ensure_database", lambda params: None)
+    monkeypatch.setattr(db_utils, "connect", lambda params: conn)
+
+    stats = load_to_db.load_postgres(str(schema_path), excel_path, "station_ds",
+                                     {"database": "excel_qa", "host": "h"})
+    assert stats["tables"]["station"]["inserted"] == 2
+    create_sqls = [c[0] for c in conn.cursor_.calls if "CREATE TABLE" in c[0]]
+    assert "PRIMARY KEY" in create_sqls[0]
+
+
+def test_unique_index_demoted(monkeypatch, tmp_path):
+    """索引=unique 列数据重复 → 建表时回退 UNIQUE 约束。"""
+    schema = {
+        "tables": [{
+            "表名": "t",
+            "create_sql": (
+                'CREATE TABLE IF NOT EXISTS t (name VARCHAR(50) UNIQUE, v INT);'
+            ),
+            "columns": [
+                {"字段名": "name", "字段类型": "VARCHAR", "源列": "名称", "索引": "unique"},
+                {"字段名": "v", "字段类型": "INT", "源列": "值"},
+            ],
+        }],
+        "索引语句": [],
+    }
+    schema_path = tmp_path / "database_schema.json"
+    schema_path.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
+    excel_path = _write_real_xlsx(tmp_path, {
+        "t": [
+            ["名称", "值"],
+            ["A", 1],
+            ["A", 2],
+        ],
+    })
+
+    conn = FakeConn()
+    monkeypatch.setattr(db_utils, "ensure_database", lambda params: None)
+    monkeypatch.setattr(db_utils, "connect", lambda params: conn)
+
+    stats = load_to_db.load_postgres(str(schema_path), excel_path, "t_ds",
+                                     {"database": "excel_qa", "host": "h"})
+    assert stats["tables"]["t"]["inserted"] == 2
+    create_sqls = [c[0] for c in conn.cursor_.calls if "CREATE TABLE" in c[0]]
+    assert "UNIQUE" not in create_sqls[0]
+
+
+def test_primary_key_with_null_demoted():
+    """主键列含 NULL → 回退 PRIMARY KEY（主键隐式 NOT NULL 必致 INSERT 失败）。"""
+    table = {
+        "columns": [
+            {"字段名": "name", "字段类型": "VARCHAR", "源列": "名称", "主键": True},
+            {"字段名": "v", "字段类型": "INT", "源列": "值"},
+        ],
+    }
+    sql = 'CREATE TABLE IF NOT EXISTS t (name VARCHAR(50) PRIMARY KEY, v INT);'
+    result = load_to_db._demote_nonunique_constraints(
+        sql, table, ["name", "v"], [["A", 1], [None, 2], [None, 3]])
+    assert "PRIMARY KEY" not in result
+    assert "name VARCHAR(50)" in result
+
+
+def test_unique_index_null_kept():
+    """UNIQUE 列含 NULL → 不降级（PG 允许多个 NULL），仅重复值回退。"""
+    table = {
+        "columns": [
+            {"字段名": "name", "字段类型": "VARCHAR", "源列": "名称", "索引": "unique"},
+            {"字段名": "v", "字段类型": "INT", "源列": "值"},
+        ],
+    }
+    sql = 'CREATE TABLE IF NOT EXISTS t (name VARCHAR(50) UNIQUE, v INT);'
+    result = load_to_db._demote_nonunique_constraints(
+        sql, table, ["name", "v"], [["A", 1], [None, 2], [None, 3]])
+    assert "UNIQUE" in result  # NULL 不触发
+    result2 = load_to_db._demote_nonunique_constraints(
+        sql, table, ["name", "v"], [["A", 1], ["A", 2], [None, 3]])
+    assert "UNIQUE" not in result2  # 重复触发
+
+
+# ---- 入库文本 strip：VARCHAR 文本去首尾空格（对齐已 strip 的枚举值，精确匹配不漏数据）----
+
+def test_varchar_values_stripped_on_insert(monkeypatch, tmp_path):
+    """VARCHAR 文本值带前后空格 → 入库前 strip。
+
+    单测 _adapt_value + 走 load_postgres 全链路（_ParamsCursor 捕获
+    executemany 参数断言插入值无空格）。
+    """
+    # 单测 _adapt_value
+    assert load_to_db._adapt_value(" 带空格 ", "pipe_material", "VARCHAR") == "带空格"
+    assert load_to_db._adapt_value("L360M(X52M) ", "pipe_material", "VARCHAR") == "L360M(X52M)"
+    assert load_to_db._adapt_value("\t中俄东线\t", "pipeline_name", "VARCHAR") == "中俄东线"
+
+    # 全链路：Excel 值带尾随空格，executemany 参数应为 strip 后的值
+    schema = {
+        "tables": [{
+            "表名": "管道里程明细",
+            "create_sql": (
+                'CREATE TABLE IF NOT EXISTS 管道里程明细 '
+                '(管线名称 VARCHAR(100), 管材 VARCHAR(50), 管线长度（公里） DECIMAL);'
+            ),
+            "columns": [
+                {"字段名": "管线名称", "字段类型": "VARCHAR", "源列": "管线名称"},
+                {"字段名": "管材", "字段类型": "VARCHAR", "源列": "管材"},
+                {"字段名": "管线长度（公里）", "字段类型": "DECIMAL", "源列": "管线长度（公里）"},
+            ],
+        }],
+        "索引语句": [],
+    }
+    schema_path = tmp_path / "database_schema.json"
+    schema_path.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
+    excel_path = _write_real_xlsx(tmp_path, {
+        "管线信息": [
+            ["管线名称", "管材", "管线长度（公里）"],
+            [" 中俄东线 ", " L360M(X52M) ", 1061.11],
+        ],
+    })
+
+    cursor = _ParamsCursor()
+    conn = FakeConn()
+    conn.cursor_ = cursor
+    monkeypatch.setattr(db_utils, "ensure_database", lambda params: None)
+    monkeypatch.setattr(db_utils, "connect", lambda params: conn)
+
+    load_to_db.load_postgres(str(schema_path), excel_path, "pipeline_ds",
+                             {"database": "excel_qa", "host": "h"})
+
+    rows = [p for name, p in cursor.exec_params if name == "管道里程明细"][0]
+    assert rows == [["中俄东线", "L360M(X52M)", 1061.11]], f"插入值应已 strip: {rows}"
+
+
+def test_blank_string_still_none():
+    """空白串仍转 None（原有行为不破坏，strip 后不会出现空串入库）。"""
+    assert load_to_db._adapt_value("   ", "x", "VARCHAR") is None
+    assert load_to_db._adapt_value(" \t ", "x", "VARCHAR") is None
+
+
+def test_numeric_value_unaffected():
+    """数字值不受 strip 影响：DECIMAL 原样返回，VARCHAR 数字转字符串。"""
+    assert load_to_db._adapt_value(32.1, "len", "DECIMAL") == 32.1
+    assert load_to_db._adapt_value(2026, "year", "VARCHAR") == "2026"

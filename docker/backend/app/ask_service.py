@@ -1,4 +1,6 @@
 # docker/backend/app/ask_service.py
+import json
+import os
 import sys
 import threading
 import time
@@ -76,6 +78,51 @@ def resolve_schema(dataset: str | None, best: dict | None) -> str | None:
     return None
 
 
+def _fetch_dataset_meta(dataset_id: str, pg_params: dict) -> dict:
+    """从 asset_datasets 表查询数据集展示元数据（直连路径的 best 构造）。
+
+    查询失败返回空兜底（topic/source_excel 显示未知，不影响主流程）。
+    """
+    try:
+        import psycopg
+        with psycopg.connect(
+            dbname=pg_params.get("database", "excel_qa"),
+            host=pg_params.get("host", "localhost"),
+            port=pg_params.get("port", "5432"),
+            user=pg_params.get("user", "postgres"),
+            password=pg_params.get("password", ""),
+            connect_timeout=5,
+        ) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT dataset_name, source_file FROM public.asset_datasets WHERE dataset_id = %s",
+                    (dataset_id,),
+                )
+                row = cur.fetchone()
+                if row:
+                    return {"dataset_id": dataset_id,
+                            "topic": row[0] or "",
+                            "source_excel": row[1] or ""}
+    except Exception:
+        pass
+    return {"dataset_id": dataset_id, "topic": "", "source_excel": ""}
+
+
+def _tables_from_schema_json(dataset_id: str) -> list[str]:
+    """从 assets 的 database_schema.json 读取表名清单（直连路径的表名校验）。
+
+    文件缺失/解析失败返回空列表（validate_sql_tables 空表清单直接通过，
+    说明书表清单仍可支撑 SQL 生成）。
+    """
+    try:
+        path = os.path.join(settings.assets_dir, dataset_id, "database_schema.json")
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return sorted({t["表名"] for t in data.get("tables", [])})
+    except Exception:
+        return []
+
+
 def _has_multi_topic_signal(question: str) -> bool:
     """检测问题是否包含跨数据集信号（并列连接词、多个问号等）。
 
@@ -126,16 +173,25 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
 
     try:
         logger.info("问答开始 task=%s dataset=%r query=%s", task_id, dataset, question[:100])
-        store.update(task_id, stage="rewriting")
-        rewritten = rag_pipeline.rewrite_query(question, task_id, llm_cfg)
-        logger.debug("rewrite: %s", rewritten[:200])
-        store.update(task_id, stage="retrieving")
-        candidates = rag_pipeline.retrieve_top5(rewritten, dataset, task_id, pg_params, embed_cfg)
-        logger.info("检索命中 %s 条（dataset=%r）", len(candidates), dataset)
-        store.update(task_id, stage="reranking")
+        if dataset:
+            # 直连路径：dataset 指定，跳过 RAG 检索（省时 + 杜绝跨数据集串扰），
+            # 保留改写（提取核心实体词供 SQL 过滤 + 同义词扩写辅助 SQL 生成），
+            # 直接用该数据集的数据库说明书生成 SQL
+            store.update(task_id, stage="rewriting")
+            rewritten = rag_pipeline.rewrite_query(question, task_id, llm_cfg)
+            logger.debug("直连 rewrite: %s", rewritten[:200])
+            candidates = []
+        else:
+            store.update(task_id, stage="rewriting")
+            rewritten = rag_pipeline.rewrite_query(question, task_id, llm_cfg)
+            logger.debug("rewrite: %s", rewritten[:200])
+            store.update(task_id, stage="retrieving")
+            candidates = rag_pipeline.retrieve_top5(rewritten, dataset, task_id, pg_params, embed_cfg)
+            logger.info("检索命中 %s 条（dataset=%r）", len(candidates), dataset)
+            store.update(task_id, stage="reranking")
 
-        # ── 多数据集检测 ──
-        detected = rag_pipeline.detect_datasets(candidates)
+        # ── 多数据集检测（仅未指定 dataset 时）──
+        detected = rag_pipeline.detect_datasets(candidates) if candidates else []
         multi_schema = (
             dataset is None
             and len(detected) > 1
@@ -154,7 +210,7 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                     store.update(task_id, stage="generating_sql")
                     spec = rag_pipeline.locate_spec(candidates, task_id, minio_cfg, schema=schema)
                     tables = rag_pipeline.filter_tables_for_schema(candidates, schema)
-                    sql = rag_pipeline.generate_sql(rewritten, spec, task_id, llm_cfg,
+                    sql = rag_pipeline.generate_sql(question, spec, task_id, llm_cfg,
                                                     schema=schema, tables=tables)
                     store.update(task_id, stage="executing_sql")
                     cols, rows = rag_pipeline.execute_query(sql, task_id, pg_params,
@@ -219,14 +275,22 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                                     "tables": rag_pipeline.extract_table_names(first.get("sql", ""))})
             logger.info("多数据集问答完成 task=%s schemas=%s", task_id, detected)
         else:
-            # 单数据集：原有逻辑
-            best = rag_pipeline.rerank_top1(candidates, rewritten, task_id, rerank_cfg)
-            schema = resolve_schema(dataset, best)
-            logger.info("rerank best topic=%s -> schema=%s", best.get("topic"), schema)
+            if dataset:
+                # 直连：dataset 指定，跳过 rerank——best 从资产元数据构造，
+                # 表清单从 database_schema.json 读取（保持表名校验不减弱）
+                schema = dataset
+                best = _fetch_dataset_meta(schema, pg_params)
+                all_tables = _tables_from_schema_json(schema)
+                logger.info("直连 dataset=%s tables=%s", schema, len(all_tables))
+            else:
+                # 单数据集：原有逻辑
+                best = rag_pipeline.rerank_top1(candidates, rewritten, task_id, rerank_cfg)
+                schema = resolve_schema(dataset, best)
+                logger.info("rerank best topic=%s -> schema=%s", best.get("topic"), schema)
+                all_tables = rag_pipeline.filter_tables_for_schema(candidates, schema)
             spec = rag_pipeline.locate_spec(candidates, task_id, minio_cfg, schema=schema)
-            all_tables = rag_pipeline.filter_tables_for_schema(candidates, schema)
             store.update(task_id, stage="generating_sql")
-            sql = rag_pipeline.generate_sql(rewritten, spec, task_id, llm_cfg,
+            sql = rag_pipeline.generate_sql(question, spec, task_id, llm_cfg,
                                             schema=schema, tables=all_tables)
             logger.info("SQL 生成: %s", sql[:300].replace("\n", " "))
             try:
@@ -237,8 +301,39 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                 logger.info("SQL 执行成功 rows=%s", len(rows))
             except Exception as exc:
                 logger.warning("SQL 执行失败（无数据规则）: %s", exc)
+                # 执行失败重试一次：注入 PG 错误让 LLM 修复语法，避免
+                # 「未找到相关数据（查询未能执行）」的费解死路（如引号未闭合）
+                retried = False
+                try:
+                    sql2 = rag_pipeline.regenerate_sql_with_error(
+                        rewritten, spec, sql, str(exc), task_id, llm_cfg,
+                        schema=schema, tables=all_tables,
+                        retry_model=settings.retry_llm_model or None)
+                    if sql2:
+                        retried = True
+                        columns, rows = rag_pipeline.execute_query(
+                            sql2, task_id, pg_params, tables=all_tables,
+                            schema=schema, max_rows=settings.max_query_rows)
+                        sql = sql2
+                        logger.info("执行失败重试成功 rows=%s", len(rows))
+                        store.update(task_id, stage="summarizing")
+                        answer = rag_pipeline.summarize_answer(
+                            rewritten, best, columns, rows, sql, task_id, llm_cfg)
+                        store.update(task_id, stage="done", status="success",
+                                     meta={"sql_retried_error": True},
+                                     artifacts={"answer": answer, "sql": sql,
+                                                "columns": json_safe(columns),
+                                                "rows": json_safe(rows),
+                                                "source_excel": best.get("source_excel"),
+                                                "topic": best.get("topic"),
+                                                "dataset_id": schema,
+                                                "tables": rag_pipeline.extract_table_names(sql)})
+                        return
+                except Exception as exc2:
+                    logger.warning("执行失败重试仍失败: %s", exc2)
                 store.update(task_id, stage="done", status="success",
-                             meta={"no_data": True, "no_data_reason": str(exc)},
+                             meta={"no_data": True, "no_data_reason": str(exc),
+                                   "sql_retried_error": retried},
                              artifacts={"answer": "未找到相关数据：查询未能执行（" + str(exc)[:200] + "）",
                                         "sql": sql, "columns": [], "rows": [],
                                         "source_excel": best.get("source_excel"),

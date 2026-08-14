@@ -188,8 +188,18 @@
             <el-table-column label="时间" width="170">
               <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="80">
+            <el-table-column label="操作" width="300">
               <template #default="{ row }">
+                <el-button text type="primary" size="small"
+                           :disabled="row.status === 'running' || !(row.dataset_id || row.dataset)"
+                           @click="openSpec(row.dataset_id || row.dataset, row.dataset)">
+                  说明书
+                </el-button>
+                <el-button text type="primary" size="small"
+                           :disabled="row.status === 'running' || !(row.dataset_id || row.dataset)"
+                           @click="openChunks(row.dataset_id || row.dataset, row.dataset)">
+                  Chunk
+                </el-button>
                 <el-popconfirm
                   title="删除该数据集全部数据（PG 向量、MinIO、文件）？"
                   confirm-button-text="删除"
@@ -254,6 +264,41 @@
           </el-table>
         </div>
       </el-dialog>
+
+      <!-- 数据库说明书弹窗 -->
+      <el-dialog v-model="specDialog.visible" :title="specDialog.title" width="720px" top="6vh">
+        <div v-if="specDialog.loading" class="empty-state" style="padding: var(--sp-12)">
+          加载中…
+        </div>
+        <div v-else-if="specDialog.error">
+          <el-alert type="error" :title="specDialog.error" :closable="false" show-icon />
+        </div>
+        <div v-else class="spec-body">
+          <MarkdownText :text="specDialog.spec" />
+        </div>
+      </el-dialog>
+
+      <!-- Chunk 查看弹窗 -->
+      <el-dialog v-model="chunkDialog.visible" :title="chunkDialog.title" width="720px" top="6vh">
+        <div v-if="chunkDialog.loading" class="empty-state" style="padding: var(--sp-12)">
+          加载中…
+        </div>
+        <div v-else-if="chunkDialog.error">
+          <el-alert type="error" :title="chunkDialog.error" :closable="false" show-icon />
+        </div>
+        <div v-else-if="chunkDialog.chunks.length === 0" class="empty-state" style="padding: var(--sp-12)">
+          暂无 Chunk
+        </div>
+        <div v-else class="chunk-list">
+          <div v-for="c in chunkDialog.chunks" :key="c.topic" class="chunk-item">
+            <div class="chunk-title">{{ c.topic }}<span class="chunk-count">（{{ (c['可回答问题'] || []).length }} 个可回答问题）</span></div>
+            <div class="chunk-content">{{ c['内容'] }}</div>
+            <div v-if="(c['可回答问题'] || []).length" class="chunk-qa">
+              <span v-for="q in c['可回答问题']" :key="q" class="chunk-q">「{{ q }}」</span>
+            </div>
+          </div>
+        </div>
+      </el-dialog>
     </div>
   </div>
 </template>
@@ -266,6 +311,7 @@ import { useTaskListLive } from '../composables/useTaskListLive'
 import { useIngestUpload, queuePosition } from '../composables/useIngestUpload'
 import { STAGE_LABELS, STATUS_LABELS } from '../stages'
 import IngestProgress from '../components/IngestProgress.vue'
+import MarkdownText from '../components/MarkdownText.vue'
 
 // SSE 实时刷新：listFn 复用 loadHistory（其 _tables 缓存逻辑保持不变）。
 // 注意：组件已有 `async function start()`（上传流程，绑定 @click="start"），
@@ -304,6 +350,42 @@ const dataDialog = reactive({
   loading: false,
   error: '',
 })
+
+// 数据库说明书弹窗（spec API + MarkdownText 渲染）
+const specDialog = reactive({ visible: false, title: '', loading: false, error: '', spec: '' })
+async function openSpec(datasetId, name) {
+  specDialog.visible = true
+  specDialog.title = `数据库说明书 · ${name}`
+  specDialog.loading = true
+  specDialog.error = ''
+  specDialog.spec = ''
+  try {
+    const { data: d } = await datasetApi.spec(datasetId)
+    specDialog.spec = d.spec || '暂无说明书内容'
+  } catch (e) {
+    specDialog.error = e?.response?.data?.detail || '说明书加载失败'
+  } finally {
+    specDialog.loading = false
+  }
+}
+
+// Chunk 查看弹窗（topic/内容/可回答问题）
+const chunkDialog = reactive({ visible: false, title: '', loading: false, error: '', chunks: [] })
+async function openChunks(datasetId, name) {
+  chunkDialog.visible = true
+  chunkDialog.title = `检索 Chunk · ${name}`
+  chunkDialog.loading = true
+  chunkDialog.error = ''
+  chunkDialog.chunks = []
+  try {
+    const { data: d } = await datasetApi.chunks(datasetId)
+    chunkDialog.chunks = d.chunks || []
+  } catch (e) {
+    chunkDialog.error = e?.response?.data?.detail || 'Chunk 加载失败'
+  } finally {
+    chunkDialog.loading = false
+  }
+}
 
 function onFile(uploadFile) {
   onNewFile(uploadFile.raw)
@@ -776,5 +858,58 @@ onUnmounted(() => {
 .file-chip-remove:hover {
   color: var(--danger);
   background: var(--danger-soft, rgba(220, 60, 60, 0.1));
+}
+
+/* 说明书 / Chunk 弹窗 */
+.spec-body {
+  max-height: 65vh;
+  overflow: auto;
+  line-height: 1.7;
+}
+
+.chunk-list {
+  max-height: 65vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+
+.chunk-item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: var(--sp-4);
+}
+
+.chunk-title {
+  font-weight: var(--weight-bold);
+  margin-bottom: var(--sp-2);
+}
+
+.chunk-count {
+  font-weight: normal;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.chunk-content {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+}
+
+.chunk-qa {
+  margin-top: var(--sp-2);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.chunk-q {
+  font-size: var(--text-xs);
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 4px;
+  padding: 2px 8px;
 }
 </style>

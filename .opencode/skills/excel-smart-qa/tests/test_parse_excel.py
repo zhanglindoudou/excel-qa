@@ -250,9 +250,219 @@ def test_enum_values_above_50_injected(tmp_path):
 
 
 def test_enum_values_capped_at_200(tmp_path):
-    """201+ 去重值: 截断为 200。"""
+    """201+ 去重值(>100): 判定为 free_text, 枚举值取排序前 50 示例(不再截断 200)。"""
     p = tmp_path / "t.xlsx"
     _single_col_xlsx(p, "站名", [f"站{i}" for i in range(210)])
     r = parse_excel.parse(str(p))
     enum = r["sheets"][0]["fields"]["站名"]["枚举值"]
-    assert len(enum) == 200
+    assert r["sheets"][0]["fields"]["站名"]["枚举判定"] == "free_text"
+    assert len(enum) == 50
+
+
+# ---- Task(2026-08-14): 说明行+空行+真表头结构（天然气管线入库失败复现）----
+
+def test_header_after_partial_note_row_and_blank(tmp_path):
+    """标题行 + 半行说明 + 空行 + 真表头 → 选中真表头行。
+
+    复现「全国已建及规划天然气管线信息表.xlsx」入库失败：
+    第2行是半行说明（所属主体枚举/是否删除），第3行全空，第4行才是真表头。
+    旧逻辑按「下方数据完整性」评分，说明行因包含真表头行+全部数据而错胜，
+    导致真实列名（管线长度（公里）等）丢失 → 分析1 UNKNOWN_COLUMN 连环失败。
+    """
+    p = tmp_path / "t.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["全国已建及规划天然气管线信息表"])              # 行1 大标题
+    ws.append(["管线名称", None, None, "所属主体",
+               "中石化,中石油,中海油", None, "是否删除", 0])   # 行2 半行说明
+    ws.append([None, None, None, None, None, None, None, None])  # 行3 空行
+    ws.append(["管线名称", "所属主体", "管线长度（公里）",
+               "设计输量（亿方/年）", "管径（毫米）", "管材",
+               "壁厚（毫米）", "等级"])                        # 行4 真表头
+    ws.append(["丁山页岩气外输管道", "中石化", 32.1, 19.2, None,
+               None, 6.4, "主干层"])                           # 行5 数据
+    ws.append(["七台河-桂木斯-鹤岗支线", "国家管网集团", 182, 10.78,
+               None, None, 6.4, "主干层"])                     # 行6 数据
+    wb.save(str(p))
+    r = parse_excel.parse(str(p))
+    sheet = r["sheets"][0]
+    assert sheet["header_row"] == 4  # 1-based：真表头行
+    cols = [c["name"] for c in sheet["columns"]]
+    assert "管线长度（公里）" in cols
+    assert "所属主体" in cols
+
+
+# ---- Task 2(2026-08-14): 字段枚举统计与判定 ----
+
+def test_enum_judgement_small_value_set(tmp_path):
+    """文本字段 3 个不同值 → 枚举判定 enum，枚举值含全部 3 个值。"""
+    p = tmp_path / "t.xlsx"
+    _single_col_xlsx(p, "等级", ["A级", "B级", "C级"])
+    r = parse_excel.parse(str(p))
+    f = r["sheets"][0]["fields"]["等级"]
+    assert f["枚举判定"] == "enum"
+    assert set(f["枚举值"]) == {"A级", "B级", "C级"}
+
+
+def test_enum_judgement_large_value_set(tmp_path):
+    """文本字段 150 个不同值（>100）→ 枚举判定 free_text，枚举值取前 50 示例。"""
+    p = tmp_path / "t.xlsx"
+    _single_col_xlsx(p, "站名", [f"站{i:03d}" for i in range(150)])
+    r = parse_excel.parse(str(p))
+    f = r["sheets"][0]["fields"]["站名"]
+    assert f["枚举判定"] == "free_text"
+    assert len(f["枚举值"]) == 50
+
+
+def test_enum_judgement_numeric_skipped(tmp_path):
+    """数字字段 → 枚举判定 skip，枚举值清空为 []。"""
+    p = tmp_path / "t.xlsx"
+    _single_col_xlsx(p, "运量", [120, 130, 140])
+    r = parse_excel.parse(str(p))
+    f = r["sheets"][0]["fields"]["运量"]
+    assert f["枚举判定"] == "skip"
+    assert f["枚举值"] == []
+
+
+def test_enum_judgement_date_skipped(tmp_path):
+    """日期字段 → 枚举判定 skip。"""
+    p = tmp_path / "t.xlsx"
+    _single_col_xlsx(p, "日期", ["2026-08-14", "2026-08-15"])
+    r = parse_excel.parse(str(p))
+    f = r["sheets"][0]["fields"]["日期"]
+    assert f["type"] == "date"
+    assert f["枚举判定"] == "skip"
+
+
+def test_enum_judgement_contains_null(tmp_path):
+    """文本字段含空行（None）→ 含空值 true；无空值 → 含空值 false。"""
+    p1 = tmp_path / "with_null.xlsx"
+    _single_col_xlsx(p1, "等级", ["A级", None, "B级"])
+    r1 = parse_excel.parse(str(p1))
+    assert r1["sheets"][0]["fields"]["等级"]["含空值"] is True
+    p2 = tmp_path / "no_null.xlsx"
+    _single_col_xlsx(p2, "等级", ["A级", "B级", "C级"])
+    r2 = parse_excel.parse(str(p2))
+    assert r2["sheets"][0]["fields"]["等级"]["含空值"] is False
+
+
+def test_enum_judgement_null_heavy_still_enum(tmp_path):
+    """文本字段 95% 空值 + 3 个不同值 → 枚举判定仍为 enum，且含空值 true。"""
+    p = tmp_path / "t.xlsx"
+    _single_col_xlsx(p, "等级", [None] * 57 + ["A级", "B级", "C级"])
+    r = parse_excel.parse(str(p))
+    f = r["sheets"][0]["fields"]["等级"]
+    assert f["含空值"] is True
+    assert f["枚举判定"] == "enum"
+
+
+# ---- 枚举值 strip 统一（入库 strip 后两端一致，2026-08-14）----
+
+def test_enum_values_stripped_whitespace(tmp_path):
+    """枚举值去重前 strip：带尾随空格的值与无空格值合并为一个枚举值。
+
+    背景：入库已 strip（'L360M(X52M) ' → 'L360M(X52M)'），但枚举值未 strip
+    导致 19 个枚举值 vs 库内 18 个，= 匹配带空格值查不到数据。
+    """
+    p = tmp_path / "t.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["管材", "长度"])
+    ws.append(["L360M(X52M)", 1])
+    ws.append(["L360M(X52M) ", 2])   # 带尾随空格
+    ws.append(["L485M(X70M)", 3])
+    wb.save(str(p))
+    r = parse_excel.parse(str(p))
+    fields = r["sheets"][0]["fields"]["管材"]
+    assert fields["unique_count"] == 2          # 合并后 2 个
+    assert fields["枚举值"] == ["L360M(X52M)", "L485M(X70M)"]  # 无空格
+
+
+# ---- 无效值识别（状态类枚举，2026-08-14）----
+
+def test_invalid_values_identified(tmp_path):
+    """枚举字段识别无效值：已取消/退货 → 「无效值」列表。"""
+    p = tmp_path / "t.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["订单状态", "金额"])
+    ws.append(["已完成", 100])
+    ws.append(["处理中", 80])
+    ws.append(["已取消", 50])
+    ws.append(["退货", 30])
+    wb.save(str(p))
+    r = parse_excel.parse(str(p))
+    fields = r["sheets"][0]["fields"]["订单状态"]
+    assert fields["无效值"] == ["已取消", "退货"]
+    assert fields["枚举判定"] == "enum"
+
+
+def test_invalid_values_prefix_exception(tmp_path):
+    """前缀例外：未/待/在 开头的值不算无效（未取消=有效、待审核=处理中）。"""
+    p = tmp_path / "t.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["状态", "值"])
+    ws.append(["未取消", 1])
+    ws.append(["待审核", 2])
+    ws.append(["在售", 3])
+    ws.append(["已取消", 4])
+    wb.save(str(p))
+    r = parse_excel.parse(str(p))
+    fields = r["sheets"][0]["fields"]["状态"]
+    assert fields["无效值"] == ["已取消"]
+
+
+def test_invalid_values_empty_when_none(tmp_path):
+    """无无效语义值 → 「无效值」为空列表。"""
+    p = tmp_path / "t.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["等级", "值"])
+    ws.append(["主干层", 1])
+    ws.append(["干线层", 2])
+    ws.append(["支线层", 3])
+    wb.save(str(p))
+    r = parse_excel.parse(str(p))
+    fields = r["sheets"][0]["fields"]["等级"]
+    assert fields["无效值"] == []
+
+
+def test_invalid_values_english(tmp_path):
+    """英文无效词识别（Canceled/Deleted）。"""
+    p = tmp_path / "t.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["status", "v"])
+    ws.append(["Completed", 1])
+    ws.append(["Canceled", 2])
+    ws.append(["Pending", 3])
+    wb.save(str(p))
+    r = parse_excel.parse(str(p))
+    fields = r["sheets"][0]["fields"]["status"]
+    assert fields["无效值"] == ["Canceled"]
+
+
+def test_invalid_values_only_for_status_columns(tmp_path):
+    """无效值识别仅限状态类列名（状态/status/阶段/审核等）。
+
+    背景：remark 备注列的枚举值「质量问题退货」命中关键词「退货」被误判为
+    无效值，说明书标注「统计默认排除」→ LLM 据此过滤，确认收入从 125.63 万
+    虚减到 82.86 万。备注/类别等非状态列不得做无效值识别。
+    """
+    p = tmp_path / "t.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["备注", "产品类别", "订单状态", "金额"])
+    ws.append(["质量问题退货", "网络设备", "已完成", 100])
+    ws.append(["重复下单", "网络设备", "退货", 80])
+    ws.append(["客户需求变更", "软件产品", "已取消", 50])
+    wb.save(str(p))
+    r = parse_excel.parse(str(p))
+    fields = r["sheets"][0]["fields"]
+    # 备注列：值含「退货」但不做无效值识别（非状态列）
+    assert fields["备注"]["无效值"] == []
+    # 类别列：同样不识别
+    assert fields["产品类别"]["无效值"] == []
+    # 状态列：正常识别
+    assert fields["订单状态"]["无效值"] == ["已取消", "退货"]
