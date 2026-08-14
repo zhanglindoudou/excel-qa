@@ -31,6 +31,8 @@ def _build_create_table_sql(dim):
         tables JSONB DEFAULT '[]'::jsonb,
         files JSONB DEFAULT '[]'::jsonb,
         source_excel TEXT DEFAULT '',
+        answer_sql TEXT,
+        raw JSONB,
         UNIQUE (dataset_id, topic, chunk_id)
     )"""
 
@@ -98,9 +100,10 @@ def load_snapshot_data(assets_dir):
 
 
 def collect_chunks(assets_dir):
-    """遍历 chunks/<topic>/chunk.json，返回 [(topic, chunk_id, content), ...]。
+    """遍历 chunks/<topic>/chunk.json，返回 [(topic, chunk_id, content, raw), ...]。
 
-    chunk_id 使用 topic 自身（唯一约束 (dataset_id, topic, chunk_id) 下一致即可）。
+    chunk_id 使用 topic 自身（唯一约束 (dataset_id, topic, chunk_id) 下一致即可）；
+    raw 为 chunk.json 的原文 JSON 字符串（逐字读取，不重新序列化，保证原文一致）。
     """
     chunks_dir = os.path.join(assets_dir, "chunks")
     if not os.path.isdir(chunks_dir):
@@ -131,7 +134,11 @@ def collect_chunks(assets_dir):
             if questions:
                 chunk_content = chunk_content + "。可回答的问题：" + "；".join(questions[:3])
         chunk_id = topic  # 以 topic 为 chunk_id
-        result.append((topic, chunk_id, chunk_content))
+        # raw 直接用 chunk.json 原文（含 topic/标题/内容/可回答问题），
+        # 不通过 data 重新序列化，保证与文件逐字一致
+        with open(chunk_path, encoding="utf-8") as f:
+            raw = f.read()
+        result.append((topic, chunk_id, chunk_content, raw))
     return result
 
 
@@ -168,7 +175,7 @@ def vectorize(dataset, args):
 
     # 向量化每个 chunk
     rows = []
-    for topic, chunk_id, content in chunks:
+    for topic, chunk_id, content, raw in chunks:
         text = topic + " " + content
         try:
             embedding = call_embedding(text, embed_url, model)
@@ -177,7 +184,7 @@ def vectorize(dataset, args):
         rows.append((dataset_id_norm, topic, chunk_id, content, embedding,
                      json.dumps(snapshot_tables, ensure_ascii=False),
                      json.dumps(snapshot_files, ensure_ascii=False),
-                     snapshot_excel))
+                     snapshot_excel, None, raw))  # answer_sql 恒为 NULL（Excel chunk）
 
     # 建表 + 写入
     with db_utils.connect(params) as conn, conn.cursor() as cur:
@@ -195,13 +202,21 @@ def vectorize(dataset, args):
         except Exception as exc:
             raise RuntimeError(f"建表失败: {exc}") from exc
 
-        # 先删后插（单事务）
+        # 老表幂等迁移：补 answer_sql/raw 列（ADD COLUMN IF NOT EXISTS）
         cur.execute(
-            f"DELETE FROM {TABLE_NAME} WHERE dataset_id = %s",
+            f"ALTER TABLE {TABLE_NAME} ADD COLUMN IF NOT EXISTS answer_sql TEXT, "
+            f"ADD COLUMN IF NOT EXISTS raw JSONB"
+        )
+
+        # 先删后插（单事务）：只删 Excel chunk 行，保留 answer_sql 非空的人工行
+        cur.execute(
+            f"DELETE FROM {TABLE_NAME} WHERE dataset_id = %s"
+            f" AND (answer_sql IS NULL OR answer_sql = '')",
             (dataset_id_norm,))
         insert_sql = f"""INSERT INTO {TABLE_NAME}
-            (dataset_id, topic, chunk_id, content, embedding, tables, files, source_excel)
-            VALUES (%s, %s, %s, %s, %s::vector, %s::jsonb, %s::jsonb, %s)"""
+            (dataset_id, topic, chunk_id, content, embedding, tables, files,
+             source_excel, answer_sql, raw)
+            VALUES (%s, %s, %s, %s, %s::vector, %s::jsonb, %s::jsonb, %s, %s, %s::jsonb)"""
         cur.executemany(insert_sql, rows)
         conn.commit()
 

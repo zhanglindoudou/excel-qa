@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """向量化导入测试（mock 连接与 embedding 服务）"""
+import argparse
 import json
 import os
 import sys
@@ -61,8 +62,11 @@ class FakeConn:
 
 
 # ---- 测试用 embedding 向量 ----
-def _fake_embedding(text):
-    """返回固定 768 维向量（全 0.1）"""
+def _fake_embedding(text, *extra):
+    """返回固定 768 维向量（全 0.1）
+
+    *extra 兼容 mock.patch.object(call_embedding, _fake_embedding) 的 3 参调用。
+    """
     return [0.1] * 768
 
 
@@ -522,3 +526,71 @@ def test_vectorize_answerable_questions_wrong_type(monkeypatch, tmp_path):
     count = vectorize_chunks.vectorize("badqa_ds", args)
     assert count == 2
     assert embedded_texts == ["T1 内容A", "T2 内容B"]
+
+
+# ---- 新增：answer_sql/raw 数据模型 ----
+def test_create_table_ddl_contains_answer_sql_and_raw():
+    ddl = vectorize_chunks._build_create_table_sql(768)
+    assert "answer_sql TEXT" in ddl
+    assert "raw JSONB" in ddl
+
+
+def test_vectorize_deletes_only_excel_chunks(tmp_path):
+    """全量重建 DELETE 必须排除 answer_sql 非空的人工行。"""
+    conn = FakeConn()
+    with mock.patch.object(vectorize_chunks, "db_utils") as mock_db, \
+         mock.patch.object(vectorize_chunks, "call_embedding", _fake_embedding):
+        mock_db.connect.return_value.__enter__.return_value = conn
+        mock_db.postgres_params.return_value = {}
+        mock_db.embedding_params.return_value = {"url": "http://e", "model": "m", "dim": 768}
+        tmp = tmp_path / "data" / "knowledge-assets" / "test_ds"
+        _build_assets_dir(tmp_path, dataset="test_ds")  # 现有 helper
+        vectorize_chunks.vectorize("test_ds", argparse.Namespace(
+            assets_dir=str(tmp), dim=768, embed_url="http://e",
+            model="m", database=None, host=None, port=None,
+            user=None, password=None, maintenance_db=None))
+    delete_sql = [c for c in conn.cursor_.calls if c[0] == "execute"
+                  and "DELETE" in c[1]][0][1]
+    assert "answer_sql IS NULL OR answer_sql = ''" in delete_sql
+
+
+def test_vectorize_insert_includes_raw_column(tmp_path):
+    """INSERT 必须携带 raw 列（chunk.json 原文 JSON 字符串）。"""
+    conn = FakeConn()
+    with mock.patch.object(vectorize_chunks, "db_utils") as mock_db, \
+         mock.patch.object(vectorize_chunks, "call_embedding", _fake_embedding):
+        mock_db.connect.return_value.__enter__.return_value = conn
+        mock_db.postgres_params.return_value = {}
+        mock_db.embedding_params.return_value = {"url": "http://e", "model": "m", "dim": 768}
+        tmp = tmp_path / "data" / "knowledge-assets" / "test_ds"
+        _build_assets_dir(tmp_path, dataset="test_ds")
+        vectorize_chunks.vectorize("test_ds", argparse.Namespace(
+            assets_dir=str(tmp), dim=768, embed_url="http://e",
+            model="m", database=None, host=None, port=None,
+            user=None, password=None, maintenance_db=None))
+    insert_calls = [c for c in conn.cursor_.calls if c[0] == "executemany"][0]
+    sql, rows = insert_calls[1], insert_calls[2]
+    assert "raw" in sql
+    raw = json.loads(rows[0][-1])
+    assert isinstance(raw, dict) and raw.get("标题")
+
+
+def test_vectorize_migrates_existing_table_columns(tmp_path):
+    """老表（无新列）必须执行幂等 ALTER TABLE 迁移。"""
+    conn = FakeConn()
+    with mock.patch.object(vectorize_chunks, "db_utils") as mock_db, \
+         mock.patch.object(vectorize_chunks, "call_embedding", _fake_embedding):
+        mock_db.connect.return_value.__enter__.return_value = conn
+        mock_db.postgres_params.return_value = {}
+        mock_db.embedding_params.return_value = {"url": "http://e", "model": "m", "dim": 768}
+        tmp = tmp_path / "data" / "knowledge-assets" / "test_ds"
+        _build_assets_dir(tmp_path, dataset="test_ds")
+        vectorize_chunks.vectorize("test_ds", argparse.Namespace(
+            assets_dir=str(tmp), dim=768, embed_url="http://e",
+            model="m", database=None, host=None, port=None,
+            user=None, password=None, maintenance_db=None))
+    alter_sql = [c for c in conn.cursor_.calls if c[0] == "execute"
+                 and "ALTER TABLE" in c[1]]
+    assert alter_sql, "必须执行 ALTER TABLE 迁移"
+    assert "ADD COLUMN IF NOT EXISTS answer_sql TEXT" in alter_sql[0][1]
+    assert "ADD COLUMN IF NOT EXISTS raw JSONB" in alter_sql[0][1]
