@@ -211,7 +211,8 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                     spec = rag_pipeline.locate_spec(candidates, task_id, minio_cfg, schema=schema)
                     tables = rag_pipeline.filter_tables_for_schema(candidates, schema)
                     sql = rag_pipeline.generate_sql(question, spec, task_id, llm_cfg,
-                                                    schema=schema, tables=tables)
+                                                    schema=schema, tables=tables,
+                                                    answer_sql=best.get("answer_sql"))
                     store.update(task_id, stage="executing_sql")
                     cols, rows = rag_pipeline.execute_query(sql, task_id, pg_params,
                                                            tables=tables, schema=schema,
@@ -291,7 +292,8 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
             spec = rag_pipeline.locate_spec(candidates, task_id, minio_cfg, schema=schema)
             store.update(task_id, stage="generating_sql")
             sql = rag_pipeline.generate_sql(question, spec, task_id, llm_cfg,
-                                            schema=schema, tables=all_tables)
+                                            schema=schema, tables=all_tables,
+                                            answer_sql=best.get("answer_sql"))
             logger.info("SQL 生成: %s", sql[:300].replace("\n", " "))
             try:
                 store.update(task_id, stage="executing_sql")

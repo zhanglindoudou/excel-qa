@@ -2054,3 +2054,38 @@ def test_keyword_retrieve_returns_answer_sql(monkeypatch):
     from scripts import rag_pipeline
     results = rag_pipeline.keyword_retrieve("总览", None, {})
     assert results[0]["answer_sql"] == "SELECT 1"
+
+
+# ============================================================
+# generate_sql — answer_sql 参考注入
+# ============================================================
+
+def test_generate_sql_injects_answer_sql_reference():
+    """answer_sql 非空 → user prompt 追加历史参考 SQL 段。"""
+    tid = _create_task("北京GDP是多少")
+    llm_cfg = {"url": "http://llm:8000", "model": "test-model",
+               "temperature": 0.3, "max_tokens": 2000, "timeout": 120}
+    returned_sql = "SELECT SUM(gdp) FROM gdp_summary WHERE city='北京'"
+    with mock.patch("scripts.rag_pipeline.db_utils.call_chat",
+                    return_value=returned_sql) as mock_chat:
+        rag_pipeline.generate_sql(
+            "北京GDP是多少", "## Tables: gdp_summary", tid, llm_cfg,
+            schema="ds1", tables=["gdp_summary"],
+            answer_sql="SELECT SUM(gdp) FROM gdp_summary WHERE city='北京' AND region='华北'")
+    user_content = mock_chat.call_args.kwargs["messages"][1]["content"]
+    assert "历史参考 SQL" in user_content
+    assert "SELECT SUM(gdp) FROM gdp_summary" in user_content
+    assert "禁止直接套用" in user_content
+
+
+def test_generate_sql_no_answer_sql_keeps_prompt():
+    """answer_sql 为空/None → prompt 不含参考段（与现状一致）。"""
+    tid = _create_task("北京GDP是多少")
+    llm_cfg = {"url": "http://llm:8000", "model": "test-model",
+               "temperature": 0.3, "max_tokens": 2000, "timeout": 120}
+    with mock.patch("scripts.rag_pipeline.db_utils.call_chat",
+                    return_value="SELECT 1") as mock_chat:
+        rag_pipeline.generate_sql("北京GDP是多少", "spec", tid, llm_cfg,
+                                  schema="ds1", tables=["t"], answer_sql=None)
+    user_content = mock_chat.call_args.kwargs["messages"][1]["content"]
+    assert "历史参考 SQL" not in user_content

@@ -906,7 +906,8 @@ def _strip_sql_fence(sql: str) -> str:
     return "\n".join(lines).strip()
 
 
-def generate_sql(question, spec_content, task_id, llm_cfg, schema=None, tables=None):
+def generate_sql(question, spec_content, task_id, llm_cfg, schema=None,
+                 tables=None, answer_sql=None):
     """阶段 5：LLM + 说明书生成 SQL（Design Doc §5.3 + §6 降级）。
 
     Args:
@@ -916,6 +917,8 @@ def generate_sql(question, spec_content, task_id, llm_cfg, schema=None, tables=N
         llm_cfg: llm_params() 返回的配置 dict
         schema: 目标 PostgreSQL schema 名（可选；提供时提示 LLM 用 "schema"."表名" 引用）
         tables: 可用表名清单（可选；提供时约束 LLM 只能引用这些表）
+        answer_sql: 人工验证过的历史参考 SQL（可选；非空时注入「历史参考 SQL」提示段，
+            仅参考结构/口径，禁止直接套用）
 
     Returns:
         str: 通过校验的 SQL 语句
@@ -948,6 +951,16 @@ def generate_sql(question, spec_content, task_id, llm_cfg, schema=None, tables=N
         user_prompt += f"数据库说明书：\n{spec_content}"
     else:
         user_prompt += "（未找到数据库说明书，请基于常见业务表结构推断）"
+    if answer_sql:
+        user_prompt += (
+            f"\n\n历史参考 SQL（人工验证过，仅供参考，禁止直接套用）：\n{answer_sql}\n\n"
+            "使用规则：\n"
+            "1. 仅参考其查询结构/聚合口径（如完成率分子分母独立聚合的写法）；\n"
+            "2. 表名、列名必须以数据库说明书为准"
+            + (f"（当前 schema 为「{schema}」）" if schema else "")
+            + "；\n"
+            "3. WHERE 过滤条件必须按当前用户问题重新判断，禁止照抄旧过滤值。"
+        )
 
     try:
         sql = db_utils.call_chat(

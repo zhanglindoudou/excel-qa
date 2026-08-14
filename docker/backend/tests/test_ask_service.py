@@ -436,3 +436,30 @@ def test_run_ask_generate_sql_uses_original_question():
             p.stop()
 
     assert captured["question"] == "请分析2026年上半年网络设备经营情况"
+
+
+def test_run_ask_passes_answer_sql_to_generate_sql():
+    """自动路由：best 携带 answer_sql 时必须传给 generate_sql。"""
+    from app.task_store import TaskStore
+    from app import ask_service
+
+    captured = {}
+    def fake_generate_sql(question, spec, task_id, llm_cfg, schema=None,
+                          tables=None, answer_sql=None):
+        captured["answer_sql"] = answer_sql
+        return "SELECT SUM(gdp) FROM gdp_summary"
+
+    patches = _patch_all(
+        candidates=[{"dataset_id": "pipeline_mileage", "tables": ["mileage"]}],
+        best={"dataset_id": "pipeline_mileage", "source_excel": "x.xlsx",
+              "topic": "管道里程", "answer_sql": "SELECT 1"},
+    )
+    patches = [p for p in patches if p.attribute != "generate_sql"]
+    patches.append(mock.patch("scripts.rag_pipeline.generate_sql",
+                              side_effect=fake_generate_sql))
+    store = TaskStore(os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15"))
+    with mock.patch.object(store, "_broadcast", lambda rec: None):
+        tid = store.create("ask")
+        with _patching(patches):
+            ask_service.run_ask(tid, "管道里程是多少？", None, store)
+    assert captured.get("answer_sql") == "SELECT 1"
