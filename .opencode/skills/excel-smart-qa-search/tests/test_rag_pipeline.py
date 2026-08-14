@@ -2089,3 +2089,23 @@ def test_generate_sql_no_answer_sql_keeps_prompt():
                                   schema="ds1", tables=["t"], answer_sql=None)
     user_content = mock_chat.call_args.kwargs["messages"][1]["content"]
     assert "历史参考 SQL" not in user_content
+
+
+# ============================================================
+# 日志可观测性 — debug 级 prompt 记录（含 answer_sql 参考段）
+# ============================================================
+
+def test_generate_sql_logs_prompt_at_debug(caplog):
+    """generate_sql 在 debug 级别记录 user prompt（含历史参考段，可观测注入）。"""
+    import logging
+    tid = _create_task("北京GDP是多少")
+    llm_cfg = {"url": "http://llm:8000", "model": "test-model",
+               "temperature": 0.3, "max_tokens": 2000, "timeout": 120}
+    with caplog.at_level(logging.DEBUG, logger="scripts.rag_pipeline"), \
+         mock.patch("scripts.rag_pipeline.db_utils.call_chat",
+                    return_value="SELECT 1"):
+        rag_pipeline.generate_sql("北京GDP是多少", "spec", tid, llm_cfg,
+                                  schema="ds1", tables=["t"],
+                                  answer_sql="SELECT SUM(gdp) FROM t")
+    assert any("历史参考 SQL" in r.message for r in caplog.records)
+    assert any("SQL 生成 prompt" in r.message for r in caplog.records)

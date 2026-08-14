@@ -6,6 +6,7 @@
 """
 
 import json
+import logging
 import re
 
 import psycopg
@@ -14,6 +15,8 @@ import os as _os
 
 from scripts import db_utils
 from scripts.rag_task_store import get_task, update_task
+
+logger = logging.getLogger(__name__)
 
 REWRITE_SYSTEM_PROMPT = (
     "你是一个数据分析查询改写助手。将用户的自然语言问题改写为适合数据库检索与SQL生成的查询描述，"
@@ -161,8 +164,10 @@ def rewrite_query(query, task_id, llm_cfg):
             raise RuntimeError("LLM 改写返回空内容")
         update_task(task_id, artifacts__rewritten_query=rewritten,
                     artifacts__rewrite_entities=entities, meta__rewrite_ok=True)
+        logger.debug("rewrite 输出: %s | entities=%s", rewritten, entities)
         return rewritten
     except Exception as exc:
+        logger.debug("rewrite 失败降级使用原文: %s", exc)
         update_task(task_id, artifacts__rewritten_query=query,
                     artifacts__rewrite_entities=[], meta__rewrite_ok=False,
                      meta__error=f"改写失败（使用原始查询）: {exc}")
@@ -351,8 +356,14 @@ def retrieve_top5(query, dataset, task_id, pg_params, embed_cfg,
     entities = _get_task_rewrite_entities(task_id)
     if entities:
         candidates = filter_candidates_by_entity_gate(candidates, entities)
+        logger.debug("实体闸门: entities=%s kept=%d", entities, len(candidates))
         update_task(task_id, artifacts__candidates=candidates,
                     meta__entity_gate=f"entities={entities} kept={len(candidates)}")
+
+    for i, c in enumerate(candidates):
+        logger.debug("候选[%d] dataset=%s topic=%s sim=%s from=%s answer_sql=%s",
+                     i, c.get("dataset_id"), c.get("topic"), c.get("similarity"),
+                     c.get("_from"), bool(c.get("answer_sql")))
 
     update_task(task_id, artifacts__candidates=candidates,
                 meta__retrieval=f"vector={len(vector_cands)} keyword={len(keyword_cands)}")
@@ -381,12 +392,14 @@ def rerank_top1(candidates, query, task_id, rerank_cfg):
             url=rerank_cfg["url"],
             model=rerank_cfg["model"],
         )
+        logger.debug("rerank 分数: %s", scored)
         best_index = scored[0]["index"]
         best = candidates[best_index]
         update_task(task_id, artifacts__best=best, meta__rerank_used=True)
         return best
-    except (RerankError, Exception):
+    except (RerankError, Exception) as exc:
         # 降级：使用向量检索 top-1
+        logger.debug("rerank 失败降级向量 top-1: %s", exc)
         best = candidates[0]
         update_task(task_id, artifacts__best=best, meta__rerank_used=False)
         return best
@@ -961,6 +974,7 @@ def generate_sql(question, spec_content, task_id, llm_cfg, schema=None,
             + "；\n"
             "3. WHERE 过滤条件必须按当前用户问题重新判断，禁止照抄旧过滤值。"
         )
+    logger.debug("SQL 生成 prompt:\n%s", user_prompt)
 
     try:
         sql = db_utils.call_chat(
@@ -997,6 +1011,7 @@ def generate_sql(question, spec_content, task_id, llm_cfg, schema=None,
             f"{user_prompt}\n\n上次生成的 SQL 未通过校验：{reason}\n"
             f"请重新生成：{reason}"
         )
+        logger.debug("SQL 校验未通过重试: %s", reason)
         try:
             sql2 = db_utils.call_chat(
                 messages=[
@@ -1090,6 +1105,7 @@ def execute_query(sql, task_id, pg_params, tables=None, schema=None, max_rows=50
     update_task(task_id, stage="executing_sql")
     if tables and schema:
         sql = qualify_table_names(sql, tables, schema)
+    logger.debug("执行 SQL: %s", sql)
     try:
         with psycopg.connect(
             dbname=pg_params["database"],
@@ -1114,6 +1130,7 @@ def execute_query(sql, task_id, pg_params, tables=None, schema=None, max_rows=50
         return columns, []
 
     update_task(task_id, artifacts__columns=columns, artifacts__rows=rows)
+    logger.debug("查询返回 rows=%d", len(rows))
     return columns, rows
 
 
@@ -1137,6 +1154,7 @@ def regenerate_sql_with_values(question, spec_content, sql, evidence, task_id,
         f"禁止把完整用户短语塞进 ILIKE)，其余 WHERE 条件必须原样保留，"
         f"禁止删除过滤条件返回全表。只输出 SQL。"
     )
+    logger.debug("空结果重试 prompt（节选）: %s...", retry_prompt[:500])
     try:
         sql2 = db_utils.call_chat(
             messages=[
@@ -1178,6 +1196,7 @@ def regenerate_sql_with_error(question, spec_content, sql, error, task_id,
         f"请修复 SQL 的语法问题（如引号未闭合、标识符拼写、数字字面量、"
         f"关键字缺失等），保持查询意图完全不变，重新生成。只输出 SQL。"
     )
+    logger.debug("执行失败重试 prompt（节选）: %s...", retry_prompt[:500])
     try:
         sql2 = db_utils.call_chat(
             messages=[

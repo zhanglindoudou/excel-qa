@@ -206,6 +206,11 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                 best = rag_pipeline.get_best_for_schema(candidates, schema)
                 if not best:
                     continue
+                logger.debug("多数据集 best: schema=%s topic=%s answer_sql=%s",
+                             schema, best.get("topic"), bool(best.get("answer_sql")))
+                if best.get("answer_sql"):
+                    logger.info("命中人工知识 chunk（answer_sql 参考已注入 SQL 生成）topic=%s",
+                                best.get("topic"))
                 try:
                     store.update(task_id, stage="generating_sql")
                     spec = rag_pipeline.locate_spec(candidates, task_id, minio_cfg, schema=schema)
@@ -288,9 +293,18 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                 best = rag_pipeline.rerank_top1(candidates, rewritten, task_id, rerank_cfg)
                 schema = resolve_schema(dataset, best)
                 logger.info("rerank best topic=%s -> schema=%s", best.get("topic"), schema)
+                logger.debug("best 详情: topic=%s similarity=%s answer_sql=%s source_excel=%s",
+                             best.get("topic"), best.get("similarity"),
+                             bool(best.get("answer_sql")), best.get("source_excel"))
+                if best.get("answer_sql"):
+                    logger.info("命中人工知识 chunk（answer_sql 参考已注入 SQL 生成）topic=%s",
+                                best.get("topic"))
                 all_tables = rag_pipeline.filter_tables_for_schema(candidates, schema)
             spec = rag_pipeline.locate_spec(candidates, task_id, minio_cfg, schema=schema)
             store.update(task_id, stage="generating_sql")
+            logger.debug("SQL 生成入参: schema=%s tables=%d answer_sql=%s spec_len=%d",
+                         schema, len(all_tables), bool(best.get("answer_sql")),
+                         len(spec or ""))
             sql = rag_pipeline.generate_sql(question, spec, task_id, llm_cfg,
                                             schema=schema, tables=all_tables,
                                             answer_sql=best.get("answer_sql"))
@@ -416,6 +430,8 @@ def save_knowledge(task_id, store):
     question = rec.get("question") or ""
     if not question.strip():
         raise ValueError("问题为空，拒绝保存")
+    logger.debug("保存知识入参: task=%s question=%s dataset=%s sql_len=%d",
+                 task_id, question, dataset_id, len(sql))
 
     embed_cfg = db_utils.embedding_params({})
     embedding = db_utils.call_embedding(question, embed_cfg["url"],
@@ -456,4 +472,5 @@ def save_knowledge(task_id, store):
                 )
     except Exception as exc:
         raise RuntimeError(f"保存知识失败: {exc}") from exc
+    logger.info("知识已落库 topic=%s dataset=%s chunk_id=manual-qa", question, dataset_id)
     return {"saved": True, "dataset_id": dataset_id, "topic": question}

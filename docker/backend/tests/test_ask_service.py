@@ -463,3 +463,36 @@ def test_run_ask_passes_answer_sql_to_generate_sql():
         with _patching(patches):
             ask_service.run_ask(tid, "管道里程是多少？", None, store)
     assert captured.get("answer_sql") == "SELECT 1"
+
+
+def test_run_ask_logs_manual_chunk_hit(monkeypatch, caplog):
+    """best 带 answer_sql → info 日志标识「命中人工知识 chunk」（可观测性）。"""
+    import logging
+
+    import app.ask_service as svc
+    from app.task_store import TaskStore
+
+    monkeypatch.setattr(svc, "patch_skill_llm", lambda: None)
+    store = TaskStore(os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15"))
+    best = {"dataset_id": "d", "source_excel": "x.xlsx", "topic": "问题？",
+            "answer_sql": "SELECT 1"}
+    with _patching(_patch_all(best=best, sql="SELECT 1")) as _:
+        with caplog.at_level(logging.INFO):
+            run_ask("t-log-hit", "问题？", None, store)
+    assert any("命中人工知识 chunk" in r.message for r in caplog.records)
+
+
+def test_run_ask_no_manual_chunk_no_log(monkeypatch, caplog):
+    """best 无 answer_sql → 不出现命中日志。"""
+    import logging
+
+    import app.ask_service as svc
+    from app.task_store import TaskStore
+
+    monkeypatch.setattr(svc, "patch_skill_llm", lambda: None)
+    store = TaskStore(os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15"))
+    best = {"dataset_id": "d", "source_excel": "x.xlsx", "topic": "主题"}
+    with _patching(_patch_all(best=best, sql="SELECT 1")) as _:
+        with caplog.at_level(logging.INFO):
+            run_ask("t-log-miss", "问题？", None, store)
+    assert not any("命中人工知识 chunk" in r.message for r in caplog.records)
