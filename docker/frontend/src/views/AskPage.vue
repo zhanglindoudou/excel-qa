@@ -589,6 +589,7 @@ async function restoreLastTask() {
   try {
     const { data: rec } = await askApi.get(tid)
     if (!rec) return
+    lastTaskId.value = tid
     applyRecord(rec)
     if (rec.stage !== 'done' && rec.stage !== 'failed') {
       const timer = setInterval(async () => {
