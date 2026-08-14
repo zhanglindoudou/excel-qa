@@ -28,6 +28,9 @@
           <div class="card-header">
             <span>历史问题</span>
             <span class="history-count" v-if="history.length">{{ history.length }}</span>
+            <el-button text size="small" class="custom-btn-ghost hist-new" @click="newChat">
+              + 新建
+            </el-button>
           </div>
           <div class="card-body history-list" style="padding: 0; flex:1; overflow-y: auto;">
             <div
@@ -38,6 +41,12 @@
             >
               <div class="hist-question">{{ h.question }}</div>
               <div class="hist-meta">{{ h.dataset_id || '—' }}</div>
+              <span class="hist-del" title="删除" @click.stop="deleteHistory(h)">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                  <path d="M3 4h10M6.5 4V3h3v1M5 4l.5 9h5L11 4M6.5 6.5v4M9.5 6.5v4"
+                    stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+                </svg>
+              </span>
             </div>
             <div v-if="history.length === 0" class="empty-state" style="padding: var(--sp-8) var(--sp-4)">
               <div class="empty-state-desc">提出问题后会自动记录</div>
@@ -62,6 +71,7 @@
               </div>
               <div class="empty-state-title">开始提问吧</div>
               <div class="empty-state-desc">例如："今年管输里程有多少公里？" 或 "上月销量最高的产品是什么？"</div>
+              <div class="empty-state-desc hist-tip">提示：每次提问相互独立，系统不记忆上下文，请完整描述问题。</div>
             </div>
 
             <div
@@ -439,7 +449,7 @@ export function createHistoryActions({ api, confirm, getState, setState, lastTas
 
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { askApi, datasetApi } from '../api'
 import { rowsToObjects } from '../tableRows'
 import MarkdownText from '../components/MarkdownText.vue'
@@ -590,6 +600,37 @@ async function loadHistory() {
 // 最近查看的任务（切窗/刷新后恢复会话用）
 const LAST_TASK_KEY = 'qa.last.task'
 
+// 历史列表操作：删除（确认→API→当前任务则清空视图）/ 新建（清空会话）
+const historyActions = createHistoryActions({
+  api: askApi,
+  confirm: () => ElMessageBox.confirm('确定删除该历史问题？', '删除确认', { type: 'warning' })
+    .then(() => true)
+    .catch(() => false),
+  getState: () => ({ messages: messages.value, current: current.value, stage: stage.value, lastTaskId: lastTaskId.value }),
+  setState: (s) => {
+    messages.value = s.messages
+    current.value = s.current
+    stage.value = s.stage
+    lastTaskId.value = s.lastTaskId
+  },
+  lastTaskKey: LAST_TASK_KEY,
+  onChanged: loadHistory,
+})
+
+async function deleteHistory(h) {
+  try {
+    const ok = await historyActions.deleteTask(h)
+    if (ok) ElMessage.success('已删除')
+  } catch (e) {
+    ElMessage.error('删除失败：' + (e?.response?.data?.detail || e.message))
+  }
+}
+
+function newChat() {
+  historyActions.newChat()
+  ElMessage.info('已新建问答窗口')
+}
+
 // 把任务记录应用到视图：流水线阶段 + 消息区 + 数据来源区
 // （历史点击与切窗恢复共用；rows 转对象数组供查询结果表格）
 function applyRecord(rec) {
@@ -712,6 +753,7 @@ onMounted(() => { loadDatasets(); loadHistory(); restoreLastTask() })
 }
 
 .hist-item {
+  position: relative; /* 供 hover 删除按钮绝对定位 */
   padding: var(--sp-3) var(--sp-4);
   cursor: pointer;
   border-bottom: 1px solid var(--border-light);
@@ -741,6 +783,35 @@ onMounted(() => { loadDatasets(); loadHistory(); restoreLastTask() })
   font-size: var(--text-xs);
   color: var(--muted-light);
   margin-top: var(--sp-1);
+}
+
+.hist-del {
+  position: absolute;
+  right: var(--sp-3);
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted-light);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--duration-instant) var(--ease-out), color var(--duration-instant) var(--ease-out);
+  padding: 2px;
+}
+
+.hist-item:hover .hist-del {
+  opacity: 1;
+}
+
+.hist-del:hover {
+  color: var(--danger);
+}
+
+.hist-tip {
+  margin-top: var(--sp-2);
+  color: var(--muted-light);
+}
+
+.hist-new {
+  margin-left: auto;
 }
 
 /* ── Chat ───────────────────────────────────── */
