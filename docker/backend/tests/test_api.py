@@ -406,3 +406,27 @@ def test_datasets_chunks_path_traversal_rejected(monkeypatch, tmp_path):
     c = TestClient(app)
     r = c.get("/api/datasets/../etc/passwd/chunks")
     assert r.status_code == 404
+
+
+# ============================================================
+# ask delete API — 历史问答删除（无级联）
+# ============================================================
+
+def test_ask_delete_success(monkeypatch):
+    """删除 ask 任务记录 → 200 {"deleted": true}。"""
+    from app.task_store import TaskStore
+    rec = {"kind": "ask", "question": "问题", "dataset": None}
+    monkeypatch.setattr(TaskStore, "get", lambda self, tid: rec)
+    monkeypatch.setattr(TaskStore, "delete", lambda self, tid: True)
+    c = TestClient(app)
+    r = c.delete("/api/ask/1a2b3c4d5e6f7890")
+    assert r.status_code == 200
+    assert r.json() == {"deleted": True}
+
+
+def test_ask_delete_not_found(monkeypatch):
+    """任务不存在或非 ask → 404。"""
+    from app.task_store import TaskStore
+    monkeypatch.setattr(TaskStore, "get", lambda self, tid: None)
+    c = TestClient(app)
+    assert c.delete("/api/ask/1a2b3c4d5e6f7890").status_code == 404

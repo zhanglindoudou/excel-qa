@@ -59,6 +59,20 @@ def save_ask_knowledge(task_id: str):
     return result
 
 
+@router.delete("/{task_id}")
+def delete_ask(task_id: str):
+    """删除历史问答任务记录（redis）。
+
+    无级联资产：问答任务不产生 PG/MinIO 资源；已保存的人工知识 chunk
+    独立存于 asset_chunk_vectors，随数据集级联，不受本删除影响。
+    """
+    rec = store.get(task_id)
+    if not rec or rec.get("kind") != "ask":
+        raise HTTPException(404, "not found")
+    store.delete(task_id)
+    return {"deleted": True}
+
+
 @router.get("/{task_id}/events")
 async def ask_events(task_id: str):
     return StreamingResponse(
