@@ -28,7 +28,7 @@
           <div class="card-header">
             <span>历史问题</span>
             <span class="history-count" v-if="history.length">{{ history.length }}</span>
-            <el-button text size="small" class="custom-btn-ghost hist-new" @click="newChat">
+            <el-button text size="small" class="custom-btn-ghost hist-new" @click="newChat" :disabled="busy">
               + 新建
             </el-button>
           </div>
@@ -618,6 +618,7 @@ const historyActions = createHistoryActions({
 })
 
 async function deleteHistory(h) {
+  if (busy.value) return
   try {
     const ok = await historyActions.deleteTask(h)
     if (ok) ElMessage.success('已删除')
@@ -672,7 +673,10 @@ async function restoreLastTask() {
             clearInterval(timer)
             loadHistory()
           }
-        } catch (e) { /* 忽略 */ }
+        } catch (e) {
+          if (e?.response?.status === 404) { clearInterval(timer); return }
+          /* 忽略其他 */
+        }
       }, 5000)
     }
   } catch (e) { /* 忽略 */ }
