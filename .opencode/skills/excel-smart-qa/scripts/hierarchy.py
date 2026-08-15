@@ -1,0 +1,324 @@
+# -*- coding: utf-8 -*-
+"""层级序号识别：确定性纯函数模块（spec: 2026-08-15-hierarchy-excel-ingest-design.md）。
+
+仅做客观结构识别，不推断业务含义。模式→级别映射从行序推断（不硬编码），
+空序号+有数据的行视为最近层级行的子行（叶子）。非层级表调用方不输出 hierarchy 键。
+"""
+import re
+
+CHINESE = re.compile(r"^[一二三四五六七八九十百]+$")
+PAREN = re.compile(r"^[（(][一二三四五六七八九十百]+[）)]$")
+PLAIN = re.compile(r"^\d+$")
+DOT = re.compile(r"^\d+(\.\d+)+$")
+CIRCLED = re.compile(r"^[①②③④⑤⑥⑦⑧⑨⑩]+$")
+LETTER = re.compile(r"^[A-Za-z]$")
+SUMMARY_WORDS = ("合计", "总计", "小计", "Grand Total")
+
+
+def pattern_of(value):
+    """返回 (模式族名, 点分式段数)。空→EMPTY，无法识别→OTHER。"""
+    if value is None or str(value).strip() == "":
+        return "EMPTY", 0
+    s = str(value).strip()
+    if CHINESE.match(s):
+        return "CHINESE", 0
+    if PAREN.match(s):
+        return "PAREN", 0
+    if PLAIN.match(s):
+        return "PLAIN", 0
+    if DOT.match(s):
+        return "DOT", s.count(".") + 1
+    if CIRCLED.match(s):
+        return "CIRCLED", 0
+    if LETTER.match(s):
+        return "LETTER", 0
+    return "OTHER", 0
+
+
+def _is_summary_row(row):
+    return any(
+        isinstance(v, str) and (v.strip() in ("—", "-") or any(k in v for k in SUMMARY_WORDS))
+        for v in row if v is not None
+    )
+
+
+def _empty(v):
+    return v is None or (isinstance(v, str) and v.strip() == "")
+
+
+def classify_rows(rows, seq_col_idx, name_col_idx):
+    """行序推断级别并构建路径。返回 rows 列表（见模块 docstring）。
+
+    规则（spec §5.1.3/5.1.4/5.1.5）：
+    - 空白行 / 含合计/总计/小计的行 → 剔除，不进入层级树
+    - 序号匹配模式的非空行 → 层级行（模式首次出现 → 栈内最大级别+1；
+      点分式 → 最近祖先级别 + 段数 - 1；无祖先 → 段数）
+    - 序号为空但有数据的行 → 最近层级行的子行（级别 = 父级级别 + 1，叶子）
+    - 序号无模式但非空（OTHER）→ 明细行，并入最近父级（附 kind=other 标记）
+    - 父级 = 最近更高级别行；级别倒退时弹栈
+    - 最深级别行 → 明细行（is_detail=True，路径 = 父级路径；spec §5.1.6）
+    """
+    level_of = {}       # pattern -> level
+    stack = []          # (row_idx, level, path)
+    out = []
+    for i, row in enumerate(rows):
+        seq = row[seq_col_idx] if seq_col_idx < len(row) else None
+        name = row[name_col_idx] if name_col_idx < len(row) else None
+        if _empty(seq) and _empty(name):
+            continue                        # 空白行
+        if _is_summary_row(row):
+            continue                        # 合计/总计/小计行剔除
+        pat, depth = pattern_of(seq)
+        if pat == "OTHER":
+            lvl = stack[-1][1] + 1 if stack else 1
+            out.append({"row": i + 1, "level": lvl, "name": _name_of(name, seq),
+                        "path": _path_of(stack, lvl, _name_of(name, seq)),
+                        "parent_path": stack[-1][2] if stack else None,
+                        "is_detail": True, "kind": "other"})
+            continue
+        if pat == "EMPTY":
+            lvl = stack[-1][1] + 1 if stack else 1     # 空序号叶子（§5.1.4）
+            nm = _name_of(name, seq)
+            out.append({"row": i + 1, "level": lvl, "name": nm,
+                        "path": _path_of(stack, lvl, nm),
+                        "parent_path": stack[-1][2] if stack else None,
+                        "is_detail": True})
+            continue
+        if pat not in level_of:
+            if pat == "DOT":
+                # 点分式：最近祖先级别 + 段数 - 1；无祖先时 = 段数 - 1（相对级别，顶层为 1）
+                lvl = (stack[-1][1] if stack else 0) + depth - 1
+            else:
+                lvl = stack[-1][1] + 1 if stack else 1
+            level_of[pat] = lvl
+        lvl = level_of[pat]
+        while stack and stack[-1][1] >= lvl:
+            stack.pop()
+        nm = _name_of(name, seq)
+        path = stack[-1][2] + "/" + nm if stack else nm
+        parent_path = stack[-1][2] if stack else None
+        stack.append((i, lvl, path))
+        out.append({"row": i + 1, "level": lvl, "name": nm, "path": path,
+                    "parent_path": parent_path, "is_detail": False})
+    # 最深级别行 → 明细行（spec §5.1.6 示例：level 3 行 path=父级路径、is_detail=true）。
+    # 空序号叶子/OTHER 行已是明细，保留自身路径（供合计校验前缀匹配）。
+    max_level = max((r["level"] for r in out), default=0)
+    for r in out:
+        if r["level"] == max_level and not r["is_detail"]:
+            r["is_detail"] = True
+            if r["parent_path"] is not None:
+                r["path"] = r["parent_path"]
+    return out
+
+
+def _name_of(name, seq):
+    """名称缺失时以序号值占位（spec §5.1.6）。"""
+    if name is None or (isinstance(name, str) and name.strip() == ""):
+        return str(seq).strip() if seq is not None else ""
+    return str(name).strip()
+
+
+def _path_of(stack, lvl, nm):
+    if not stack or stack[-1][1] >= lvl:
+        return nm
+    return stack[-1][2] + "/" + nm
+
+
+_SEQ_COL_CANDIDATES = ("序号", "序", "编号", "no.", "no", "#")
+
+
+def find_seq_col(columns, matrix):
+    """序号列识别（spec §5.1.1）：列名候选匹配 → 层级形态验证 → 无命中时特征评分。
+
+    返回列索引；不是层级列返回 None。
+    验证：模式族占比 ≥ 80%（非空值）且存在真实父子关系
+    （有子行的行：空序号叶子行存在，或存在多级别）。
+    """
+    def _nonempty_vals(col_idx):
+        return [r[col_idx] for r in matrix
+                if col_idx < len(r) and not _empty(r[col_idx])]
+
+    def _validate(col_idx):
+        vals = _nonempty_vals(col_idx)
+        if not vals:
+            return False
+        pats = [pattern_of(v)[0] for v in vals]
+        known = sum(1 for p in pats if p != "OTHER")
+        if known / len(pats) < 0.8:
+            return False
+        # 真实父子关系：空序号+有数据行（任意其他列非空）或多级别
+        # （行短于列索引视为列上无值，不构成空序号叶子）
+        has_empty_leaf = any(
+            col_idx < len(r) and _empty(r[col_idx]) and any(not _empty(r[j]) for j in range(len(r)) if j != col_idx)
+            for r in matrix
+        )
+        levels = set()
+        for r in matrix:
+            p, _ = pattern_of(r[col_idx] if col_idx < len(r) else None)
+            if p != "EMPTY" and p != "OTHER":
+                levels.add(p)
+        return has_empty_leaf or len(levels) >= 2
+
+    # 1. 列名候选
+    for idx, c in enumerate(columns):
+        nm = str(c["name"]).strip().lower()
+        if any(cand in nm for cand in _SEQ_COL_CANDIDATES):
+            if _validate(idx):
+                return idx
+            return None
+    # 2. 特征评分：模式族占比最高且 ≥80% 的列
+    best = None
+    best_ratio = 0.8
+    for idx, c in enumerate(columns):
+        vals = _nonempty_vals(idx)
+        if not vals:
+            continue
+        pats = [pattern_of(v)[0] for v in vals]
+        ratio = sum(1 for p in pats if p != "OTHER") / len(pats)
+        if ratio >= best_ratio and _validate(idx):
+            best, best_ratio = idx, ratio
+    return best
+
+
+# 字段画像类型 → SQL 类型（draft 固定；文本给 VARCHAR(200)，数值 DECIMAL(18,2)）
+_TYPE_MAP = {
+    "text": "VARCHAR(200)", "number": "DECIMAL(18,2)", "date": "DATE",
+    "boolean": "BOOLEAN", "mixed": "TEXT", "empty": "TEXT",
+}
+
+
+def build_draft(sheet, rows, seq_col_idx):
+    """由层级行结果生成两张表的列清单（表名/字段名/类型固定，LLM 不得改动）。
+
+    层级表：id + 序号 + 名称列 + 层级级别/父级名称/路径（派生）+ 该级行非空列的并集
+    明细表：id + 序号 + 名称列 + 父级名称/路径（派生）+ 全部原始列
+    """
+    name_col = sheet["columns"][1]["name"] if len(sheet["columns"]) > 1 else None
+    group_rows = [r for r in rows if not r["is_detail"]]
+    group_nonempty = {}
+    # 层级表非空列并集：需要原始矩阵判定，此处由调用方注入 sheet["_group_cols"]
+    extra_cols = sheet.get("_group_cols", [])
+
+    def _base_cols(with_level_parent=True):
+        cols = [{"字段名": "id", "字段类型": "INT", "源列": None, "派生": "id",
+                 "说明": "程序生成主键（自增）"},
+                {"字段名": "序号", "字段类型": "VARCHAR(20)", "源列": sheet["columns"][seq_col_idx]["name"],
+                 "派生": None, "说明": "Excel 序号列原始值"}]
+        if name_col:
+            cols.append({"字段名": name_col, "字段类型": _TYPE_MAP.get(sheet["fields"].get(name_col, {}).get("type"), "TEXT"),
+                         "源列": name_col, "派生": None, "说明": "名称列（含层级行与明细行名称）"})
+        if with_level_parent:
+            cols += [{"字段名": "层级级别", "字段类型": "INT", "源列": None, "派生": "level",
+                      "说明": "层级深度（1=最高级）"},
+                     {"字段名": "父级名称", "字段类型": "VARCHAR(200)", "源列": None, "派生": "parent",
+                      "说明": "直接父级名称，根级为空"},
+                     {"字段名": "路径", "字段类型": "VARCHAR(500)", "源列": None, "派生": "path",
+                      "说明": "完整路径，如「建设库/支线管道」，/ 分隔"}]
+        return cols
+
+    def _src_cols(col_names):
+        out = []
+        for c in sheet["columns"]:
+            if c["name"] in col_names:
+                out.append({"字段名": c["name"],
+                            "字段类型": _TYPE_MAP.get(sheet["fields"].get(c["name"], {}).get("type"), "TEXT"),
+                            "源列": c["name"], "派生": None,
+                            "说明": sheet["fields"].get(c["name"], {}).get("type", "") + " 列"})
+        return out
+
+    groups_cols = _base_cols()
+    detail_cols = _base_cols(with_level_parent=False) + \
+        [{"字段名": "父级名称", "字段类型": "VARCHAR(200)", "源列": None, "派生": "parent", "说明": "直接父级名称"},
+         {"字段名": "路径", "字段类型": "VARCHAR(500)", "源列": None, "派生": "path", "说明": "完整路径"}]
+    sheet_cols = [c["name"] for c in sheet["columns"]]
+    detail_cols += _src_cols(sheet_cols)
+    groups_cols += _src_cols(extra_cols)
+    return {
+        "groups_table": sheet["name"] + "_groups",
+        "detail_table": sheet["name"],
+        "groups_columns": groups_cols,
+        "detail_columns": detail_cols,
+    }
+
+
+def sum_check(matrix, rows, value_cols, columns=None):
+    """程序合计校验（spec §5.4）：上级行数值列 ≈ 直接子行之和 → total，否则 attribute。
+
+    返回 {行号(1-based str): {列名: "total"|"attribute"}}；仅对有值的数值列判定。
+    列名由 columns（sheet["columns"] 形如 [{"name": ...}]，按列索引对齐）解析，
+    未传或越界时回退为列索引字符串。容差：|v - sum| / max(|sum|, 1) < 0.01 视为合计。
+    """
+    def _num(v):
+        try:
+            f = float(v)
+            return f
+        except (TypeError, ValueError):
+            return None
+
+    def _col_name(col):
+        if columns and col < len(columns) and columns[col].get("name"):
+            return columns[col]["name"]
+        return str(col)
+
+    details = [r for r in rows if r["is_detail"]]
+    out = {}
+    for r in rows:
+        if r["is_detail"]:
+            continue
+        # 全部叶子后代（路径前缀匹配），非仅直接子级——合计 = 各级明细之和
+        subs = [d for d in details if d["path"].startswith(r["path"] + "/")]
+        if not subs:
+            continue
+        row_vals = {}
+        for col in value_cols:
+            v = _num(matrix[r["row"] - 1][col]) if r["row"] - 1 < len(matrix) and col < len(matrix[r["row"] - 1]) else None
+            if v is None:
+                continue
+            s = 0.0
+            for s_r in subs:
+                s_v = _num(matrix[s_r["row"] - 1][col]) if s_r["row"] - 1 < len(matrix) and col < len(matrix[s_r["row"] - 1]) else None
+                if s_v is not None:
+                    s += s_v
+            if s and abs(v - s) / max(abs(s), 1.0) < 0.01:
+                row_vals[_col_name(col)] = "total"
+            else:
+                row_vals[_col_name(col)] = "attribute"
+        if row_vals:
+            out[str(r["row"])] = row_vals
+    return out
+
+
+def draft_errors(structure, tables):
+    """校验分析2 schema part 的表集合与程序草案一致（spec §5.2 强制校验）。
+
+    返回错误列表 [{severity, code, message, path}]；无层级返回 []。
+    """
+    errors = []
+    for sheet in structure["sheets"]:
+        h = sheet.get("hierarchy")
+        if not h:
+            continue
+        draft = h["draft"]
+        by_name = {t["表名"]: t for t in tables}
+        want = {"groups": draft["groups_table"], "detail": draft["detail_table"]}
+        for role, tname in want.items():
+            t = by_name.get(tname)
+            if not t:
+                errors.append({"severity": "error", "code": "HIER_TABLE_MISSING",
+                               "message": f"层级表 {tname}（{role}）缺失", "path": None})
+                continue
+            want_cols = draft["groups_columns"] if role == "groups" else draft["detail_columns"]
+            have = {c["字段名"]: c for c in t.get("columns", [])}
+            for wc in want_cols:
+                hc = have.get(wc["字段名"])
+                if not hc:
+                    errors.append({"severity": "error", "code": "HIER_COL_MISSING",
+                                   "message": f"{tname} 缺字段: {wc['字段名']}", "path": None})
+                    continue
+                if hc.get("源列") != wc["源列"] or hc.get("字段类型") != wc["字段类型"]:
+                    errors.append({"severity": "error", "code": "HIER_COL_MISMATCH",
+                                   "message": f"{tname}.{wc['字段名']} 与草案不一致（源列/类型固定）", "path": None})
+            for extra in set(have) - {c["字段名"] for c in want_cols}:
+                errors.append({"severity": "error", "code": "HIER_COL_EXTRA",
+                               "message": f"{tname} 多出草案外字段: {extra}", "path": None})
+    return errors
