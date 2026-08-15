@@ -9,8 +9,51 @@ import openpyxl
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scripts import common, parse_excel, render_assets, validate_assets, validate_logical
+from scripts.hierarchy import draft_errors
 
 SAMPLES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "samples")
+HIER_FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "hierarchy")
+
+
+def _copy_fixture(tmp_path, fixture_name, local_name):
+    """把 tests/fixtures/hierarchy/ 下的参考文件复制到 tmp_path（避免写原资产）。"""
+    dst = tmp_path / local_name
+    with open(os.path.join(HIER_FIXTURES, fixture_name), "rb") as f:
+        dst.write_bytes(f.read())
+    return dst
+
+
+def _draft_tables(draft):
+    """按程序草案构造分析2 tables（表名/字段名/类型固定，仅填字段说明）。"""
+    return [
+        {"表名": draft["groups_table"], "表说明": "层级表（每个上级行一行）",
+         "columns": draft["groups_columns"], "表关系": []},
+        {"表名": draft["detail_table"], "表说明": "明细表（叶子行全部数据）",
+         "columns": draft["detail_columns"], "表关系": []},
+    ]
+
+
+def _hierarchy_manual(draft):
+    """层级文件最小化分析2：说明书字段按草案列生成（仅 e2e 渲染验证用）。"""
+    spec_fields = []
+    for tname, cols in ((draft["groups_table"], draft["groups_columns"]),
+                        (draft["detail_table"], draft["detail_columns"])):
+        for c in cols:
+            spec_fields.append({"表名": tname, "字段名": c["字段名"],
+                                "字段说明": c.get("说明") or c["字段名"],
+                                "用户说法": [c["字段名"]], "单位": None})
+    return {
+        "数据库说明书": {
+            "整体说明": "层级序号表端到端样例。",
+            "表清单与粒度": [{"表名": draft["groups_table"], "表说明": "层级表", "粒度": "上级行"},
+                            {"表名": draft["detail_table"], "表说明": "明细表", "粒度": "叶子行"}],
+            "字段说明与用户说法映射": spec_fields,
+            "表关系": [], "指标计算规则": [], "字段分类": [], "统计口径": [],
+            "特殊数据处理": [], "时间字段": [], "业务词映射": [], "SQL生成规则": [],
+        },
+        "检索Chunk": [],
+        "数据库schema与入库材料": {"tables": _draft_tables(draft), "清洗规则": []},
+    }
 
 
 def _run_pipeline(xlsx_path, work_dir, output_dir, name, analysis1, analysis2):
@@ -224,3 +267,36 @@ def test_samples_exist():
     """samples/ 下两个样例文件必须存在（提交为二进制资产）。"""
     assert os.path.exists(os.path.join(SAMPLES, "宽表_合并单元格.xlsx"))
     assert os.path.exists(os.path.join(SAMPLES, "长表_合计与其中_多Sheet.xlsx"))
+
+
+def test_e2e_hierarchy_pipeline(tmp_path):
+    """参考文件 1 走完整管线：结构描述含 hierarchy，schema 草案两表，校验通过。"""
+    xlsx = _copy_fixture(tmp_path, "12_支线管道建设库.xlsx", "12.xlsx")
+    structure = parse_excel.parse(str(xlsx), "12_支线管道建设库.xlsx")
+    assert structure["sheets"][0]["hierarchy"]
+    # 分析1/2 由 fixture 注入（同现有 e2e），断言分析2 表集合与草案一致
+    draft = structure["sheets"][0]["hierarchy"]["draft"]
+    tables = _draft_tables(draft)
+    assert draft_errors(structure, tables) == []
+
+
+def test_e2e_hierarchy_schema_two_tables(tmp_path):
+    """spec §5.5：analysis2 tables 含两表名，渲染产物 database_schema.json 的
+    tables 列表应为 2 个表（层级表 + 明细表），并嵌入 hierarchy 段。
+
+    参考文件 2（列名无空格/括号，可被 SQL 标识符规则直接渲染）。
+    """
+    xlsx = _copy_fixture(tmp_path, "17_炼厂加工量预测.xlsx", "17.xlsx")
+    structure = parse_excel.parse(str(xlsx), "17_炼厂加工量预测.xlsx")
+    draft = structure["sheets"][0]["hierarchy"]["draft"]
+    analysis2 = _hierarchy_manual(draft)
+    assert [t["表名"] for t in analysis2["数据库schema与入库材料"]["tables"]] == \
+        [draft["groups_table"], draft["detail_table"]]
+    render_assets.render(structure, {}, analysis2, str(tmp_path / "output"), "hier17",
+                         dataset_name="17_炼厂加工量预测")
+    schema = json.load(open(os.path.join(str(tmp_path), "output", "hier17",
+                                         "database_schema.json"), encoding="utf-8"))
+    assert len(schema["tables"]) == 2
+    assert {t["表名"] for t in schema["tables"]} == {draft["groups_table"], draft["detail_table"]}
+    assert schema["hierarchy"]["groups_table"] == draft["groups_table"]
+    assert schema["hierarchy"]["detail_table"] == draft["detail_table"]

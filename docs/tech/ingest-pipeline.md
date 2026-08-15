@@ -46,7 +46,7 @@ prompt 组装（`ingest_service.py`）：`分析1.prompt.md` 模板替换 `{结�
 
 ## 4. 阶段 3 — validating1（逻辑校验 + 修正循环）
 
-`_fix_loop`（详见 §7）驱动 `scripts.validate_logical.py`（结构描述 + analysis1 → 错误清单），jsonschema 前置校验（`templates/schema_analysis1.json`）。
+`_fix_loop`（详见 §8）驱动 `scripts.validate_logical.py`（结构描述 + analysis1 → 错误清单），jsonschema 前置校验（`templates/schema_analysis1.json`）。
 
 ### 4.1 错误码全集（validate_logical）
 
@@ -119,11 +119,21 @@ prompt 注入内容：
 | `校验报告.md` | 外部已生成则复用 |
 | `处理报告.md` | 输入/阶段/修正轮次/资产清单（行数 = 表头修正后的有效行数） |
 
-## 6. 阶段 5 — validating2（一致性校验 + 修正循环）
+## 6. 层级序号表（hierarchy 段）
+
+序号列编码上下级关系的报表式 Excel（任意深度/格式变体/叶子行序号可为空）由 `scripts/hierarchy.py` 程序化识别（不依赖 LLM），结构描述 sheet 内输出 `hierarchy` 段。设计见 [层级序号入库 spec](../superpowers/specs/2026-08-15-hierarchy-excel-ingest-design.md) 与 [plan](../superpowers/plans/2026-08-15-hierarchy-excel-ingest.md)。全流程：
+
+1. **解析（阶段 1）**：`detect_hierarchy` 识别序号列（列名候选 → 层级形态验证 → 特征评分）→ `classify_rows` 按行序推断级别/父级/路径（合计/总计/小计行剔除）→ `sum_check` 程序合计校验（上级行数值列 ≈ 全部叶子后代之和判 `total`，否则 `attribute`）
+2. **草案固定（阶段 1 产物）**：`hierarchy.draft` 固定两表的表名/字段名/类型——**层级表** `{sheet}_groups`（每个上级行一行：id/序号/名称/层级级别/父级名称/路径 + 该级行非空列并集）与**明细表** `{sheet}`（叶子行全部数据，含 `父级名称`/`路径` 派生列）；分析2 只填字段说明/口径
+3. **强制校验（阶段 5）**：`draft_errors` 检查分析2 表集合与草案一致——表缺失/字段缺失/源列或类型与草案不一致/多出草案外字段 → `HIER_TABLE_MISSING`/`HIER_COL_MISSING`/`HIER_COL_MISMATCH`/`HIER_COL_EXTRA`（error）
+4. **两表装载（阶段 6/7）**：`database_schema.json` 嵌入 `hierarchy` 段（seq_col/sheet/两表名/rows/sum_check），`load_to_db.load_postgres` 据此两表分流装载（层级表 = 上级行，明细表 = 叶子行；id 自增、父级名称/路径按层级行信息派生填充）
+5. **说明书标注（阶段 4 渲染）**：说明书追加「层级结构」章节——层级说明/强制口径（序号列、两表语义）/合计校验标注/重名分组提示
+
+## 7. 阶段 5 — validating2（一致性校验 + 修正循环）
 
 `_fix_loop` 驱动 `scripts.validate_assets.py`。每轮修正后 `_post_fix` 重渲染 chunks。
 
-### 6.1 错误码全集（validate_assets）
+### 7.1 错误码全集（validate_assets）
 
 | 错误码 | severity | 校验内容 |
 |---|---|---|
@@ -142,14 +152,14 @@ prompt 注入内容：
 
 领域线索自适应提取（`_extract_domain_hints`）：不硬编码领域词——从列名括号后缀（「金额(万元)」→ 万元）与列名模式提取单位/时间粒度/维度线索。
 
-### 6.2 修正循环兜底（_programmatic_fallback）
+### 7.2 修正循环兜底（_programmatic_fallback）
 
 最后一轮失败后执行：
 1. `_strip_table_prefixes`：剥离 fields part 指标「涉及字段」的表名前缀（`fact_x.xxx → xxx`）→ 重 merge（`check=False`）
 2. `_repair_stat_units`：对 STAT_UNIT_MISSING 指标注入单位（analysis1 字段语义单位 → 列名括号后缀 → 兜底「（计量单位待确认）」）；必须 merge 之后执行（否则被覆盖）
 3. 重渲染 + 重校验，`error=0` 即通过
 
-## 7. 修正循环与三级兜底（_fix_loop）
+## 8. 修正循环与三级兜底（_fix_loop）
 
 ```
 for round in 1..FIX_MAX_ROUNDS(默认3):
@@ -160,10 +170,10 @@ for round in 1..FIX_MAX_ROUNDS(默认3):
   ④ 有错误 → 构建修正 prompt（修正.prompt.md：上下文信息/错误清单/当前 JSON + 结构提示 + 规则 + 保留指令）
      LLM 重写 → 写回 → post_fix_hook（如重渲染 chunks）
   ⑤ 最后一轮失败 → programmatic_fallback 程序化兜底
-所有轮次 + 程序化兜底失败 → opencode 深度诊断兜底（§8）
+所有轮次 + 程序化兜底失败 → opencode 深度诊断兜底（§9）
 ```
 
-## 8. OpenCode 兜底诊断
+## 9. OpenCode 兜底诊断
 
 所有自动手段耗尽后，请求 `qa-opencode:4096`（OpenCode serve HTTP API）：
 
@@ -174,7 +184,7 @@ for round in 1..FIX_MAX_ROUNDS(默认3):
 
 未配置 `OPENCODE_URL` 或全部失败 → `RuntimeError("...修正超限...")` → 任务 failed。
 
-## 9. 阶段 6/7 — 落地与向量化
+## 10. 阶段 6/7 — 落地与向量化
 
 ### materializing（materialize.py 一键串行）
 
@@ -193,20 +203,20 @@ for round in 1..FIX_MAX_ROUNDS(默认3):
 3. 每个 chunk：embedding 文本 = `topic + " " + content + "。可回答的问题：q1；q2；q3"`（最多 3 条，提升检索命中）→ `INSERT`（chunk_id=topic，raw=chunk.json 原文，answer_sql 恒 NULL）
 4. **先删后插**：DELETE 仅删 `answer_sql IS NULL OR = ''` 的 Excel chunk 行——**保留人工知识行**（answer_sql 非空），单事务幂等
 
-## 10. 临时数据清理（_cleanup_ingest_temp）
+## 11. 临时数据清理（_cleanup_ingest_temp）
 
 - **成功**：删 `work/{uuid}` 中间产物 + 上传的原始 excel（数据已在 PG/MinIO）
 - **失败**：删 `work/{uuid}` + `assets/{uuid}` 不完整资产，**保留原始 excel 供重试**
 - 清理失败只记日志不影响任务状态
 
-## 11. 断点续跑
+## 12. 断点续跑
 
 skill 各脚本设计为幂等/可重跑：
 - 表 DROP→CREATE→重插；元数据先删后插；MinIO 同名覆盖；向量表先删后插
 - `materialize.py --only load|upload|relations` 可部分重跑
 - 处理报告记录断点续跑状态
 
-## 12. 提示词资产一览
+## 13. 提示词资产一览
 
 | 文件 | 用途 |
 |---|---|

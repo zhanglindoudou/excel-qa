@@ -57,6 +57,16 @@ python -m scripts.parse_excel --input <xlsx> --outdir work --name <uuid> --origi
 
 产出 `work/<uuid>/结构描述.json`（Sheet/表头/列/类型/画像/合并单元格，不推断业务含义）。断点续跑：文件已存在则跳过（也可直接复用已有结构描述）。
 
+### 层级序号表（结构描述含 hierarchy 段）
+
+- 序号列编码上下级关系的报表式 Excel（任意深度/格式变体/叶子行序号可为空），
+  由 `scripts/hierarchy.py` 程序化识别（不依赖 LLM）
+- 入库建模为两张表：**层级表**（`{sheet}_groups`，每个上级行一行）+ **明细表**
+  （叶子行全部数据，含 `父级名称`/`路径` 下填列）
+- 表名/列名/类型由程序草案固定（`hierarchy.draft`），分析2 只填字段说明/口径；
+  说明书含「层级结构」章节（口径标注/合计校验/重名提示）
+- 校验器强制 `HIER_*` 错误：表集合与草案不一致即失败
+
 ### 阶段二：LLM 分析1（会话模型）
 
 1. 读取 `work/<uuid>/结构描述.json`，加载 `prompts/分析1.prompt.md` 并注入结构描述。
