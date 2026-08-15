@@ -2109,3 +2109,16 @@ def test_generate_sql_logs_prompt_at_debug(caplog):
                                   answer_sql="SELECT SUM(gdp) FROM t")
     assert any("历史参考 SQL" in r.message for r in caplog.records)
     assert any("SQL 生成 prompt" in r.message for r in caplog.records)
+
+
+# ============================================================
+# SQL_SYSTEM_PROMPT — 层级路径列规则（Task 6）
+# ============================================================
+
+from scripts.rag_pipeline import SQL_SYSTEM_PROMPT
+
+
+def test_sql_prompt_has_hierarchy_path_rules():
+    assert "路径" in SQL_SYSTEM_PROMPT
+    assert "LIKE" in SQL_SYSTEM_PROMPT
+    assert "层级表" in SQL_SYSTEM_PROMPT

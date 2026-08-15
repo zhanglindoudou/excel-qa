@@ -792,7 +792,12 @@ SQL_SYSTEM_PROMPT = (
     "   GROUP BY hm.hotel_name, bt.booking_channel, gi.membership_level\n"
     "   ORDER BY total_revenue DESC\n"
     "   ⚠️ 问题里的维度词（渠道、会员等级）是 GROUP BY 分组维度，"
-    "禁止写成 WHERE 过滤条件，也禁止省略问题的任何维度。"
+    "禁止写成 WHERE 过滤条件，也禁止省略问题的任何维度。\n"
+    "- 层级路径列（说明书「层级结构」章节有标注时）：按组/类过滤必须用「路径」列——\n"
+    "  `路径 = '父级名/组名'` 精确匹配该组（不含子级），`路径 LIKE '父级名/%'` 前缀匹配\n"
+    "  （含全部子级）；重名分组（说明书已列）必须带完整路径区分。\n"
+    "- 汇总统计：**只对明细表做聚合**（SUM/COUNT/GROUP BY 路径）；层级表数值列为\n"
+    "  合计/属性值（说明书已标注 total/attribute），不得参与 SUM。"
 )
 
 
