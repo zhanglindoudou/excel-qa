@@ -130,7 +130,8 @@ _SEQ_COL_CANDIDATES = ("序号", "序", "编号", "no.", "no", "#")
 def find_seq_col(columns, matrix):
     """序号列识别（spec §5.1.1）：列名候选匹配 → 层级形态验证 → 无命中时特征评分。
 
-    返回列索引；不是层级列返回 None。
+    返回 columns 列表位置（非矩阵列索引——调用方须经 columns[idx]["col_idx"]
+    转换，start_col>0 时二者不等）；不是层级列返回 None。
     验证：模式族占比 ≥ 80%（非空值）且存在真实父子关系
     （有子行的行：空序号叶子行存在，或存在多级别）。
     """
@@ -163,19 +164,19 @@ def find_seq_col(columns, matrix):
     for idx, c in enumerate(columns):
         nm = str(c["name"]).strip().lower()
         if any(cand in nm for cand in _SEQ_COL_CANDIDATES):
-            if _validate(idx):
+            if _validate(c.get("col_idx", idx)):
                 return idx
             return None
     # 2. 特征评分：模式族占比 ≥80% 且通过验证的列中取占比最高者；平局取先出现列（F4）
     best = None
     best_ratio = 0.0
     for idx, c in enumerate(columns):
-        vals = _nonempty_vals(idx)
+        vals = _nonempty_vals(c.get("col_idx", idx))
         if not vals:
             continue
         pats = [pattern_of(v)[0] for v in vals]
         ratio = sum(1 for p in pats if p != "OTHER") / len(pats)
-        if ratio >= 0.8 and _validate(idx) and ratio > best_ratio:
+        if ratio >= 0.8 and _validate(c.get("col_idx", idx)) and ratio > best_ratio:
             best, best_ratio = idx, ratio
     return best
 
@@ -341,10 +342,13 @@ def detect_hierarchy(sheet, matrix):
     seq_idx = find_seq_col(sheet["columns"], data_matrix)
     if seq_idx is None:
         return None
-    name_col_idx = 1 if len(sheet["columns"]) > 1 else None
-    if name_col_idx is None:
+    if len(sheet["columns"]) <= 1:
         return None  # 单列表无名称列，不构成层级表（build_draft 亦要求名称列）
-    rows = classify_rows(data_matrix, seq_idx, name_col_idx)
+    # find_seq_col 返回 columns 列表位置；矩阵索引须经 col_idx 转换
+    # （start_col>0 时列表位置 ≠ 矩阵列索引，直接混用会静默丢失层级识别）
+    seq_col_ci = sheet["columns"][seq_idx]["col_idx"]
+    name_col_ci = sheet["columns"][1]["col_idx"]
+    rows = classify_rows(data_matrix, seq_col_ci, name_col_ci)
     if not rows or not any(not r["is_detail"] for r in rows):
         return None  # 全是叶子/无层级行 → 非层级
     # 行号偏移：数据区相对行号 → Excel 绝对行号（sum_check/level_specs 用完整 matrix）
@@ -356,24 +360,26 @@ def detect_hierarchy(sheet, matrix):
     extra = []
     for col in sheet["columns"]:
         ci = col["col_idx"]
-        if ci == seq_idx or ci == name_col_idx:
+        if ci == seq_col_ci or ci == name_col_ci:
             continue
         if any(ci < len(matrix[r]) and not _empty(matrix[r][ci]) for r in group_rowset):
             extra.append(col["name"])
     sheet["_group_cols"] = extra
-    draft = build_draft(sheet, rows, seq_idx)
+    draft = build_draft(sheet, rows, seq_idx)  # build_draft 内部用 columns 列表位置查名
     sheet.pop("_group_cols", None)  # 内部装配键不落入结构描述 JSON
+    # 数值列排除序号列（层级标识非数值指标，避免「序号: attribute」噪音）
     value_cols = [c["col_idx"] for c in sheet["columns"]
-                  if sheet["fields"].get(c["name"], {}).get("type") == "number"]
+                  if c["col_idx"] != seq_col_ci
+                  and sheet["fields"].get(c["name"], {}).get("type") == "number"]
     sc = sum_check(matrix, rows, value_cols, columns=sheet["columns"])
     seq_col_name = sheet["columns"][seq_idx]["name"]
-    name_col_name = sheet["columns"][name_col_idx]["name"] if name_col_idx is not None else None
+    name_col_name = sheet["columns"][1]["name"]
     patterns = []
     for r in rows:
-        p, _ = pattern_of(matrix[r["row"] - 1][seq_idx] if seq_idx < len(matrix[r["row"] - 1]) else None)
+        p, _ = pattern_of(matrix[r["row"] - 1][seq_col_ci] if seq_col_ci < len(matrix[r["row"] - 1]) else None)
         if p != "EMPTY" and p != "OTHER" and p not in [x["pattern"] for x in patterns]:
             patterns.append({"level": r["level"], "pattern": p,
-                             "example": str(matrix[r["row"] - 1][seq_idx])})
+                             "example": str(matrix[r["row"] - 1][seq_col_ci])})
     return {
         "seq_col": seq_col_name,
         "name_col": name_col_name,

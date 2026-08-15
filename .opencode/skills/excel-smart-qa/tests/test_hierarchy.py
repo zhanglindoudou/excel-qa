@@ -216,3 +216,37 @@ def test_draft_errors_col_extra():
               {"表名": "S", "columns": []}]
     errs = draft_errors(struct, tables)
     assert any(e["code"] == "HIER_COL_EXTRA" and "额外列" in e["message"] for e in errs)
+
+from scripts.hierarchy import detect_hierarchy
+
+
+def test_detect_hierarchy_start_col_offset():
+    """I1 修复：start_col>0（首列空白，数据从 B 列起）时序号/名称列索引正确。
+
+    find_seq_col 返回 columns 列表位置，须经 sheet["columns"][idx]["col_idx"]
+    转为矩阵列索引后再用于 classify_rows/_group_cols/patterns——直接混用会
+    把空首列当序号列，层级识别静默丢失（hierarchy 键缺失）。
+    """
+    matrix = [
+        [None, "序号", "项目名称", "数值"],
+        [None, "一", "建设库", None],
+        [None, "（一）", "支线管道", None],
+        [None, "1", "中俄东线南段", 639.9],
+        [None, "2", "陕京四线增输工程", 66.2],
+    ]
+    sheet = {
+        "name": "t",
+        "columns": [{"name": "序号", "col_idx": 1},
+                    {"name": "项目名称", "col_idx": 2},
+                    {"name": "数值", "col_idx": 3}],
+        "fields": {"序号": {"type": "text"}, "项目名称": {"type": "text"},
+                   "数值": {"type": "number"}},
+        "data_range": {"start_row": 2, "end_row": 5, "start_col": 2, "end_col": 4},
+    }
+    h = detect_hierarchy(sheet, matrix)
+    assert h is not None
+    assert h["seq_col"] == "序号"
+    assert [x["level"] for x in h["rows"]] == [1, 2, 3, 3]
+    assert h["rows"][0]["path"] == "建设库"
+    assert h["rows"][2]["is_detail"] is True
+    assert h["sum_check"] == {}

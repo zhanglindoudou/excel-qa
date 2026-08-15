@@ -491,6 +491,7 @@ def test_hierarchy_pipeline_file1(tmp_path):
     assert h["rows"][1]["path"] == "建设库/支线管道"
     assert h["rows"][2]["is_detail"] is True
     assert h["draft"]["groups_table"] == "12_支线管道建设库_groups"
+    assert h["rows"][0]["row"] == 2  # Excel 绝对行号（数据区偏移正确）
     # 层级行序号是 一/（一），明细行是 1/2/3
 
 
@@ -511,8 +512,11 @@ def test_hierarchy_pipeline_file2(tmp_path):
     assert len(detail) > 0 and len(nodes) > 0
     assert nodes[0]["level"] == 1
     assert detail[0]["level"] == 2 and detail[0]["parent_path"] == nodes[0]["path"]
+    assert h["rows"][0]["row"] == 2  # Excel 绝对行号（数据区偏移正确）
     # 合计校验：天津行 = 子行之和 → total（sum_check 值 dict 中某数值列标 total）
     assert any(row_sc.get("2026年") == "total" for row_sc in h["sum_check"].values())
+    # M2: 序号列是层级标识非数值指标，不参与合计校验（无「序号: attribute」噪音）
+    assert all("序号" not in row_sc for row_sc in h["sum_check"].values())
 
 
 def test_hierarchy_absent_for_flat(tmp_path):
