@@ -22,6 +22,7 @@ import openpyxl
 import pandas as pd
 
 from scripts import common
+from scripts import hierarchy
 
 MAX_PARSE_ENUM_VALUES = 200  # 字段枚举值注入上限(与 render_assets 对齐;全列去重完整,仅截断)
 ENUM_JUDGE_LIMIT = 100  # 枚举判定阈值: 文本字段 unique_count<=100 视为可枚举,否则自由文本
@@ -275,7 +276,7 @@ def _build_sheet(name, matrix, merged_ranges):
     start_row = header_idx + 2  # 数据从表头下一行开始
     end_row = start_row + max(last_data_row_idx, 0) if last_data_row_idx >= 0 else start_row
 
-    return {
+    sheet = {
         "name": name,
         "header_row": header_idx + 1,
         "header_candidates": [c + 1 for c in header_candidates],
@@ -291,6 +292,12 @@ def _build_sheet(name, matrix, merged_ranges):
         ],
         "fields": fields,
     }
+    # 层级结构识别（spec 2026-08-15-hierarchy-excel-ingest-design.md §5.1）：
+    # 非层级表返回 None，不输出 hierarchy 键（向后兼容）
+    hier = hierarchy.detect_hierarchy(sheet, matrix)
+    if hier:
+        sheet["hierarchy"] = hier
+    return sheet
 
 
 def _parse_xlsx(path, file_name=None):

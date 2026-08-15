@@ -466,3 +466,63 @@ def test_invalid_values_only_for_status_columns(tmp_path):
     assert fields["产品类别"]["无效值"] == []
     # 状态列：正常识别
     assert fields["订单状态"]["无效值"] == ["已取消", "退货"]
+
+
+# ---- 层级结构识别接线（spec 2026-08-15-hierarchy-excel-ingest-design.md §5.1）----
+
+FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "hierarchy")
+
+
+def test_hierarchy_pipeline_file1(tmp_path):
+    """参考文件 1：一/（一）/1 三级，上级行无数据。"""
+    src = os.path.join(FIXTURES, "12_支线管道建设库.xlsx")
+    out = os.path.join(tmp_path, "out.xlsx")
+    with open(src, "rb") as f:
+        data = f.read()
+    with open(out, "wb") as f:
+        f.write(data)
+    r = parse_excel.parse(out, "12_支线管道建设库.xlsx")
+    s = r["sheets"][0]
+    h = s["hierarchy"]
+    assert h["seq_col"] == "序号"
+    levels = [x["level"] for x in h["rows"]]
+    assert levels == [1, 2, 3, 3, 3, 2, 3, 1, 2, 3, 3, 2, 3, 3, 2, 3]
+    assert h["rows"][0]["path"] == "建设库"
+    assert h["rows"][1]["path"] == "建设库/支线管道"
+    assert h["rows"][2]["is_detail"] is True
+    assert h["draft"]["groups_table"] == "12_支线管道建设库_groups"
+    # 层级行序号是 一/（一），明细行是 1/2/3
+
+
+def test_hierarchy_pipeline_file2(tmp_path):
+    """参考文件 2：上级行带合计数据 + 空序号叶子行 + 无子行上级行。"""
+    src = os.path.join(FIXTURES, "17_炼厂加工量预测.xlsx")
+    out = os.path.join(tmp_path, "out.xlsx")
+    with open(src, "rb") as f:
+        data = f.read()
+    with open(out, "wb") as f:
+        f.write(data)
+    r = parse_excel.parse(out, "17_炼厂加工量预测.xlsx")
+    s = r["sheets"][0]
+    h = s["hierarchy"]
+    assert h["seq_col"] == "序号"
+    detail = [x for x in h["rows"] if x["is_detail"]]
+    nodes = [x for x in h["rows"] if not x["is_detail"]]
+    assert len(detail) > 0 and len(nodes) > 0
+    assert nodes[0]["level"] == 1
+    assert detail[0]["level"] == 2 and detail[0]["parent_path"] == nodes[0]["path"]
+    # 合计校验：天津行 = 子行之和 → total（sum_check 值 dict 中某数值列标 total）
+    assert any(row_sc.get("2026年") == "total" for row_sc in h["sum_check"].values())
+
+
+def test_hierarchy_absent_for_flat(tmp_path):
+    """平级流水号表不输出 hierarchy 键（向后兼容）。"""
+    out = tmp_path / "flat.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["序号", "名称", "数值"])
+    for i in range(1, 40):
+        ws.append([i, f"行{i}", i * 1.5])
+    wb.save(out)
+    r = parse_excel.parse(str(out))
+    assert "hierarchy" not in r["sheets"][0]

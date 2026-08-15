@@ -326,3 +326,59 @@ def draft_errors(structure, tables):
                 errors.append({"severity": "error", "code": "HIER_COL_EXTRA",
                                "message": f"{tname} 多出草案外字段: {extra}", "path": None})
     return errors
+
+
+def detect_hierarchy(sheet, matrix):
+    """入口：sheet 为 _build_sheet 产物（须含 columns/fields/data_range），
+    matrix 为原始行矩阵（values_only，含表头行）。非层级返回 None。
+
+    流程：数据区切片 → 找序号列（find_seq_col）→ classify_rows → 行号偏移
+    （数据区相对 → Excel 绝对）→ 层级行非空列并集 → build_draft → sum_check
+    → 组装 hierarchy 段。seq_col/name_col 键为列名。
+    """
+    start = sheet["data_range"]["start_row"]
+    data_matrix = matrix[start - 1:]  # 数据区矩阵（不含表头，1-based start_row）
+    seq_idx = find_seq_col(sheet["columns"], data_matrix)
+    if seq_idx is None:
+        return None
+    name_col_idx = 1 if len(sheet["columns"]) > 1 else None
+    if name_col_idx is None:
+        return None  # 单列表无名称列，不构成层级表（build_draft 亦要求名称列）
+    rows = classify_rows(data_matrix, seq_idx, name_col_idx)
+    if not rows or not any(not r["is_detail"] for r in rows):
+        return None  # 全是叶子/无层级行 → 非层级
+    # 行号偏移：数据区相对行号 → Excel 绝对行号（sum_check/level_specs 用完整 matrix）
+    offset = start - 1
+    for r in rows:
+        r["row"] += offset
+    # 层级行非空列并集（不含序号列/名称列）——build_draft 前置
+    group_rowset = {r["row"] - 1 for r in rows if not r["is_detail"]}
+    extra = []
+    for col in sheet["columns"]:
+        ci = col["col_idx"]
+        if ci == seq_idx or ci == name_col_idx:
+            continue
+        if any(ci < len(matrix[r]) and not _empty(matrix[r][ci]) for r in group_rowset):
+            extra.append(col["name"])
+    sheet["_group_cols"] = extra
+    draft = build_draft(sheet, rows, seq_idx)
+    sheet.pop("_group_cols", None)  # 内部装配键不落入结构描述 JSON
+    value_cols = [c["col_idx"] for c in sheet["columns"]
+                  if sheet["fields"].get(c["name"], {}).get("type") == "number"]
+    sc = sum_check(matrix, rows, value_cols, columns=sheet["columns"])
+    seq_col_name = sheet["columns"][seq_idx]["name"]
+    name_col_name = sheet["columns"][name_col_idx]["name"] if name_col_idx is not None else None
+    patterns = []
+    for r in rows:
+        p, _ = pattern_of(matrix[r["row"] - 1][seq_idx] if seq_idx < len(matrix[r["row"] - 1]) else None)
+        if p != "EMPTY" and p != "OTHER" and p not in [x["pattern"] for x in patterns]:
+            patterns.append({"level": r["level"], "pattern": p,
+                             "example": str(matrix[r["row"] - 1][seq_idx])})
+    return {
+        "seq_col": seq_col_name,
+        "name_col": name_col_name,
+        "level_specs": patterns,
+        "rows": rows,
+        "draft": draft,
+        "sum_check": sc,
+    }
