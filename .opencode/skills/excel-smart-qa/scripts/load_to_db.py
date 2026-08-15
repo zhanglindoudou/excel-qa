@@ -231,7 +231,9 @@ def _read_hierarchy_table_rows(excel_path, sheet_name, hierarchy, table_kind, co
 
     table_kind: "groups" | "detail"。
     返回 rows_by_field：{字段名: [值, ...]}（仅非派生列，按行序）。
-    表头行 = 第一条层级/明细行的前一行的前一……即 rows[0]["row"] - 2（0-based）；
+    表头行 = data_start_row - 2（0-based；data_start_row = 结构描述 data_range.start_row，
+    1-based 数据起始行，其上一行即表头）。旧 schema 无 data_start_row 时回退
+    rows[0]["row"] - 2（假设首条存活行即数据起始行，I2 修复前行为）。
     列映射按表头单元格文本匹配源列名。
 
     与 _read_table_rows 不同：层级表的行号来自 hierarchy.rows（parse 时确定），
@@ -239,9 +241,17 @@ def _read_hierarchy_table_rows(excel_path, sheet_name, hierarchy, table_kind, co
     非派生列按字段名从 rows_by_field 取（按行序对齐，与列定义顺序无关）。
     """
     wb = _load_workbook(excel_path)
-    ws = wb[sheet_name] if sheet_name in wb.sheetnames else wb.active
+    if sheet_name not in wb.sheetnames:
+        raise ValueError(
+            f"层级表 sheet「{sheet_name}」在 Excel 中不存在（可用: {list(wb.sheetnames)}）"
+        )
+    ws = wb[sheet_name]
     matrix = [list(r) for r in ws.iter_rows(values_only=True)]
-    header_row_idx = min(r["row"] for r in hierarchy["rows"]) - 2
+    drs = hierarchy.get("data_start_row")
+    if drs:
+        header_row_idx = drs - 2
+    else:
+        header_row_idx = min(r["row"] for r in hierarchy["rows"]) - 2
     header = matrix[header_row_idx] if 0 <= header_row_idx < len(matrix) else []
     col_map = {str(v): i for i, v in enumerate(header)}
     src_cols = {c["字段名"]: c["源列"] for c in columns if c.get("源列")}
@@ -619,13 +629,22 @@ def load_postgres(schema_path, excel_path, dataset, params, dataset_name=None):
 
             # ── 层级表分流路径（schema 含 hierarchy 段时，两表按 hierarchy.rows
             #    行号分流装载：层级表=非明细行，明细表=明细行）──
-            hierarchy = schema.get("hierarchy")
-            if hierarchy and table_name in (hierarchy.get("groups_table"), hierarchy.get("detail_table")):
-                kind = "groups" if table_name == hierarchy["groups_table"] else "detail"
+            # I3 多层级：hierarchy 为列表（每层级 sheet 一元素）；旧单对象 schema
+            # 包装为单元素列表兼容。table_name 命中某元素的两表名即用该元素分流。
+            hierarchies = schema.get("hierarchy")
+            if isinstance(hierarchies, dict):
+                hierarchies = [hierarchies]
+            hier_el = None
+            for h in hierarchies or []:
+                if table_name in (h.get("groups_table"), h.get("detail_table")):
+                    hier_el = h
+                    break
+            if hier_el is not None:
+                kind = "groups" if table_name == hier_el["groups_table"] else "detail"
                 rows_by_field = _read_hierarchy_table_rows(
-                    excel_path, hierarchy["sheet"], hierarchy, kind, table["columns"])
+                    excel_path, hier_el["sheet"], hier_el, kind, table["columns"])
                 batches = []
-                for r in hierarchy["rows"]:
+                for r in hier_el["rows"]:
                     if (r["is_detail"] and kind != "detail") or (not r["is_detail"] and kind != "groups"):
                         continue
                     adapted = []

@@ -153,7 +153,7 @@ docker/backend（容器内）
 
 #### 层级序号表（hierarchy 段）
 
-层级文件（序号列编码上下级关系的报表式 Excel，见 [ingest-pipeline.md](ingest-pipeline.md) §6 与 [层级入库 spec](../superpowers/specs/2026-08-15-hierarchy-excel-ingest-design.md)）的 schema 顶层嵌入 `hierarchy` 段，`tables` 恒为两张表（表名/字段名/类型由程序草案 `hierarchy.draft` 固定，分析2 不得改动）。源自原始列名的字段名经确定性清洗为 SQL 合法标识符（空格/全角括号等非法字符 → `_`、连续下划线折叠、重名追加 `_2`、全非法字符回退 `列N`）；**源列保持原始列名**（装载按源列映射单元格），`hierarchy.sum_check` 的键亦为原始列名：
+层级文件（序号列编码上下级关系的报表式 Excel，见 [ingest-pipeline.md](ingest-pipeline.md) §6 与 [层级入库 spec](../superpowers/specs/2026-08-15-hierarchy-excel-ingest-design.md)）的 schema 顶层嵌入 `hierarchy` 段——**列表**，每含层级结构的 sheet 一个元素（多层级 Sheet 完整支持，2026-08-15 最终审查 I3 起），无层级 sheet 不输出该键；每个元素对应两张表（表名/字段名/类型由程序草案 `hierarchy.draft` 固定，分析2 不得改动）。源自原始列名的字段名经确定性清洗为 SQL 合法标识符（空格/全角括号等非法字符 → `_`、连续下划线折叠、重名追加 `_2`、全非法字符回退 `列N`）；**源列保持原始列名**（装载按源列映射单元格），`sum_check` 的键亦为原始列名：
 
 ```json
 {
@@ -162,14 +162,17 @@ docker/backend（容器内）
     {"表名": "12_支线管道建设库_groups", "表说明": "层级表", "create_sql": "CREATE TABLE IF NOT EXISTS ...", "columns": [...], "表关系": []},
     {"表名": "12_支线管道建设库", "表说明": "明细表", "create_sql": "CREATE TABLE IF NOT EXISTS ...", "columns": [...], "表关系": []}
   ],
-  "hierarchy": {
-    "seq_col": "序号",
-    "sheet": "12_支线管道建设库",
-    "groups_table": "12_支线管道建设库_groups",
-    "detail_table": "12_支线管道建设库",
-    "rows": [{"row": 2, "level": 1, "name": "建设库", "path": "建设库", "parent_path": null, "is_detail": false}],
-    "sum_check": {"2": {"长度 （公里）": "total"}}
-  }
+  "hierarchy": [
+    {
+      "seq_col": "序号",
+      "sheet": "12_支线管道建设库",
+      "groups_table": "12_支线管道建设库_groups",
+      "detail_table": "12_支线管道建设库",
+      "rows": [{"row": 2, "level": 1, "name": "建设库", "path": "建设库", "parent_path": null, "is_detail": false}],
+      "sum_check": {"2": {"长度 （公里）": "total"}},
+      "data_start_row": 5
+    }
+  ]
 }
 ```
 
@@ -183,7 +186,8 @@ docker/backend（容器内）
 - **路径列**：编码父子关系的完整路径，`/` 分隔；重名组（如两个「支线管道」）由完整路径区分
 - **派生列**：`id`/`层级级别`/`父级名称`/`路径` 由装载程序按 `hierarchy.rows` 填充，不取 Excel 值
 - **合计校验**：`hierarchy.sum_check` 行级标注 `total`（上级行数值列 ≈ 全部叶子后代之和，容差 1%）与 `attribute`；说明书「层级结构」章节与问答口径据此标注
-- **装载**：`load_postgres` 按 `hierarchy` 段两表分流（层级表 = 非叶子行，明细表 = 叶子行）；序号列为数字单元格时强转字符串（VARCHAR 列）
+- **装载**：`load_postgres` 按 `hierarchy` 列表逐 sheet 两表分流（层级表 = 非叶子行，明细表 = 叶子行；sheet 按名取，找不到明确报错）；序号列为数字单元格时强转字符串（VARCHAR 列）
+- **表头定位**：装载按元素 `data_start_row`（= 结构描述 `data_range.start_row`）定位表头（其上一行），表头与首条层级行间可能有不入树的空白行/合计行（2026-08-15 最终审查 I2）
 
 ### 6.3 chunk.json
 

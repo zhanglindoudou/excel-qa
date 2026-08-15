@@ -344,35 +344,41 @@ def _render_database_spec_md(analysis2, enum_map=None, totals=None, annotations=
     return "\n".join(lines)
 
 
-def _render_hierarchy_section(hierarchy):
-    """说明书「层级结构」章节（spec §5.4）：层级说明 + 口径 + 合计校验标注 + 重名提示。"""
+def _render_hierarchy_section(hierarchies):
+    """说明书「层级结构」章节（spec §5.4）：逐 sheet 输出——每个层级 sheet 一节
+    （标题带 sheet 名），节内含口径 + 合计校验标注 + 重名提示（I3 多层级 list 化）。"""
     lines = ["## 层级结构", ""]
-    lines.append(f"- 序号列：`{hierarchy['seq_col']}`；层级关系由序号格式程序化识别（任意深度）。")
-    lines.append(f"- 明细表：`{hierarchy['detail_table']}`（叶子行，含完整路径列「路径」）。")
-    lines.append(f"- 层级表：`{hierarchy['groups_table']}`（每个上级行一行，含 `层级级别`/`父级名称`/`路径` 与上级行自身字段）。")
-    lines.append("")
-    lines.append("### 口径（强制）")
-    lines.append("- **汇总统计用明细表聚合（`SUM`/`GROUP BY 路径`），层级表数值列不参与 SUM。**")
-    lines.append("- 路径列用法：`路径 = 'A/B'` 精确匹配该组（不含子级）；`路径 LIKE 'A/%'` 前缀匹配（含全部子级）。")
-    lines.append("")
-    sc = hierarchy.get("sum_check") or {}
-    if sc:
-        lines.append("### 上级行数值口径（程序合计校验）")
-        for row_key, cols in sorted(sc.items()):
-            line = ", ".join(f"`{col}`={flag}" for col, flag in sorted(cols.items()))
-            lines.append(f"- 第 {row_key} 行：{line}（合计值：total=子行之和，attribute=独立属性）")
+    for hier in hierarchies:
+        lines.append(f"### 层级 Sheet「{hier['sheet']}」")
+        lines.append(f"- 序号列：`{hier['seq_col']}`；层级关系由序号格式程序化识别（任意深度）。")
+        lines.append(f"- 明细表：`{hier['detail_table']}`（叶子行，含完整路径列「路径」）。")
+        lines.append(f"- 层级表：`{hier['groups_table']}`（每个上级行一行，含 `层级级别`/`父级名称`/`路径` 与上级行自身字段）。")
+        drs = hier.get("data_start_row")
+        if drs:
+            lines.append(f"- 数据起始行：第 {drs} 行（其上一行为表头；表头与首条层级行间可能有不入树的空白/合计行）。")
         lines.append("")
-    # 重名分组提示（不同父级下存在同名组）
-    names = {}
-    for r in hierarchy.get("rows", []):
-        if not r["is_detail"]:
-            names.setdefault(r["name"], []).append(r["path"])
-    dup = {n: ps for n, ps in names.items() if len(ps) > 1}
-    if dup:
-        lines.append("### 重名分组（必须带完整路径限定）")
-        for n, ps in dup.items():
-            lines.append(f"- `{n}` 存在多个：{'、'.join(ps)}——查询该组时须用完整路径区分。")
+        lines.append("#### 口径（强制）")
+        lines.append("- **汇总统计用明细表聚合（`SUM`/`GROUP BY 路径`），层级表数值列不参与 SUM。**")
+        lines.append("- 路径列用法：`路径 = 'A/B'` 精确匹配该组（不含子级）；`路径 LIKE 'A/%'` 前缀匹配（含全部子级）。")
         lines.append("")
+        sc = hier.get("sum_check") or {}
+        if sc:
+            lines.append("#### 上级行数值口径（程序合计校验）")
+            for row_key, cols in sorted(sc.items()):
+                line = ", ".join(f"`{col}`={flag}" for col, flag in sorted(cols.items()))
+                lines.append(f"- 第 {row_key} 行：{line}（合计值：total=子行之和，attribute=独立属性）")
+            lines.append("")
+        # 重名分组提示（不同父级下存在同名组）
+        names = {}
+        for r in hier.get("rows", []):
+            if not r["is_detail"]:
+                names.setdefault(r["name"], []).append(r["path"])
+        dup = {n: ps for n, ps in names.items() if len(ps) > 1}
+        if dup:
+            lines.append("#### 重名分组（必须带完整路径限定）")
+            for n, ps in dup.items():
+                lines.append(f"- `{n}` 存在多个：{'、'.join(ps)}——查询该组时须用完整路径区分。")
+            lines.append("")
     return "\n".join(lines)
 
 
@@ -554,16 +560,24 @@ def render(structure, analysis1, analysis2, output_dir, name, dataset_name=None)
                                        dataset_name=display_name, dataset_id=name)
     metadata = analysis2["数据库说明书"]
     cleaning_rules = _cleaning_rules_map(analysis2)
-    # 层级段：取第一个含 hierarchy 的 sheet（单文件单层级；无则 None 不嵌入）
-    hierarchy = None
+    # 层级段（I3 多层级 list 化）：全部含 hierarchy 的 sheet 逐个嵌入为列表元素
+    # （seq_col/sheet/两表名/rows/sum_check/data_start_row）；无层级 sheet 输出
+    # hierarchy=None → 不输出该键（向后兼容）。
+    hierarchy = []
     for sheet in structure.get("sheets", []):
         if sheet.get("hierarchy"):
             h = sheet["hierarchy"]
-            hierarchy = {"seq_col": h["seq_col"], "sheet": sheet["name"],
-                         "groups_table": h["draft"]["groups_table"],
-                         "detail_table": h["draft"]["detail_table"],
-                         "rows": h["rows"], "sum_check": h["sum_check"]}
-            break
+            el = {"seq_col": h["seq_col"], "sheet": sheet["name"],
+                  "groups_table": h["draft"]["groups_table"],
+                  "detail_table": h["draft"]["detail_table"],
+                  "rows": h["rows"], "sum_check": h["sum_check"]}
+            # 数据起始行（1-based，= data_range.start_row）：装载时据此定位表头
+            # （表头与首条层级行之间可能有被剔除的空白行/合计行，I2）
+            drs = sheet.get("data_range", {}).get("start_row")
+            if drs:
+                el["data_start_row"] = drs
+            hierarchy.append(el)
+    hierarchy = hierarchy or None
     # 说明书追加「层级结构」章节（spec §5.4）；非层级表 hierarchy=None 不追加
     if hierarchy is not None:
         spec_md += "\n\n" + _render_hierarchy_section(hierarchy)

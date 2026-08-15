@@ -688,8 +688,10 @@ def _hier_structure():
 
 
 def test_render_embeds_hierarchy(tmp_path):
-    """database_schema.json 应嵌入 hierarchy 段（seq_col/sheet/两表名/rows/sum_check）。"""
+    """database_schema.json 应嵌入 hierarchy 段（I3 起为列表：seq_col/sheet/两表名/
+    rows/sum_check/data_start_row）。"""
     structure = _hier_structure()
+    structure["sheets"][0]["data_range"] = {"start_row": 3, "end_row": 4}
     analysis2 = {"数据库说明书": {"整体说明": "", "表清单与粒度": "", "表关系": "",
                     "字段分类": "", "统计口径": "", "特殊数据处理": "",
                     "字段说明与用户说法映射": [], "指标计算规则": "", "时间字段": "",
@@ -699,8 +701,10 @@ def test_render_embeds_hierarchy(tmp_path):
                      "表说明": "", "columns": [], "表关系": []}], "清洗规则": []}}
     out = render_assets.render(structure, {}, analysis2, str(tmp_path), "abc123")
     schema = common.load_json(str(tmp_path / "abc123" / "database_schema.json"))
-    assert schema["hierarchy"]["groups_table"] == "12_支线管道建设库_groups"
-    assert schema["hierarchy"]["rows"][0]["path"] == "建设库"
+    assert isinstance(schema["hierarchy"], list) and len(schema["hierarchy"]) == 1
+    assert schema["hierarchy"][0]["groups_table"] == "12_支线管道建设库_groups"
+    assert schema["hierarchy"][0]["rows"][0]["path"] == "建设库"
+    assert schema["hierarchy"][0]["data_start_row"] == 3
 
 
 def test_render_omits_hierarchy_for_plain_structure(tmp_path):

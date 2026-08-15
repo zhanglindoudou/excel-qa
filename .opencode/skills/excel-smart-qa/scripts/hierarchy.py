@@ -61,9 +61,10 @@ def classify_rows(rows, seq_col_idx, name_col_idx):
     - 父级 = 最近更高级别行；级别倒退时弹栈
     - 最深级别行 → 明细行（is_detail=True，路径 = 父级路径；spec §5.1.6）
     """
-    level_of = {}       # pattern -> level
+    level_of = {}       # pattern -> level（DOT 不入缓存，见下）
     stack = []          # (row_idx, level, path)
     out = []
+    out_pats = []       # (pattern, depth, level)——与 out 同步，DOT 定级回看用（I1）
     for i, row in enumerate(rows):
         seq = row[seq_col_idx] if seq_col_idx < len(row) else None
         name = row[name_col_idx] if name_col_idx < len(row) else None
@@ -78,6 +79,7 @@ def classify_rows(rows, seq_col_idx, name_col_idx):
                         "path": _path_of(stack, lvl, _name_of(name, seq)),
                         "parent_path": stack[-1][2] if stack else None,
                         "is_detail": True, "kind": "other"})
+            out_pats.append((pat, depth, lvl))
             continue
         if pat == "EMPTY":
             lvl = stack[-1][1] + 1 if stack else 1     # 空序号叶子（§5.1.4）
@@ -86,15 +88,22 @@ def classify_rows(rows, seq_col_idx, name_col_idx):
                         "path": _path_of(stack, lvl, nm),
                         "parent_path": stack[-1][2] if stack else None,
                         "is_detail": True})
+            out_pats.append((pat, depth, lvl))
             continue
-        if pat not in level_of:
-            if pat == "DOT":
-                # 点分式：最近祖先级别 + 段数 - 1；无祖先时 = 段数 - 1（相对级别，顶层为 1）
-                lvl = (stack[-1][1] if stack else 0) + depth - 1
-            else:
+        if pat == "DOT":
+            # 点分式（I1 最终审查）：不入 level_of 缓存。候选级别 = 1 + 最近前驱行 r'
+            # 的级别，其中 r' 不是 DOT，或 r' 是 DOT 且段数 < 当前段数；
+            # 无满足前驱 → 级别 1。之后照常栈式归并与路径构建。
+            lvl = 1
+            for op, od, ol in reversed(out_pats):
+                if op != "DOT" or od < depth:
+                    lvl = ol + 1
+                    break
+        else:
+            if pat not in level_of:
                 lvl = stack[-1][1] + 1 if stack else 1
-            level_of[pat] = lvl
-        lvl = level_of[pat]
+                level_of[pat] = lvl
+            lvl = level_of[pat]
         while stack and stack[-1][1] >= lvl:
             stack.pop()
         nm = _name_of(name, seq)
@@ -103,6 +112,7 @@ def classify_rows(rows, seq_col_idx, name_col_idx):
         stack.append((i, lvl, path))
         out.append({"row": i + 1, "level": lvl, "name": nm, "path": path,
                     "parent_path": parent_path, "is_detail": False})
+        out_pats.append((pat, depth, lvl))
     # 最深级别行 → 明细行（spec §5.1.6 示例：level 3 行 path=父级路径、is_detail=true）。
     # 空序号叶子/OTHER 行已是明细，保留自身路径（供合计校验前缀匹配）。
     max_level = max((r["level"] for r in out), default=0)
@@ -228,8 +238,13 @@ def build_draft(sheet, rows, seq_col_idx):
 
     def _base_cols(with_level_parent=True, used=None):
         used = used if used is not None else set()
+        # M4：派生固定名先占用 used，再清洗来源列名——名称列恰为「路径」「父级名称」
+        # 等派生名时清洗为 路径_2/父级名称_2，防两列同名字段
         used.add("id")
         used.add("序号")
+        used.update(("父级名称", "路径"))
+        if with_level_parent:
+            used.add("层级级别")
         cols = [{"字段名": "id", "字段类型": "INT", "源列": None, "派生": "id",
                  "说明": "程序生成主键（自增）"},
                 {"字段名": "序号", "字段类型": "VARCHAR(20)", "源列": sheet["columns"][seq_col_idx]["name"],
@@ -239,7 +254,6 @@ def build_draft(sheet, rows, seq_col_idx):
             cols.append({"字段名": fname, "字段类型": _TYPE_MAP.get(sheet["fields"].get(name_col, {}).get("type"), "TEXT"),
                          "源列": name_col, "派生": None, "说明": "名称列（含层级行与明细行名称）"})
         if with_level_parent:
-            used.update(("层级级别", "父级名称", "路径"))
             cols += [{"字段名": "层级级别", "字段类型": "INT", "源列": None, "派生": "level",
                       "说明": "层级深度（1=最高级）"},
                      {"字段名": "父级名称", "字段类型": "VARCHAR(200)", "源列": None, "派生": "parent",
@@ -268,9 +282,14 @@ def build_draft(sheet, rows, seq_col_idx):
     sheet_cols = [c["name"] for c in sheet["columns"]]
     detail_cols += _src_cols(sheet_cols, detail_used)
     groups_cols += _src_cols(extra_cols, groups_used)
+    # M5：表名清洗——sheet 名含空格/全角括号等非法字符时清洗为 SQL 合法标识符
+    # （两表名共用 used 防碰撞，后缀 _groups 保留）
+    tables_used = set()
+    detail_table = _clean_field_name(sheet["name"], 0, tables_used)
+    groups_table = _clean_field_name(detail_table + "_groups", 0, tables_used)
     return {
-        "groups_table": sheet["name"] + "_groups",
-        "detail_table": sheet["name"],
+        "groups_table": groups_table,
+        "detail_table": detail_table,
         "groups_columns": groups_cols,
         "detail_columns": detail_cols,
     }
@@ -291,8 +310,12 @@ def sum_check(matrix, rows, value_cols, columns=None):
             return None
 
     def _col_name(col):
-        if columns and col < len(columns) and columns[col].get("name"):
-            return columns[col]["name"]
+        # M6：按 col_idx 查名（start_col>0 时列表位置 ≠ 矩阵列索引，
+        # 旧实现按列表位置取名会把「数值」错写成数字串）
+        if columns:
+            for c in columns:
+                if c.get("col_idx") == col and c.get("name"):
+                    return c["name"]
         return str(col)
 
     details = [r for r in rows if r["is_detail"]]

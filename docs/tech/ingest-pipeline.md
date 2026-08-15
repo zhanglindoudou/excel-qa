@@ -126,8 +126,8 @@ prompt 注入内容：
 1. **解析（阶段 1）**：`detect_hierarchy` 识别序号列（列名候选 → 层级形态验证 → 特征评分）→ `classify_rows` 按行序推断级别/父级/路径（合计/总计/小计行剔除）→ `sum_check` 程序合计校验（上级行数值列 ≈ 全部叶子后代之和判 `total`，否则 `attribute`）
 2. **草案固定（阶段 1 产物）**：`hierarchy.draft` 固定两表的表名/字段名/类型——**层级表** `{sheet}_groups`（每个上级行一行：id/序号/名称/层级级别/父级名称/路径 + 该级行非空列并集）与**明细表** `{sheet}`（叶子行全部数据，含 `父级名称`/`路径` 派生列）；分析2 只填字段说明/口径。源自原始列名的字段名确定性清洗为 SQL 合法标识符（空格/全角括号 → `_`、重名追加 `_2`、全非法字符回退 `列N`），**源列保持原始列名**（装载按源列映射单元格），`sum_check` 键亦为原始列名
 3. **强制校验（阶段 5）**：`draft_errors` 检查分析2 表集合与草案一致——表缺失/字段缺失/源列或类型与草案不一致/多出草案外字段 → `HIER_TABLE_MISSING`/`HIER_COL_MISSING`/`HIER_COL_MISMATCH`/`HIER_COL_EXTRA`（error）
-4. **两表装载（阶段 6/7）**：`database_schema.json` 嵌入 `hierarchy` 段（seq_col/sheet/两表名/rows/sum_check），`load_to_db.load_postgres` 据此两表分流装载（层级表 = 上级行，明细表 = 叶子行；id 自增、父级名称/路径按层级行信息派生填充）
-5. **说明书标注（阶段 4 渲染）**：说明书追加「层级结构」章节——层级说明/强制口径（序号列、两表语义）/合计校验标注/重名分组提示
+4. **两表装载（阶段 6/7）**：`database_schema.json` 嵌入 `hierarchy` 段——**列表**，每层级 sheet 一个元素（seq_col/sheet/两表名/rows/sum_check/data_start_row，多层级 Sheet 逐 sheet 嵌入；无层级 sheet 不输出该键），`load_to_db.load_postgres` 遍历列表逐 sheet 两表分流装载（层级表 = 上级行，明细表 = 叶子行；id 自增、父级名称/路径按层级行信息派生填充；sheet 按名取，找不到明确报错；表头按 `data_start_row` 定位，不依赖首条存活行）
+5. **说明书标注（阶段 4 渲染）**：说明书追加「层级结构」章节——逐 sheet 输出（每个层级 sheet 一节，标题带 sheet 名），含层级说明/强制口径（序号列、两表语义）/合计校验标注/重名分组提示
 
 ## 7. 阶段 5 — validating2（一致性校验 + 修正循环）
 

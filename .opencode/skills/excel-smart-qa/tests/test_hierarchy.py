@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-import sys, os
+import sys, os, re
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from scripts.hierarchy import pattern_of
 
@@ -61,6 +61,20 @@ def test_classify_dot_only():
     rows = [["1.1", "A"], ["1.2", "B"], ["2.1", "C"]]    # 只有点分式：平级
     out = classify_rows(rows, 0, 1)
     assert [r["level"] for r in out] == [1, 1, 1]
+
+
+def test_classify_dot_mixed_depth():
+    """最终审查 I1：DOT 混合深度——1.2 后出现更深段数 1.2.1 时按「最近满足前驱行
+    级别+1」定级（旧实现复用首见级别 2，1.2.1 被判与 1.2 同级 → 数据归属错误）。"""
+    rows = [["1", "A"], ["1.1", "A1"], ["1.2", "A2"], ["1.2.1", "A21"],
+            ["2", "B"], ["2.1", "B1"]]
+    out = classify_rows(rows, 0, 1)
+    assert [r["level"] for r in out] == [1, 2, 2, 3, 1, 2]
+    assert out[3]["name"] == "A21" and out[3]["level"] == 3
+    assert out[3]["parent_path"] == "A/A2"     # 父级 = 1.2
+    assert out[3]["is_detail"] is True
+    assert out[3]["path"] == "A/A2"            # 最深级行 path 改写为父级路径
+    assert out[1]["parent_path"] == "A" and out[5]["parent_path"] == "B"
 
 def test_classify_blank_and_summary_rows():
     rows = [["一", "建设库"], [None, None], ["合计", "总计"],
@@ -168,6 +182,44 @@ def test_build_draft_sanitizes_field_names():
     d_names = [c["字段名"] for c in draft["detail_columns"]]
     assert len(set(d_names)) == len(d_names)
 
+def test_build_draft_name_col_collides_with_derived():
+    """M4：名称列字面为派生固定名「路径」→ 派生固定名先占用 used 再清洗来源列名
+    （名称列 → 路径_2），draft 无重复字段名，派生列标记不丢。"""
+    sheet = {"name": "S", "columns": [
+        {"name": "序号", "col_idx": 0}, {"name": "路径", "col_idx": 1}],
+        "fields": {"序号": {"type": "mixed"}, "路径": {"type": "text"}}}
+    rows = [{"row": 1, "level": 1, "name": "A", "path": "A",
+             "parent_path": None, "is_detail": False}]
+    draft = build_draft(sheet, rows, 0)
+    g = [c["字段名"] for c in draft["groups_columns"]]
+    d = [c["字段名"] for c in draft["detail_columns"]]
+    assert len(g) == len(set(g)), f"层级表重复字段名: {g}"
+    assert len(d) == len(set(d)), f"明细表重复字段名: {d}"
+    # 派生「路径」保留固定名；名称列 → 路径_2（源列保持原始列名）
+    assert "路径" in g and "路径_2" in g
+    assert "路径" in d and "路径_2" in d
+    by_name = {c["字段名"]: c for c in draft["detail_columns"]}
+    assert by_name["路径"]["派生"] == "path" and by_name["路径"]["源列"] is None
+    assert by_name["路径_2"]["派生"] is None and by_name["路径_2"]["源列"] == "路径"
+
+def test_build_draft_sanitizes_table_names():
+    """M5：表名清洗——sheet 名含空格/全角括号（如「投资 明细（2026）」）时
+    表名经 _clean_field_name 清洗为 SQL 合法标识符，层级表/明细表名与 draft 一致。"""
+    sheet = {"name": "投资 明细（2026）", "columns": [
+        {"name": "序号", "col_idx": 0}, {"name": "项目名称", "col_idx": 1}],
+        "fields": {"序号": {"type": "mixed"}, "项目名称": {"type": "text"}}}
+    rows = [{"row": 1, "level": 1, "name": "A", "path": "A",
+             "parent_path": None, "is_detail": False}]
+    draft = build_draft(sheet, rows, 0)
+    assert draft["detail_table"] == "投资_明细_2026"
+    assert draft["groups_table"] == "投资_明细_2026_groups"
+    identifier = re.compile(r"^[一-鿿A-Za-z0-9_]+$")
+    assert identifier.match(draft["detail_table"]) and identifier.match(draft["groups_table"])
+    # 表名清洗后 render 的 _safe_identifier 不再抛 ValueError（e2e 全链路兜底）
+    from scripts.render_assets import _safe_identifier
+    _safe_identifier(draft["detail_table"], "表名")
+    _safe_identifier(draft["groups_table"], "表名")
+
 def test_sum_check_total_vs_attribute():
     # 建设库行长度=1000 = 全部叶子后代之和（600+400）→ total；
     # 支线管道（中间级组行）1000 = 其直接叶子之和 → total（F2 修复点）；
@@ -193,6 +245,25 @@ def test_sum_check_total_vs_attribute():
     assert sc["3"]["长度 （公里）"] == "total"   # 中间级组行（F2）
     assert sc["6"]["长度 （公里）"] == "attribute"
     assert "8" not in sc   # 无值的层级行不参与
+
+def test_sum_check_col_name_by_col_idx():
+    """M6：start_col>0 时 sum_check 键按 col_idx 查列名——而非 columns 列表位置
+    （旧实现把「数值」错写成数字串「3」，LLM 口径标注失真）。"""
+    matrix = [
+        [None, "序号", "项目名称", "数值"],
+        [None, "一", "建设库", 1000],
+        [None, "1", "中俄东线南段", 600],
+        [None, "2", "陕京四线增输工程", 400],
+    ]
+    rows = [{"row": 2, "level": 1, "is_detail": False, "path": "建设库", "parent_path": None},
+            {"row": 3, "level": 2, "is_detail": True, "path": "建设库/中俄东线南段",
+             "parent_path": "建设库/中俄东线南段"},
+            {"row": 4, "level": 2, "is_detail": True, "path": "建设库/陕京四线增输工程",
+             "parent_path": "建设库/陕京四线增输工程"}]
+    columns = [{"name": "序号", "col_idx": 1}, {"name": "项目名称", "col_idx": 2},
+               {"name": "数值", "col_idx": 3}]
+    sc = sum_check(matrix, rows, [3], columns)
+    assert sc["2"] == {"数值": "total"}, f"sum_check 键应为列名「数值」: {sc}"
 
 from scripts.hierarchy import draft_errors
 

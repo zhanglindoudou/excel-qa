@@ -170,3 +170,26 @@ def test_render_final_report(tmp_path):
 
 def test_max_rounds_constant():
     assert validate_assets.MAX_ASSET_CORRECTION_ROUNDS == 3
+
+
+def test_hierarchy_errors_not_duplicated_per_sheet():
+    """M7：draft_errors 内部已遍历全部 sheet——validate 只调用一次，
+    多层级 sheet 的 HIER 错误不按 sheet 数重复 N 遍。"""
+    structure = _structure()
+    structure["sheets"] = [
+        {"name": "S1", "columns": [], "data_range": {"start_row": 2, "end_row": 3},
+         "hierarchy": {"draft": {"groups_table": "S1_groups", "detail_table": "S1",
+                                 "groups_columns": [], "detail_columns": []}}},
+        {"name": "S2", "columns": [], "data_range": {"start_row": 2, "end_row": 3},
+         "hierarchy": {"draft": {"groups_table": "S2_groups", "detail_table": "S2",
+                                 "groups_columns": [], "detail_columns": []}}},
+    ]
+    analysis2 = _analysis2()
+    analysis2["数据库schema与入库材料"] = {"tables": [], "清洗规则": []}
+    errors = validate_assets.validate(structure, _analysis1(), analysis2, None)
+    hier = [e for e in errors if e["code"].startswith("HIER")]
+    # 2 sheet × 2 表缺失 = 4 条；逐 sheet 循环的旧实现会重复成 8 条
+    assert len(hier) == 4, f"HIER 错误应按 sheet 数去重: {hier}"
+    msgs = [e["message"] for e in hier]
+    assert msgs.count("层级表 S1_groups（groups）缺失") == 1
+    assert msgs.count("层级表 S2（detail）缺失") == 1

@@ -324,11 +324,8 @@ def validate(structure, analysis1, analysis2, chunks=None):
     _validate_enum_consistency(structure, analysis2, errors)
     _validate_statistical_clarity(structure, analysis2, errors)
     # 层级表结构一致性（spec §5.2 强制校验：表集合必须与程序草案一致）
-    hier_errors = []
-    for sheet in structure["sheets"]:
-        h = sheet.get("hierarchy")
-        if h:
-            hier_errors.extend(draft_errors(structure, analysis2.get("数据库schema与入库材料", {}).get("tables", [])))
+    # M7：draft_errors 内部已遍历全部 sheet——单次调用，多层级 sheet 不重复报错
+    hier_errors = draft_errors(structure, analysis2.get("数据库schema与入库材料", {}).get("tables", []))
     errors.extend(hier_errors)
     return errors
 

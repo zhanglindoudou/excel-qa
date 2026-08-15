@@ -9,7 +9,7 @@ import openpyxl
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from scripts import common, parse_excel, render_assets, validate_assets, validate_logical
+from scripts import common, db_utils, load_to_db, parse_excel, render_assets, validate_assets, validate_logical
 from scripts.hierarchy import draft_errors
 
 SAMPLES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "samples")
@@ -299,8 +299,8 @@ def test_e2e_hierarchy_schema_two_tables(tmp_path):
                                          "database_schema.json"), encoding="utf-8"))
     assert len(schema["tables"]) == 2
     assert {t["表名"] for t in schema["tables"]} == {draft["groups_table"], draft["detail_table"]}
-    assert schema["hierarchy"]["groups_table"] == draft["groups_table"]
-    assert schema["hierarchy"]["detail_table"] == draft["detail_table"]
+    assert schema["hierarchy"][0]["groups_table"] == draft["groups_table"]
+    assert schema["hierarchy"][0]["detail_table"] == draft["detail_table"]
 
 
 def test_e2e_hierarchy_schema_two_tables_file1(tmp_path):
@@ -326,5 +326,187 @@ def test_e2e_hierarchy_schema_two_tables_file1(tmp_path):
         for c in t["columns"]:
             assert identifier.match(c["字段名"]), f"非法字段名: {c['字段名']}"
         assert "（" not in t["create_sql"] and "）" not in t["create_sql"], t["create_sql"]
-    assert schema["hierarchy"]["groups_table"] == draft["groups_table"]
-    assert schema["hierarchy"]["detail_table"] == draft["detail_table"]
+    assert schema["hierarchy"][0]["groups_table"] == draft["groups_table"]
+    assert schema["hierarchy"][0]["detail_table"] == draft["detail_table"]
+
+
+class _HierCursor:
+    """捕获 INSERT executemany 参数（层级装载断言用），表名取自 SQL 末个引号标识符。"""
+
+    def __init__(self):
+        self.exec_params = []  # [(表名, [行...])]
+
+    def execute(self, sql, params=None):
+        pass
+
+    def executemany(self, sql, seq_of_params):
+        m = re.search(r'INSERT INTO "([^"]+)"\."([^"]+)"', sql)
+        if m:
+            self.exec_params.append((m.group(2), list(seq_of_params)))
+
+    def fetchone(self):
+        return (0,)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class _HierConn:
+    def __init__(self):
+        self.cursor_ = _HierCursor()
+        self.committed = False
+
+    def cursor(self):
+        return self.cursor_
+
+    def commit(self):
+        self.committed = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_e2e_hierarchy_header_blank_row_before_data(monkeypatch, tmp_path):
+    """最终审查 I2：表头与首条层级行之间有被剔除的空白行 → 表头定位不再错位。
+
+    旧实现 header_row_idx = min(rows[].row) - 2 落在空白行上（列映射为空 →
+    「源列 序号 不在表头」崩溃）。修复后按 data_range.start_row - 2 定位表头，
+    且 render 嵌入的 hierarchy 段带 data_start_row。load 用 FakeConn 断言装载行数。
+    """
+    import openpyxl as xl
+
+    wb = xl.Workbook()
+    ws = wb.active
+    ws.title = "层级样例"
+    ws.append(["序号", "项目名称", "长度 （公里）"])   # r1 表头
+    ws.append([None, None, None])                    # r2 空白行（被层级识别剔除）
+    ws.append(["一", "建设库", None])                 # r3 首条层级行
+    ws.append(["1", "中俄东线南段", 639.9])           # r4
+    ws.append(["2", "陕京四线增输工程", 66.2])        # r5
+    xlsx = tmp_path / "blank.xlsx"
+    wb.save(str(xlsx))
+
+    # ---- parse：空白行被剔除，首条层级行行号 > data_range.start_row ----
+    structure = parse_excel.parse(str(xlsx), "blank.xlsx")
+    sheet = structure["sheets"][0]
+    hier = sheet["hierarchy"]
+    assert hier is not None
+    assert sheet["data_range"]["start_row"] == 2      # 表头在 r1，数据区从 r2 起
+    assert min(r["row"] for r in hier["rows"]) == 3   # 空白行 r2 被剔除，首条层级行 r3
+
+    # ---- render：hierarchy 段嵌入 data_start_row（= data_range.start_row）----
+    draft = hier["draft"]
+    analysis2 = _hierarchy_manual(draft)
+    render_assets.render(structure, {}, analysis2, str(tmp_path / "output"), "hierblank",
+                         dataset_name="层级样例")
+    schema = json.load(open(str(tmp_path / "output" / "hierblank" / "database_schema.json"),
+                            encoding="utf-8"))
+    assert schema["hierarchy"][0]["data_start_row"] == 2
+
+    # ---- load：两表按 hierarchy 分流装载（FakeConn 断言装载行数）----
+    schema_path = tmp_path / "output" / "hierblank" / "database_schema.json"
+    conn = _HierConn()
+    monkeypatch.setattr(db_utils, "ensure_database", lambda params: None)
+    monkeypatch.setattr(db_utils, "connect", lambda params: conn)
+    stats = load_to_db.load_postgres(str(schema_path), str(xlsx), "hierblank",
+                                     {"database": "excel_qa", "host": "h"})
+    assert stats["tables"]["层级样例"]["inserted"] == 2    # 明细行
+    assert stats["tables"]["层级样例_groups"]["inserted"] == 1  # 层级行
+    params = dict(conn.cursor_.exec_params)
+    groups_rows = params["层级样例_groups"]               # id/序号/名称/层级级别/父级/路径
+    assert groups_rows[0][1] == "一" and groups_rows[0][2] == "建设库"
+    assert groups_rows[0][3] == 1                          # 层级级别
+    assert groups_rows[0][4] == "" and groups_rows[0][5] == "建设库"  # 父级为空/路径
+    detail_rows = params["层级样例"]
+    assert len(detail_rows) == 2
+    # 明细列序：id/序号/项目名称/父级名称/路径/长度_公里
+    assert [r[1] for r in detail_rows] == ["1", "2"]       # 序号列（VARCHAR(20)）
+    assert detail_rows[0][2] == "中俄东线南段"
+    assert detail_rows[0][3] == "建设库"                    # 父级名称
+    assert detail_rows[0][4] == "建设库"                    # 路径
+    assert detail_rows[0][5] == 639.9                      # 长度 （公里）→ 长度_公里
+
+
+def test_e2e_two_hierarchy_sheets(monkeypatch, tmp_path):
+    """最终审查 I3：多层级 Sheet 完整支持——hierarchy 段 list 化。
+
+    parse 两 sheet 均有 hierarchy → render 后 database_schema.json hierarchy
+    为 2 元素 → load 两对表各自正确装载（FakeConn 断言装载行数）。
+    """
+    import openpyxl as xl
+
+    wb = xl.Workbook()
+    ws1 = wb.active
+    ws1.title = "层级A"
+    ws1.append(["序号", "项目名称"])
+    ws1.append(["一", "建设库"])
+    ws1.append(["1", "中俄东线南段"])
+    ws1.append(["2", "陕京四线增输工程"])
+    ws2 = wb.create_sheet("层级B")
+    ws2.append(["序号", "项目名称"])
+    ws2.append(["一", "原料库"])
+    ws2.append(["1", "原油"])
+    xlsx = tmp_path / "two.xlsx"
+    wb.save(str(xlsx))
+
+    # ---- parse：两 sheet 均识别为层级 ----
+    structure = parse_excel.parse(str(xlsx), "two.xlsx")
+    hier_sheets = [s for s in structure["sheets"] if s.get("hierarchy")]
+    assert len(hier_sheets) == 2
+    assert {s["name"] for s in hier_sheets} == {"层级A", "层级B"}
+
+    # ---- analysis2：两对表（表名/字段名/类型按草案固定）----
+    tables, spec_fields = [], []
+    for s in hier_sheets:
+        draft = s["hierarchy"]["draft"]
+        for tname, cols in ((draft["groups_table"], draft["groups_columns"]),
+                            (draft["detail_table"], draft["detail_columns"])):
+            tables.append({"表名": tname, "表说明": tname, "columns": cols, "表关系": []})
+            for c in cols:
+                spec_fields.append({"表名": tname, "字段名": c["字段名"],
+                                    "字段说明": c["字段名"], "用户说法": [c["字段名"]], "单位": None})
+    analysis2 = {
+        "数据库说明书": {"整体说明": "", "表清单与粒度": [], "字段说明与用户说法映射": spec_fields,
+                        "表关系": [], "指标计算规则": [], "字段分类": [], "统计口径": [],
+                        "特殊数据处理": [], "时间字段": [], "业务词映射": [], "SQL生成规则": []},
+        "检索Chunk": [],
+        "数据库schema与入库材料": {"tables": tables, "清洗规则": []},
+    }
+
+    # ---- render：hierarchy 为 2 元素列表，逐 sheet 说明书章节 ----
+    render_assets.render(structure, {}, analysis2, str(tmp_path / "output"), "twohier",
+                         dataset_name="两级")
+    schema = json.load(open(str(tmp_path / "output" / "twohier" / "database_schema.json"),
+                            encoding="utf-8"))
+    assert isinstance(schema["hierarchy"], list) and len(schema["hierarchy"]) == 2
+    by_sheet = {h["sheet"]: h for h in schema["hierarchy"]}
+    assert set(by_sheet) == {"层级A", "层级B"}
+    assert by_sheet["层级A"]["data_start_row"] == 2
+    assert by_sheet["层级A"]["groups_table"] == "层级A_groups"
+    assert by_sheet["层级B"]["detail_table"] == "层级B"
+    spec = (tmp_path / "output" / "twohier" / "database-spec.md").read_text(encoding="utf-8")
+    assert "层级 Sheet「层级A」" in spec and "层级 Sheet「层级B」" in spec
+
+    # ---- load：两对表各自装载（FakeConn 断言装载行数）----
+    conn = _HierConn()
+    monkeypatch.setattr(db_utils, "ensure_database", lambda params: None)
+    monkeypatch.setattr(db_utils, "connect", lambda params: conn)
+    stats = load_to_db.load_postgres(str(tmp_path / "output" / "twohier" / "database_schema.json"),
+                                     str(xlsx), "twohier", {"database": "excel_qa", "host": "h"})
+    assert stats["tables"]["层级A_groups"]["inserted"] == 1
+    assert stats["tables"]["层级A"]["inserted"] == 2
+    assert stats["tables"]["层级B_groups"]["inserted"] == 1
+    assert stats["tables"]["层级B"]["inserted"] == 1
+    params = dict(conn.cursor_.exec_params)
+    # 层级A 明细 = 中俄东线南段/陕京四线增输工程（父级建设库）；层级B 明细 = 原油（父级原料库）
+    assert [r[2] for r in params["层级A"]] == ["中俄东线南段", "陕京四线增输工程"]
+    assert params["层级A"][0][3] == "建设库"
+    assert params["层级B"][0][2] == "原油" and params["层级B"][0][3] == "原料库"
+    assert params["层级A_groups"][0][2] == "建设库"
+    assert params["层级B_groups"][0][2] == "原料库"
