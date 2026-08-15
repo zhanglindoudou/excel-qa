@@ -216,6 +216,41 @@ def _read_table_rows(excel_path, sheet_name, source_cols):
     return candidates[0][2]
 
 
+def _read_hierarchy_table_rows(excel_path, sheet_name, hierarchy, table_kind, columns):
+    """层级表/明细表专用读取：按 hierarchy.rows 行号分流。
+
+    table_kind: "groups" | "detail"。
+    返回 rows_by_field：{字段名: [值, ...]}（仅非派生列，按行序）。
+    表头行 = 第一条层级/明细行的前一行的前一……即 rows[0]["row"] - 2（0-based）；
+    列映射按表头单元格文本匹配源列名。
+
+    与 _read_table_rows 不同：层级表的行号来自 hierarchy.rows（parse 时确定），
+    不依赖 header 扫描；派生列（id/level/parent/path）完全由层级行信息填充，
+    非派生列按字段名从 rows_by_field 取（按行序对齐，与列定义顺序无关）。
+    """
+    wb = _load_workbook(excel_path)
+    ws = wb[sheet_name] if sheet_name in wb.sheetnames else wb.active
+    matrix = [list(r) for r in ws.iter_rows(values_only=True)]
+    header_row_idx = min(r["row"] for r in hierarchy["rows"]) - 2
+    header = matrix[header_row_idx] if 0 <= header_row_idx < len(matrix) else []
+    col_map = {str(v): i for i, v in enumerate(header)}
+    src_cols = {c["字段名"]: c["源列"] for c in columns if c.get("源列")}
+    src_idxs = {}
+    for name, src in src_cols.items():
+        if str(src) not in col_map:
+            raise ValueError(f"源列 {src} 不在表头: {header}")
+        src_idxs[name] = col_map[str(src)]
+    sel = [r for r in hierarchy["rows"]
+           if (r["is_detail"] and table_kind == "detail")
+           or (not r["is_detail"] and table_kind == "groups")]
+    rows_by_field = {name: [] for name in src_cols}
+    for r in sel:
+        row = matrix[r["row"] - 1] if r["row"] - 1 < len(matrix) else []
+        for name, idx in src_idxs.items():
+            rows_by_field[name].append(row[idx] if idx < len(row) else None)
+    return rows_by_field
+
+
 def load(schema_path, excel_path, db_path):
     schema = common.load_json(schema_path)
     if len(schema["tables"]) != 1:
@@ -572,28 +607,59 @@ def load_postgres(schema_path, excel_path, dataset, params, dataset_name=None):
             table_name = table["表名"]
             create_sql = db_utils.qualify_create_sql(table["create_sql"], schema_name)
 
-            # ── 透视表展开路径（仅当 schema 显式指定 unpivot 时触发）──
-            unpivot = table.get("unpivot")
-            if unpivot:
-                print(f"  表: {table_name}  按 unpivot 指令展开中...")
-                table["unpivot"] = unpivot
-                rows, field_order, _ = _unpivot_rows(
-                    excel_path, table_name, table
-                )
-                batches = rows
-            else:
-                # ── 普通表路径（原有逻辑）──
-                source_cols = [c["源列"] for c in table["columns"]]
-                field_order = [c["字段名"] for c in table["columns"]]
-                field_map = {c["源列"]: (c["字段名"], c["字段类型"]) for c in table["columns"]}
-                rows = _read_table_rows(excel_path, table_name, source_cols)
+            # ── 层级表分流路径（schema 含 hierarchy 段时，两表按 hierarchy.rows
+            #    行号分流装载：层级表=非明细行，明细表=明细行）──
+            hierarchy = schema.get("hierarchy")
+            if hierarchy and table_name in (hierarchy.get("groups_table"), hierarchy.get("detail_table")):
+                kind = "groups" if table_name == hierarchy["groups_table"] else "detail"
+                rows_by_field = _read_hierarchy_table_rows(
+                    excel_path, hierarchy["sheet"], hierarchy, kind, table["columns"])
                 batches = []
-                for r in rows:
+                for r in hierarchy["rows"]:
+                    if (r["is_detail"] and kind != "detail") or (not r["is_detail"] and kind != "groups"):
+                        continue
                     adapted = []
-                    for src, field, val in zip(source_cols, field_order, r):
-                        fname, ftype = field_map[src]
-                        adapted.append(_adapt_value(val, fname, ftype))
+                    for col in table["columns"]:
+                        der = col.get("派生")
+                        if der == "id":
+                            adapted.append(len(batches) + 1)
+                        elif der == "level":
+                            adapted.append(r["level"])
+                        elif der == "parent":
+                            adapted.append(r["parent_path"] or "")
+                        elif der == "path":
+                            adapted.append(r["path"])
+                        elif col.get("源列"):
+                            vals = rows_by_field[col["字段名"]]
+                            adapted.append(_adapt_value(
+                                vals[len(batches)], col["字段名"], col["字段类型"]))
+                        else:
+                            raise ValueError(f"层级表未知列: {col['字段名']}")
                     batches.append(adapted)
+                field_order = [c["字段名"] for c in table["columns"]]
+            else:
+                # ── 透视表展开路径（仅当 schema 显式指定 unpivot 时触发）──
+                unpivot = table.get("unpivot")
+                if unpivot:
+                    print(f"  表: {table_name}  按 unpivot 指令展开中...")
+                    table["unpivot"] = unpivot
+                    rows, field_order, _ = _unpivot_rows(
+                        excel_path, table_name, table
+                    )
+                    batches = rows
+                else:
+                    # ── 普通表路径（原有逻辑）──
+                    source_cols = [c["源列"] for c in table["columns"]]
+                    field_order = [c["字段名"] for c in table["columns"]]
+                    field_map = {c["源列"]: (c["字段名"], c["字段类型"]) for c in table["columns"]}
+                    rows = _read_table_rows(excel_path, table_name, source_cols)
+                    batches = []
+                    for r in rows:
+                        adapted = []
+                        for src, field, val in zip(source_cols, field_order, r):
+                            fname, ftype = field_map[src]
+                            adapted.append(_adapt_value(val, fname, ftype))
+                        batches.append(adapted)
 
             # 约束降级：主键/UNIQUE 列数据不唯一时回退（防 duplicate key 整批中止）
             create_sql = _demote_nonunique_constraints(

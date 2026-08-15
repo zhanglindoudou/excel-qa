@@ -412,8 +412,12 @@ def _render_create_sql(table):
     return sql
 
 
-def _render_database_schema(analysis2, dataset_name, cleaning_rules):
-    """database_schema.json：建表定义 + 源列↔库字段↔类型/单位/清洗映射。"""
+def _render_database_schema(analysis2, dataset_name, cleaning_rules, hierarchy=None):
+    """database_schema.json：建表定义 + 源列↔库字段↔类型/单位/清洗映射。
+
+    hierarchy: 可选层级段（结构描述 hierarchy 段裁剪：seq_col/sheet/两表名/rows/sum_check），
+    非 None 时嵌入输出（入库程序据此两表分流装载）。
+    """
     tables = []
     warnings = []
     index_sql = []
@@ -431,7 +435,7 @@ def _render_database_schema(analysis2, dataset_name, cleaning_rules):
             "columns": t["columns"],
             "表关系": t["表关系"],
         })
-    return {
+    result = {
         "database_name": dataset_name,
         "tables": tables,
         "清洗规则": cleaning_rules,
@@ -439,6 +443,9 @@ def _render_database_schema(analysis2, dataset_name, cleaning_rules):
         "索引语句": index_sql,
         "schema约束回退警告": warnings,
     }
+    if hierarchy is not None:
+        result["hierarchy"] = hierarchy
+    return result
 
 
 def _render_index(analysis2, source_excel, name, dataset_name=None):
@@ -515,7 +522,18 @@ def render(structure, analysis1, analysis2, output_dir, name, dataset_name=None)
                                        dataset_name=display_name, dataset_id=name)
     metadata = analysis2["数据库说明书"]
     cleaning_rules = _cleaning_rules_map(analysis2)
-    schema = _render_database_schema(analysis2, display_name, cleaning_rules)
+    # 层级段：取第一个含 hierarchy 的 sheet（单文件单层级；无则 None 不嵌入）
+    hierarchy = None
+    for sheet in structure.get("sheets", []):
+        if sheet.get("hierarchy"):
+            h = sheet["hierarchy"]
+            hierarchy = {"seq_col": h["seq_col"], "sheet": sheet["name"],
+                         "groups_table": h["draft"]["groups_table"],
+                         "detail_table": h["draft"]["detail_table"],
+                         "rows": h["rows"], "sum_check": h["sum_check"]}
+            break
+    schema = _render_database_schema(analysis2, display_name, cleaning_rules,
+                                     hierarchy=hierarchy)
     index = _render_index(analysis2, source_excel, name, display_name)
 
     # 资产文件总是覆盖写入（确定性渲染，analysis2 修正后必须同步）

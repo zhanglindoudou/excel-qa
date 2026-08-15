@@ -2,6 +2,7 @@
 """load_to_db 入库脚本测试（TDD：Excel → SQLite 按 schema 入库）。"""
 import json
 import os
+import shutil
 import sqlite3
 import sys
 
@@ -9,7 +10,7 @@ import openpyxl
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from scripts import load_to_db
+from scripts import common, load_to_db
 
 
 def _make_xlsx(path):
@@ -115,3 +116,134 @@ def test_load_creates_index(tmp_path):
     idx = cur.execute("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_%'").fetchall()
     assert any("province" in i[0] for i in idx)
     conn.close()
+
+
+# ---- Task 4: 层级 schema 两表分流装载（PostgreSQL Fake 模式）----
+
+class _HierFakeCursor:
+    """捕获 executemany 完整参数；count_result 跟随插入行数（模拟真实回读计数）。"""
+
+    def __init__(self):
+        self.calls = []
+        self.exec_params = []  # [(表名, [行...]), ...]（按 INSERT 顺序）
+        self.count_result = 0
+
+    def execute(self, sql, params=None):
+        self.calls.append((sql, params))
+
+    def executemany(self, sql, seq_of_params):
+        self.calls.append(("executemany", sql, len(seq_of_params)))
+        self.count_result = len(seq_of_params)
+        for tname in ("12_支线管道建设库_groups", "12_支线管道建设库"):
+            if f'"{tname}"' in sql:
+                self.exec_params.append((tname, list(seq_of_params)))
+                break
+
+    def fetchone(self):
+        return (self.count_result,)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class _HierFakeConn:
+    def __init__(self):
+        self.cursor_ = _HierFakeCursor()
+        self.committed = False
+
+    def cursor(self):
+        return self.cursor_
+
+    def commit(self):
+        self.committed = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_load_hierarchy_two_tables(tmp_path, monkeypatch):
+    """层级 schema 两表分流装载：层级表 3 行（建设库/支线管道/前期库）、
+    明细表 1 行（中俄东线南段）；派生列（id 自增/路径/父级）按层级行信息填充。
+
+    数据来自真实 fixture 12_支线管道建设库.xlsx（表头第 1 行）。
+    """
+    from scripts import db_utils, load_to_db
+
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       "fixtures", "hierarchy", "12_支线管道建设库.xlsx")
+    xlsx = tmp_path / "12.xlsx"
+    shutil.copy(src, xlsx)
+
+    schema = {"database_name": "d", "tables": [
+        {"表名": "12_支线管道建设库_groups", "表说明": "",
+         "create_sql": ("CREATE TABLE IF NOT EXISTS 12_支线管道建设库_groups "
+                        "(id INT, 序号 VARCHAR(20), 项目名称 VARCHAR(200), "
+                        "层级级别 INT, 父级名称 VARCHAR(200), 路径 VARCHAR(500));"),
+         "columns": [
+            {"字段名": "id", "字段类型": "INT", "源列": None, "派生": "id"},
+            {"字段名": "序号", "字段类型": "VARCHAR(20)", "源列": "序号", "派生": None},
+            {"字段名": "项目名称", "字段类型": "VARCHAR(200)", "源列": "项目名称", "派生": None},
+            {"字段名": "层级级别", "字段类型": "INT", "源列": None, "派生": "level"},
+            {"字段名": "父级名称", "字段类型": "VARCHAR(200)", "源列": None, "派生": "parent"},
+            {"字段名": "路径", "字段类型": "VARCHAR(500)", "源列": None, "派生": "path"}],
+          "表关系": []},
+        {"表名": "12_支线管道建设库", "表说明": "",
+         "create_sql": ("CREATE TABLE IF NOT EXISTS 12_支线管道建设库 "
+                        "(id INT, 序号 VARCHAR(20), 项目名称 VARCHAR(200), "
+                        "父级名称 VARCHAR(200), 路径 VARCHAR(500), "
+                        "长度 （公里） DECIMAL(18,2));"),
+         "columns": [
+            {"字段名": "id", "字段类型": "INT", "源列": None, "派生": "id"},
+            {"字段名": "序号", "字段类型": "VARCHAR(20)", "源列": "序号", "派生": None},
+            {"字段名": "项目名称", "字段类型": "VARCHAR(200)", "源列": "项目名称", "派生": None},
+            {"字段名": "父级名称", "字段类型": "VARCHAR(200)", "源列": None, "派生": "parent"},
+            {"字段名": "路径", "字段类型": "VARCHAR(500)", "源列": None, "派生": "path"},
+            {"字段名": "长度 （公里）", "字段类型": "DECIMAL(18,2)", "源列": "长度 （公里）", "派生": None}],
+          "表关系": []}],
+        "清洗规则": [], "索引语句": [],
+        "hierarchy": {"seq_col": "序号", "sheet": "12_支线管道建设库",
+                      "groups_table": "12_支线管道建设库_groups",
+                      "detail_table": "12_支线管道建设库",
+                      "rows": [{"row": 2, "level": 1, "name": "建设库", "path": "建设库", "parent_path": None, "is_detail": False},
+                               {"row": 3, "level": 2, "name": "支线管道", "path": "建设库/支线管道", "parent_path": "建设库", "is_detail": False},
+                               {"row": 4, "level": 3, "name": "中俄东线南段", "path": "建设库/支线管道", "parent_path": "建设库/支线管道", "is_detail": True},
+                               {"row": 9, "level": 1, "name": "前期库", "path": "前期库", "parent_path": None, "is_detail": False}],
+                      "sum_check": {}}}
+    schema_path = tmp_path / "database_schema.json"
+    common.save_json(schema, str(schema_path))
+
+    conn = _HierFakeConn()
+    monkeypatch.setattr(db_utils, "ensure_database", lambda params: None)
+    monkeypatch.setattr(db_utils, "connect", lambda params: conn)
+
+    stats = load_to_db.load_postgres(str(schema_path), str(xlsx), "abc123",
+                                     {"database": "test"}, dataset_name="d")
+
+    # 两表分流：层级表 3 行（建设库/支线管道/前期库），明细表 1 行（中俄东线南段）
+    assert stats["tables"]["12_支线管道建设库_groups"]["counted"] == 3
+    assert stats["tables"]["12_支线管道建设库"]["counted"] == 1
+
+    # 派生列断言：明细行「路径」= 建设库/支线管道、id 自增 1..n（executemany 参数捕获）
+    details = [p for name, p in conn.cursor_.exec_params if name == "12_支线管道建设库"]
+    assert len(details) == 1, f"expected 1 executemany for detail table, got {len(details)}"
+    drow = details[0]
+    assert len(drow) == 1
+    # 列序: id, 序号, 项目名称, 父级名称, 路径, 长度 （公里）
+    assert drow[0][0] == 1, f"detail id should be 1, got {drow[0][0]}"
+    assert drow[0][4] == "建设库/支线管道", f"detail path wrong: {drow[0][4]}"
+    assert drow[0][5] == 639.9, f"detail 长度 wrong: {drow[0][5]}"
+
+    groups = [p for name, p in conn.cursor_.exec_params if name == "12_支线管道建设库_groups"]
+    assert len(groups) == 1, f"expected 1 executemany for groups table, got {len(groups)}"
+    grows = groups[0]
+    assert len(grows) == 3
+    assert [r[0] for r in grows] == [1, 2, 3], f"groups ids should be 1..3: {[r[0] for r in grows]}"
+    # 根级父级名称为空串，第二级父级为「建设库」
+    assert grows[0][4] == "", f"root parent should be '', got {grows[0][4]!r}"
+    assert grows[1][4] == "建设库", f"level2 parent wrong: {grows[1][4]}"

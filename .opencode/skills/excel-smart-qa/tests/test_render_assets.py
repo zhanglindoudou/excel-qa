@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from scripts import render_assets
+from scripts import common, render_assets
 
 
 def _structure():
@@ -667,3 +667,37 @@ def test_spec_annotation_no_invalid_values(tmp_path):
     a2 = _a2_for_fields({"level": {"源列": "等级", "说明": "等级"}})
     md = _render_spec_md_with(st, a2, tmp_path)
     assert "无效值" not in md
+
+
+# ---- Task 4: database_schema.json 嵌入 hierarchy 段 ----
+
+def _hier_structure():
+    return {"file": {"name": "12.xlsx"}, "sheets": [{
+        "name": "12_支线管道建设库", "columns": [{"name": "序号", "col_idx": 0}],
+        "fields": {}, "hierarchy": {
+            "seq_col": "序号", "name_col": "项目名称",
+            "level_specs": [{"level": 1, "pattern": "chinese", "example": "一"}],
+            "rows": [{"row": 2, "level": 1, "name": "建设库", "path": "建设库",
+                      "parent_path": None, "is_detail": False},
+                     {"row": 4, "level": 3, "name": "中俄东线南段", "path": "建设库/支线管道",
+                      "parent_path": "建设库/支线管道", "is_detail": True}],
+            "draft": {"groups_table": "12_支线管道建设库_groups",
+                      "detail_table": "12_支线管道建设库",
+                      "groups_columns": [], "detail_columns": []},
+            "sum_check": {}}}]}
+
+
+def test_render_embeds_hierarchy(tmp_path):
+    """database_schema.json 应嵌入 hierarchy 段（seq_col/sheet/两表名/rows/sum_check）。"""
+    structure = _hier_structure()
+    analysis2 = {"数据库说明书": {"整体说明": "", "表清单与粒度": "", "表关系": "",
+                    "字段分类": "", "统计口径": "", "特殊数据处理": "",
+                    "字段说明与用户说法映射": [], "指标计算规则": "", "时间字段": "",
+                    "业务词映射": "", "SQL生成规则": ""},
+                 "检索Chunk": [],
+                 "数据库schema与入库材料": {"tables": [{"表名": "12_支线管道建设库",
+                     "表说明": "", "columns": [], "表关系": []}], "清洗规则": []}}
+    out = render_assets.render(structure, {}, analysis2, str(tmp_path), "abc123")
+    schema = common.load_json(str(tmp_path / "abc123" / "database_schema.json"))
+    assert schema["hierarchy"]["groups_table"] == "12_支线管道建设库_groups"
+    assert schema["hierarchy"]["rows"][0]["path"] == "建设库"
