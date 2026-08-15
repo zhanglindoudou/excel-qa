@@ -28,10 +28,6 @@ def test_pattern_empty_other():
 
 from scripts.hierarchy import classify_rows
 
-def _sheet(name_col_idx=1, seq_col_idx=0):
-    return {"name": "S", "header_row": 1, "columns": [
-        {"name": "序号", "col_idx": 0}, {"name": name_col_idx and "项目名称", "col_idx": 1}]}
-
 def test_classify_three_levels():
     # 一 → （一） → 1 三级，重名二级组（支线管道出现两次）
     rows = [["一", "建设库"], ["（一）", "支线管道"], ["1", "中俄东线南段"],
@@ -100,6 +96,12 @@ def test_find_seq_col_accepts_empty_seq_leaf():
     matrix.extend([[None, f"leaf{i}"] for i in range(20)])
     assert find_seq_col(cols, matrix) == 0
 
+def test_find_seq_col_tie_first_wins():
+    # 两列都通过验证且占比同为 1.0（项目列 3 级模式 / 数量列 PLAIN+空叶）→ 取先出现的列（F4）
+    cols = [{"name": "项目"}, {"name": "数量"}]
+    matrix = [["一", "1"], ["（一）", "2"], ["1", None], ["二", "3"]]
+    assert find_seq_col(cols, matrix) == 0
+
 from scripts.hierarchy import build_draft, sum_check
 
 def test_build_draft_two_tables():
@@ -119,28 +121,98 @@ def test_build_draft_two_tables():
     assert "id" in g_names and "路径" in g_names and "层级级别" in g_names
     d_names = [c["字段名"] for c in draft["detail_columns"]]
     assert "路径" in d_names and "长度 （公里）" in d_names
+    assert len(set(d_names)) == len(d_names)   # 无重复列（修复 F1：_src_cols 跳过 base 已含字段）
     # 派生列标记
     by_name = {c["字段名"]: c for c in draft["detail_columns"]}
     assert by_name["路径"]["派生"] == "path" and by_name["路径"]["源列"] is None
     assert by_name["长度 （公里）"]["派生"] is None and by_name["长度 （公里）"]["源列"] == "长度 （公里）"
+    assert by_name["序号"]["字段类型"] == "VARCHAR(20)"   # base 固定类型不被 _src_cols（TEXT/mixed）覆盖
 
 def test_sum_check_total_vs_attribute():
     # 建设库行长度=1000 = 全部叶子后代之和（600+400）→ total；
-    # 前期库行 1000 ≠ 叶子之和 500 → attribute；支线管道行无值 → 不参与
+    # 支线管道（中间级组行）1000 = 其直接叶子之和 → total（F2 修复点）；
+    # 前期库行 1000 ≠ 叶子之和 500 → attribute；华东库行无值 → 不参与
     # matrix 为含表头的 values_only 原始矩阵（Excel 行 N = matrix[N-1]）
     matrix = [["序号", "项目名称", "长度 （公里）"], [None, "建设库", "1000"],
-              [None, "支线管道", None], [None, "中俄东线南段", "600"],
+              [None, "支线管道", "1000"], [None, "中俄东线南段", "600"],
               [None, "鄂安沧管道", "400"], [None, "前期库", "1000"],
-              [None, "深圳LNG外输管道", "500"]]
+              [None, "深圳LNG外输管道", "500"], [None, "华东库", None],
+              [None, "华东管道一", "300"]]
     rows = [{"row": 2, "level": 1, "is_detail": False, "path": "建设库", "parent_path": None},
             {"row": 3, "level": 2, "is_detail": False, "path": "建设库/支线管道", "parent_path": "建设库"},
             {"row": 4, "level": 3, "is_detail": True, "path": "建设库/支线管道", "parent_path": "建设库/支线管道"},
             {"row": 5, "level": 3, "is_detail": True, "path": "建设库/支线管道", "parent_path": "建设库/支线管道"},
             {"row": 6, "level": 1, "is_detail": False, "path": "前期库", "parent_path": None},
-            {"row": 7, "level": 3, "is_detail": True, "path": "前期库/干线管道", "parent_path": "前期库/干线管道"}]
+            {"row": 7, "level": 3, "is_detail": True, "path": "前期库/干线管道", "parent_path": "前期库/干线管道"},
+            {"row": 8, "level": 1, "is_detail": False, "path": "华东库", "parent_path": None},
+            {"row": 9, "level": 2, "is_detail": True, "path": "华东库/华东管道一", "parent_path": "华东库/华东管道一"}]
     columns = [{"name": "序号", "col_idx": 0}, {"name": "项目名称", "col_idx": 1},
                {"name": "长度 （公里）", "col_idx": 2}]
     sc = sum_check(matrix, rows, [2], columns)
     assert sc["2"]["长度 （公里）"] == "total"
+    assert sc["3"]["长度 （公里）"] == "total"   # 中间级组行（F2）
     assert sc["6"]["长度 （公里）"] == "attribute"
-    assert "3" not in sc   # 无值的层级行不参与
+    assert "8" not in sc   # 无值的层级行不参与
+
+from scripts.hierarchy import draft_errors
+
+_DRAFT_COLS = [
+    {"字段名": "id", "字段类型": "INT", "源列": None, "派生": "id"},
+    {"字段名": "路径", "字段类型": "VARCHAR(500)", "源列": None, "派生": "path"},
+]
+
+def _struct_with_hierarchy(groups_cols=None, detail_cols=None):
+    draft = {"groups_table": "S_groups", "detail_table": "S",
+             "groups_columns": groups_cols if groups_cols is not None else _DRAFT_COLS,
+             "detail_columns": detail_cols if detail_cols is not None else []}
+    return {"sheets": [{"name": "S", "hierarchy": {"draft": draft}}]}
+
+def test_draft_errors_ok():
+    # 与程序草案完全一致的 tables（含 build_draft 去重后的列清单）→ 无错误
+    sheet = {"name": "12_支线管道建设库", "columns": [
+        {"name": "序号", "col_idx": 0}, {"name": "项目名称", "col_idx": 1},
+        {"name": "长度 （公里）", "col_idx": 2}],
+        "fields": {"序号": {"type": "mixed"}, "项目名称": {"type": "text"},
+                   "长度 （公里）": {"type": "number"}}}
+    rows = [{"row": 2, "level": 1, "name": "建设库", "path": "建设库",
+             "parent_path": None, "is_detail": False},
+            {"row": 4, "level": 3, "name": "中俄东线南段", "path": "建设库/支线管道",
+             "parent_path": "建设库/支线管道", "is_detail": True}]
+    draft = build_draft(sheet, rows, 0)
+    tables = [{"表名": draft["groups_table"], "columns": draft["groups_columns"]},
+              {"表名": draft["detail_table"], "columns": draft["detail_columns"]}]
+    struct = {"sheets": [{"name": sheet["name"], "hierarchy": {"draft": draft}}]}
+    assert draft_errors(struct, tables) == []
+
+def test_draft_errors_table_missing():
+    # groups 表缺失 → HIER_TABLE_MISSING
+    struct = _struct_with_hierarchy()
+    errs = draft_errors(struct, [{"表名": "S", "columns": []}])
+    assert any(e["code"] == "HIER_TABLE_MISSING" and "S_groups" in e["message"] for e in errs)
+
+def test_draft_errors_col_missing():
+    # 缺字段 → HIER_COL_MISSING
+    struct = _struct_with_hierarchy()
+    tables = [{"表名": "S_groups", "columns": [{"字段名": "id", "字段类型": "INT", "源列": None}]},
+              {"表名": "S", "columns": []}]
+    errs = draft_errors(struct, tables)
+    assert any(e["code"] == "HIER_COL_MISSING" and "路径" in e["message"] for e in errs)
+
+def test_draft_errors_col_mismatch():
+    # 字段类型与草案不一致 → HIER_COL_MISMATCH
+    struct = _struct_with_hierarchy()
+    tables = [{"表名": "S_groups", "columns": [{"字段名": "id", "字段类型": "BIGINT", "源列": None},
+                                                {"字段名": "路径", "字段类型": "VARCHAR(500)", "源列": None}]},
+              {"表名": "S", "columns": []}]
+    errs = draft_errors(struct, tables)
+    assert any(e["code"] == "HIER_COL_MISMATCH" and "id" in e["message"] for e in errs)
+
+def test_draft_errors_col_extra():
+    # 草案外多字段 → HIER_COL_EXTRA
+    struct = _struct_with_hierarchy()
+    tables = [{"表名": "S_groups", "columns": [{"字段名": "id", "字段类型": "INT", "源列": None},
+                                                {"字段名": "路径", "字段类型": "VARCHAR(500)", "源列": None},
+                                                {"字段名": "额外列", "字段类型": "TEXT", "源列": None}]},
+              {"表名": "S", "columns": []}]
+    errs = draft_errors(struct, tables)
+    assert any(e["code"] == "HIER_COL_EXTRA" and "额外列" in e["message"] for e in errs)

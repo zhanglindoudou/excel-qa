@@ -166,16 +166,16 @@ def find_seq_col(columns, matrix):
             if _validate(idx):
                 return idx
             return None
-    # 2. 特征评分：模式族占比最高且 ≥80% 的列
+    # 2. 特征评分：模式族占比 ≥80% 且通过验证的列中取占比最高者；平局取先出现列（F4）
     best = None
-    best_ratio = 0.8
+    best_ratio = 0.0
     for idx, c in enumerate(columns):
         vals = _nonempty_vals(idx)
         if not vals:
             continue
         pats = [pattern_of(v)[0] for v in vals]
         ratio = sum(1 for p in pats if p != "OTHER") / len(pats)
-        if ratio >= best_ratio and _validate(idx):
+        if ratio >= 0.8 and _validate(idx) and ratio > best_ratio:
             best, best_ratio = idx, ratio
     return best
 
@@ -194,10 +194,12 @@ def build_draft(sheet, rows, seq_col_idx):
     明细表：id + 序号 + 名称列 + 父级名称/路径（派生）+ 全部原始列
     """
     name_col = sheet["columns"][1]["name"] if len(sheet["columns"]) > 1 else None
-    group_rows = [r for r in rows if not r["is_detail"]]
-    group_nonempty = {}
     # 层级表非空列并集：需要原始矩阵判定，此处由调用方注入 sheet["_group_cols"]
     extra_cols = sheet.get("_group_cols", [])
+    # base 列清单已含的字段名（序号列 + 名称列），_src_cols 跳过，避免重复列（F1）
+    base_fields = {sheet["columns"][seq_col_idx]["name"]}
+    if name_col:
+        base_fields.add(name_col)
 
     def _base_cols(with_level_parent=True):
         cols = [{"字段名": "id", "字段类型": "INT", "源列": None, "派生": "id",
@@ -219,7 +221,7 @@ def build_draft(sheet, rows, seq_col_idx):
     def _src_cols(col_names):
         out = []
         for c in sheet["columns"]:
-            if c["name"] in col_names:
+            if c["name"] in col_names and c["name"] not in base_fields:
                 out.append({"字段名": c["name"],
                             "字段类型": _TYPE_MAP.get(sheet["fields"].get(c["name"], {}).get("type"), "TEXT"),
                             "源列": c["name"], "派生": None,
@@ -242,7 +244,7 @@ def build_draft(sheet, rows, seq_col_idx):
 
 
 def sum_check(matrix, rows, value_cols, columns=None):
-    """程序合计校验（spec §5.4）：上级行数值列 ≈ 直接子行之和 → total，否则 attribute。
+    """程序合计校验（spec §5.4）：上级行数值列 ≈ 全部叶子后代之和 → total，否则 attribute。
 
     返回 {行号(1-based str): {列名: "total"|"attribute"}}；仅对有值的数值列判定。
     列名由 columns（sheet["columns"] 形如 [{"name": ...}]，按列索引对齐）解析，
@@ -265,8 +267,10 @@ def sum_check(matrix, rows, value_cols, columns=None):
     for r in rows:
         if r["is_detail"]:
             continue
-        # 全部叶子后代（路径前缀匹配），非仅直接子级——合计 = 各级明细之和
-        subs = [d for d in details if d["path"].startswith(r["path"] + "/")]
+        # 全部叶子后代（路径前缀匹配或路径相同），非仅直接子级——合计 = 各级明细之和；
+        # 路径相同：最深级明细行 path 被改写为父级路径后，中间级组行与子明细 path 一致（F2）
+        subs = [d for d in details
+                if d["path"] == r["path"] or d["path"].startswith(r["path"] + "/")]
         if not subs:
             continue
         row_vals = {}
