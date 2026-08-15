@@ -144,3 +144,45 @@ def test_fields_part_uses_draft_names_for_hierarchy():
     errs = validate_part("fields", bad_data, structure, analysis1)
     codes = {e["code"] for e in errs}
     assert "HIER_TABLE_NAME" in codes, errs
+
+
+def test_fields_part_rejects_english_col_name_for_hierarchy():
+    """回归：层级表字段名必须 ∈ 草案（即使该英文名存在于 analysis1）——
+    此前校验只豁免草案名、英文名仍可走 analysis1 分支放行，说明书与 schema
+    列名不一致导致问答 SQL 列不存在（生产实测 y2026）。"""
+    from scripts.validate_analysis2_parts import validate_part
+    structure = {"sheets": [{
+        "name": "17_炼厂加工量预测",
+        "hierarchy": {
+            "seq_col": "序号",
+            "draft": {
+                "groups_table": "17_炼厂加工量预测_groups",
+                "detail_table": "17_炼厂加工量预测",
+                "groups_columns": [
+                    {"字段名": "id", "字段类型": "INT", "源列": None, "派生": "id"},
+                    {"字段名": "序号", "字段类型": "VARCHAR", "源列": "序号", "派生": None},
+                    {"字段名": "炼厂名称", "字段类型": "VARCHAR", "源列": "炼厂名称", "派生": None},
+                    {"字段名": "2026年", "字段类型": "DECIMAL", "源列": "2026年", "派生": None}],
+                "detail_columns": [
+                    {"字段名": "id", "字段类型": "INT", "源列": None, "派生": "id"},
+                    {"字段名": "2026年", "字段类型": "DECIMAL", "源列": "2026年", "派生": None}],
+            },
+        }}]}
+    analysis1 = {"候选逻辑模型": [{"表名": "refinery_processing_forecast", "字段": [
+        {"字段名": "refinery_name"}, {"字段名": "y2026"}]}]}
+
+    # 表名对、字段名用 analysis1 英文名（refinery_name ∈ model_fields）→ 必须报错
+    bad = {"字段说明与用户说法映射": [
+        {"表名": "17_炼厂加工量预测", "字段名": "refinery_name",
+         "用户说法": ["炼厂名称", "省份名称", "炼厂"]},
+    ], "指标计算规则": "", "时间字段": [], "业务词映射": "", "SQL生成规则": ""}
+    errs = validate_part("fields", bad, structure, analysis1)
+    assert any(e["code"] == "HIER_COL_NAME" for e in errs), errs
+
+    # 草案中文名 → 通过
+    ok = {"字段说明与用户说法映射": [
+        {"表名": "17_炼厂加工量预测", "字段名": "炼厂名称",
+         "用户说法": ["炼厂名称", "省份名称", "炼厂"]},
+    ], "指标计算规则": "", "时间字段": [], "业务词映射": "", "SQL生成规则": ""}
+    errs = validate_part("fields", ok, structure, analysis1)
+    assert not [e for e in errs if e["code"] in ("HIER_COL_NAME", "HIER_TABLE_NAME")], errs

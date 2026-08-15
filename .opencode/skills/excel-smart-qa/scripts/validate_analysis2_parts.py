@@ -41,13 +41,18 @@ def validate_part(part_name, data, structure, analysis1):
             draft_tables.update((d["groups_table"], d["detail_table"]))
             draft_names.update(c["字段名"] for c in d["groups_columns"] + d["detail_columns"])
         for f in data.get("字段说明与用户说法映射", []):
-            if draft_tables and f.get("表名") not in draft_tables:
-                errors.append(_error("HIER_TABLE_NAME",
-                                     f"层级表表名必须与草案一致: {f.get('表名')}"))
-            if f.get("字段名"):
-                if draft_names and f["字段名"] in draft_names:
-                    pass  # 层级表草案列名，豁免 analysis1 英文名校验
-                elif f["字段名"] not in model_fields:
+            if draft_tables:
+                # 层级表：表名/字段名必须与草案一致（中文列名）——绝不能放行
+                # analysis1 英文名（refinery_name/y2026 是分析1 内部标识，
+                # 说明书引用它们会导致问答 SQL 引用不存在的列）
+                if f.get("表名") not in draft_tables:
+                    errors.append(_error("HIER_TABLE_NAME",
+                                         f"层级表表名必须与草案一致: {f.get('表名')}"))
+                elif f.get("字段名") and f["字段名"] not in draft_names:
+                    errors.append(_error("HIER_COL_NAME",
+                                         f"层级表字段名必须与草案一致: {f.get('字段名')}"))
+            else:
+                if f.get("字段名") and f["字段名"] not in model_fields:
                     errors.append(_error("UNKNOWN_FIELD", f"字段不存在: {f['字段名']}"))
             if len(f.get("用户说法", [])) < 3:
                 errors.append(_error("FEW_ALIASES", f"用户说法不足 3 个: {f.get('字段名')}"))

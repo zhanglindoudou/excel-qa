@@ -1572,7 +1572,8 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id,
             if part_ok:
                 with open(part_file, encoding="utf-8") as _f:
                     prev_outputs[p] = _f.read()
-                break
+                continue  # 继续下一个 part——不能 break（会跳出 parts 循环，
+                # 跳过未生成的后续 part 直接 merge，导致 merge 报文件缺失死循环）
             raise RuntimeError(f"analysis2 part {p} 修正超限（含 opencode 兜底均失败）")
     # merge（带 jsonschema 校验）；失败时带错误重写 fields part，≤3 轮
     a2_path = os.path.join(work, "analysis2.json")
