@@ -10,6 +10,7 @@ import os
 import sys
 
 from scripts import common
+from scripts.hierarchy import draft_errors
 from scripts.validate_assets import _validate_chunk_purity, _validate_column_constraints
 
 
@@ -49,6 +50,9 @@ def validate_part(part_name, data, structure, analysis1):
             for c in t.get("columns", []):
                 if c.get("源列") and c["源列"] not in cols:
                     errors.append(_error("UNKNOWN_SOURCE", f"源列不存在: {c['源列']}"))
+        # 层级表结构一致性（spec §5.2 强制校验：表集合必须与程序草案一致）
+        errs = draft_errors(structure, data.get("tables", []))
+        errors.extend(errs)
     elif part_name == "chunks":
         _validate_chunk_purity({"检索Chunk": data.get("检索Chunk", [])}, errors)
         for c in data.get("检索Chunk", []):

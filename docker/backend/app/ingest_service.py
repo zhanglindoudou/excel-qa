@@ -1450,6 +1450,18 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id,
     _entity_vocab = build_entity_vocab(_struct_data)
     _entity_vocab_text = _format_entity_vocab(_entity_vocab) if _entity_vocab else ""
     _chunk_biz_ctx = build_chunk_business_context(structure, a1)
+    # 层级表程序草案：含 hierarchy 段的 Sheet 在 schema part 生成与修正时
+    # 注入程序草案与层级行路径（表结构固定，LLM 必须逐字段一致，spec §5.2）
+    _hier_blocks: list[str] = []
+    for sheet in _struct_data.get("sheets", []):
+        h = sheet.get("hierarchy")
+        if h:
+            _hier_blocks.append(
+                f"## 程序生成的表结构草案（{sheet['name']}，必须逐字段一致）\n"
+                f"```json\n{json.dumps(h['draft'], ensure_ascii=False, indent=2)}\n```\n"
+                f"## 层级行路径（{sheet['name']}，供理解层级语义）\n"
+                f"```json\n{json.dumps({'rows': h['rows'], 'sum_check': h['sum_check']}, ensure_ascii=False, indent=2)[:4000]}\n```\n"
+            )
 
     for p in parts:
         part_file = os.path.join(work, f"analysis2-{p}-part.json")
@@ -1474,6 +1486,9 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id,
         # chunks part：注入真实实体词表（防 LLM 编造示例，通用机制）
         if p == "chunks" and _entity_vocab_text:
             user_prompt += _entity_vocab_text
+        # 层级表：注入程序草案（schema part 表结构固定，必须逐字段一致）
+        if p == "schema" and _hier_blocks:
+            user_prompt += "\n\n" + "\n".join(_hier_blocks)
 
         text = chat("你是数据知识资产生成专家", user_prompt, json_mode=True)
         open(part_file, "w", encoding="utf-8").write(_strip_markdown_fences(text))
@@ -1513,6 +1528,9 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id,
                 fix_prompt += _chunk_biz_ctx
                 if _entity_vocab_text:
                     fix_prompt += _entity_vocab_text
+            # 层级表：修正时同样注入程序草案（保持与草案一致）
+            if p == "schema" and _hier_blocks:
+                fix_prompt += "\n\n" + "\n".join(_hier_blocks)
             fix_prompt += _ANALYSIS2_TABLE_RULES
             fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
             open(part_file, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
