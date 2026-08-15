@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""阶段四 知识资产生成渲染的测试（TDD Task 5）。"""
+"""阶段四 知识资产生成渲染的测试（TDD：Task 4 渲染与装载 — database_schema 嵌 hierarchy 段）。"""
 import copy
 import json
 import os
@@ -701,3 +701,10 @@ def test_render_embeds_hierarchy(tmp_path):
     schema = common.load_json(str(tmp_path / "abc123" / "database_schema.json"))
     assert schema["hierarchy"]["groups_table"] == "12_支线管道建设库_groups"
     assert schema["hierarchy"]["rows"][0]["path"] == "建设库"
+
+
+def test_render_omits_hierarchy_for_plain_structure(tmp_path):
+    """非层级结构（sheets 无 hierarchy 键）渲染的 database_schema.json 不含 hierarchy 键。"""
+    out, _ = _render(tmp_path)
+    schema = common.load_json(str(out / "数据集A" / "database_schema.json"))
+    assert "hierarchy" not in schema

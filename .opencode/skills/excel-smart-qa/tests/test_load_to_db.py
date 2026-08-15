@@ -2,6 +2,7 @@
 """load_to_db 入库脚本测试（TDD：Excel → SQLite 按 schema 入库）。"""
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -134,10 +135,10 @@ class _HierFakeCursor:
     def executemany(self, sql, seq_of_params):
         self.calls.append(("executemany", sql, len(seq_of_params)))
         self.count_result = len(seq_of_params)
-        for tname in ("12_支线管道建设库_groups", "12_支线管道建设库"):
-            if f'"{tname}"' in sql:
-                self.exec_params.append((tname, list(seq_of_params)))
-                break
+        # INSERT INTO "schema"."表名" (...) → 提取表名（通用，不硬编码表名）
+        m = re.search(r'INSERT INTO "([^"]+)"\."([^"]+)"', sql)
+        if m:
+            self.exec_params.append((m.group(2), list(seq_of_params)))
 
     def fetchone(self):
         return (self.count_result,)
@@ -247,3 +248,80 @@ def test_load_hierarchy_two_tables(tmp_path, monkeypatch):
     # 根级父级名称为空串，第二级父级为「建设库」
     assert grows[0][4] == "", f"root parent should be '', got {grows[0][4]!r}"
     assert grows[1][4] == "建设库", f"level2 parent wrong: {grows[1][4]}"
+
+
+def test_load_hierarchy_numeric_seq_adapted_to_string(tmp_path, monkeypatch):
+    """序号列为数字单元格（int）时，入库参数必须转为字符串（VARCHAR 带长度类型）。
+
+    真实管线序号列固定 VARCHAR(20)（draft 强制）：数字序号原样 int 插入 varchar
+    列会触发 PG 类型错误（psycopg v3 强类型参数）；文本数值单元格进 DECIMAL(18,2)
+    列须转数值。
+    """
+    from scripts import db_utils, load_to_db
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "层级表"
+    ws.append(["序号", "项目名称", "长度 （公里）"])
+    ws.append([1, "建设库", None])            # 数字序号（int 单元格）
+    ws.append([1, "中俄东线南段", "639.9"])   # 数字序号 + 文本数值
+    xlsx = tmp_path / "h.xlsx"
+    wb.save(str(xlsx))
+
+    schema = {"database_name": "d", "tables": [
+        {"表名": "层级表_groups", "表说明": "",
+         "create_sql": ("CREATE TABLE IF NOT EXISTS 层级表_groups "
+                        "(id INT, 序号 VARCHAR(20), 项目名称 VARCHAR(200), "
+                        "层级级别 INT, 父级名称 VARCHAR(200), 路径 VARCHAR(500));"),
+         "columns": [
+            {"字段名": "id", "字段类型": "INT", "源列": None, "派生": "id"},
+            {"字段名": "序号", "字段类型": "VARCHAR(20)", "源列": "序号", "派生": None},
+            {"字段名": "项目名称", "字段类型": "VARCHAR(200)", "源列": "项目名称", "派生": None},
+            {"字段名": "层级级别", "字段类型": "INT", "源列": None, "派生": "level"},
+            {"字段名": "父级名称", "字段类型": "VARCHAR(200)", "源列": None, "派生": "parent"},
+            {"字段名": "路径", "字段类型": "VARCHAR(500)", "源列": None, "派生": "path"}],
+          "表关系": []},
+        {"表名": "层级表", "表说明": "",
+         "create_sql": ("CREATE TABLE IF NOT EXISTS 层级表 "
+                        "(id INT, 序号 VARCHAR(20), 项目名称 VARCHAR(200), "
+                        "父级名称 VARCHAR(200), 路径 VARCHAR(500), 长度 （公里） DECIMAL(18,2));"),
+         "columns": [
+            {"字段名": "id", "字段类型": "INT", "源列": None, "派生": "id"},
+            {"字段名": "序号", "字段类型": "VARCHAR(20)", "源列": "序号", "派生": None},
+            {"字段名": "项目名称", "字段类型": "VARCHAR(200)", "源列": "项目名称", "派生": None},
+            {"字段名": "父级名称", "字段类型": "VARCHAR(200)", "源列": None, "派生": "parent"},
+            {"字段名": "路径", "字段类型": "VARCHAR(500)", "源列": None, "派生": "path"},
+            {"字段名": "长度 （公里）", "字段类型": "DECIMAL(18,2)", "源列": "长度 （公里）", "派生": None}],
+          "表关系": []}],
+        "清洗规则": [], "索引语句": [],
+        "hierarchy": {"seq_col": "序号", "sheet": "层级表",
+                      "groups_table": "层级表_groups",
+                      "detail_table": "层级表",
+                      "rows": [{"row": 2, "level": 1, "name": "建设库", "path": "建设库",
+                                "parent_path": None, "is_detail": False},
+                               {"row": 3, "level": 2, "name": "中俄东线南段", "path": "建设库",
+                                "parent_path": "建设库", "is_detail": True}],
+                      "sum_check": {}}}
+    schema_path = tmp_path / "database_schema.json"
+    common.save_json(schema, str(schema_path))
+
+    conn = _HierFakeConn()
+    monkeypatch.setattr(db_utils, "ensure_database", lambda params: None)
+    monkeypatch.setattr(db_utils, "connect", lambda params: conn)
+
+    load_to_db.load_postgres(str(schema_path), str(xlsx), "abc123",
+                             {"database": "test"}, dataset_name="d")
+
+    # 明细行：序号转字符串 "1"（非 int）、文本 "639.9" 进 DECIMAL 列转数值
+    details = [p for name, p in conn.cursor_.exec_params if name == "层级表"]
+    assert len(details) == 1
+    drow = details[0][0]
+    assert drow[1] == "1", f"数字序号应转为字符串入库: {drow[1]!r}"
+    assert isinstance(drow[1], str), f"序号应为 str，实际 {type(drow[1])}"
+    assert drow[5] == 639.9, f"文本数值应转 float 进 DECIMAL(18,2): {drow[5]!r}"
+    # 层级行：序号同样转字符串
+    groups = [p for name, p in conn.cursor_.exec_params if name == "层级表_groups"]
+    assert len(groups) == 1
+    grows = groups[0]
+    assert len(grows) == 1
+    assert grows[0][1] == "1", f"层级行数字序号应转字符串: {grows[0][1]!r}"

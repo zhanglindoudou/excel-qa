@@ -27,18 +27,28 @@ DATA_START_ROW = 5
 
 
 def _adapt_value(v, field_name, field_type):
-    """按库字段类型适配 Excel 单元格值。"""
+    """按库字段类型适配 Excel 单元格值。
+
+    类型匹配用前缀（startswith）而非精确相等：draft 生成的字段类型带长度/精度
+    （VARCHAR(20)、DECIMAL(18,2)），精确匹配会漏掉——数字序号原样 int 插
+    varchar 列触发 PG 类型错误（psycopg v3 强类型参数）、文本不 strip 致
+    =/LIKE 过滤失真、文本数值进 DECIMAL 列不转数值。裸类型（VARCHAR/DECIMAL）
+    行为与原来完全一致。
+    """
     if v is None or (isinstance(v, str) and v.strip() == ""):
         return None
-    if field_type == "VARCHAR" and isinstance(v, str):
+    if field_type.startswith("VARCHAR") and isinstance(v, str):
         # 文本值 strip 首尾空格（对齐已 strip 的枚举值，精确匹配不漏数据）
         return v.strip()
-    if field_type == "VARCHAR" and isinstance(v, (int, float)) and not isinstance(v, bool):
-        # 数字年份等转字符串（如 2026 -> "2026"）
+    if field_type.startswith("VARCHAR") and isinstance(v, (int, float)) and not isinstance(v, bool):
+        # 数字年份等转字符串（如 2026 -> "2026"；数字序号 -> "1"）
         return str(int(v)) if float(v).is_integer() else str(v)
-    if field_type in ("DECIMAL", "INT") and not isinstance(v, (int, float)):
+    if (field_type.startswith("DECIMAL") or field_type.startswith("NUMERIC")
+            or field_type == "INT") and not isinstance(v, (int, float)):
         try:
-            return float(v) if field_type == "DECIMAL" else int(float(v))
+            if field_type == "INT":
+                return int(float(v))
+            return float(v)
         except ValueError:
             return None
     return v

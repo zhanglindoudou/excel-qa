@@ -567,3 +567,17 @@ def test_numeric_value_unaffected():
     """数字值不受 strip 影响：DECIMAL 原样返回，VARCHAR 数字转字符串。"""
     assert load_to_db._adapt_value(32.1, "len", "DECIMAL") == 32.1
     assert load_to_db._adapt_value(2026, "year", "VARCHAR") == "2026"
+
+
+def test_adapt_value_length_suffixed_types():
+    """带长度/精度类型（VARCHAR(20)/DECIMAL(18,2)）与裸类型同族适配（Task 4 审查 I1）。
+
+    真实层级表序号列固定 VARCHAR(20)（draft 强制逐字一致）：数字序号必须转字符串
+    （否则 int 插 varchar 列触发 PG 类型错误）；文本必须 strip；
+    文本数值进 DECIMAL(18,2) 列必须转数值。
+    """
+    assert load_to_db._adapt_value(" 带空格 ", "seq", "VARCHAR(20)") == "带空格"
+    assert load_to_db._adapt_value(1, "seq", "VARCHAR(20)") == "1"
+    assert load_to_db._adapt_value(2026, "year", "VARCHAR(4)") == "2026"
+    assert load_to_db._adapt_value("639.9", "len", "DECIMAL(18,2)") == 639.9
+    assert load_to_db._adapt_value("   ", "x", "VARCHAR(20)") is None
