@@ -63,6 +63,15 @@ def _all_sheet_names(structure):
     return {s["name"] for s in structure["sheets"]}
 
 
+def _is_hierarchy_seq_col(structure, src):
+    """来源列是否为某 Sheet 层级表的序号列（层级表序号每级重新计数、
+    叶子行可空，天然不唯一，不得作主键——LLM 设为主键时豁免 PK_NOT_UNIQUE）。"""
+    return any(
+        s.get("hierarchy") and s["hierarchy"].get("seq_col") == src
+        for s in structure["sheets"]
+    )
+
+
 def _field_stats(structure, col_name, analysis=None):
     """字段统计；若 col_name 是修正列名，优先映射回原列名取统计（避免修正名与原列名冲突）。"""
     if analysis:
@@ -148,7 +157,8 @@ def _validate_model(structure, analysis, errors):
                 total = _sheet_data_rows(structure, f.get("来源Sheet"))
                 if not total:
                     total = corrected_total_rows(structure, analysis)
-                if stats and total > 0 and stats["unique_count"] < total:
+                if (stats and total > 0 and stats["unique_count"] < total
+                        and not _is_hierarchy_seq_col(structure, src)):
                     errors.append(_error(
                         "PK_NOT_UNIQUE",
                         f"主键不唯一: 「{src}」唯一值 {stats['unique_count']} < 总行数 {total}",

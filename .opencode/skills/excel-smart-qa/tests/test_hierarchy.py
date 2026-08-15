@@ -141,7 +141,7 @@ def test_build_draft_two_tables():
     by_name = {c["字段名"]: c for c in draft["detail_columns"]}
     assert by_name["路径"]["派生"] == "path" and by_name["路径"]["源列"] is None
     assert by_name["长度_公里"]["派生"] is None and by_name["长度_公里"]["源列"] == "长度 （公里）"
-    assert by_name["序号"]["字段类型"] == "VARCHAR(20)"   # base 固定类型不被 _src_cols（TEXT/mixed）覆盖
+    assert by_name["序号"]["字段类型"] == "VARCHAR" and by_name["序号"]["长度"] == 20   # base 固定类型不被 _src_cols 覆盖
 
 
 def test_build_draft_sanitizes_field_names():
@@ -269,7 +269,7 @@ from scripts.hierarchy import draft_errors
 
 _DRAFT_COLS = [
     {"字段名": "id", "字段类型": "INT", "源列": None, "派生": "id"},
-    {"字段名": "路径", "字段类型": "VARCHAR(500)", "源列": None, "派生": "path"},
+    {"字段名": "路径", "字段类型": "VARCHAR", "长度": 500, "源列": None, "派生": "path"},
 ]
 
 def _struct_with_hierarchy(groups_cols=None, detail_cols=None):
@@ -313,7 +313,7 @@ def test_draft_errors_col_mismatch():
     # 字段类型与草案不一致 → HIER_COL_MISMATCH
     struct = _struct_with_hierarchy()
     tables = [{"表名": "S_groups", "columns": [{"字段名": "id", "字段类型": "BIGINT", "源列": None},
-                                                {"字段名": "路径", "字段类型": "VARCHAR(500)", "源列": None}]},
+                                                {"字段名": "路径", "字段类型": "VARCHAR", "长度": 500, "源列": None}]},
               {"表名": "S", "columns": []}]
     errs = draft_errors(struct, tables)
     assert any(e["code"] == "HIER_COL_MISMATCH" and "id" in e["message"] for e in errs)
@@ -322,7 +322,7 @@ def test_draft_errors_col_extra():
     # 草案外多字段 → HIER_COL_EXTRA
     struct = _struct_with_hierarchy()
     tables = [{"表名": "S_groups", "columns": [{"字段名": "id", "字段类型": "INT", "源列": None},
-                                                {"字段名": "路径", "字段类型": "VARCHAR(500)", "源列": None},
+                                                {"字段名": "路径", "字段类型": "VARCHAR", "长度": 500, "源列": None},
                                                 {"字段名": "额外列", "字段类型": "TEXT", "源列": None}]},
               {"表名": "S", "columns": []}]
     errs = draft_errors(struct, tables)
@@ -361,3 +361,29 @@ def test_detect_hierarchy_start_col_offset():
     assert h["rows"][0]["path"] == "建设库"
     assert h["rows"][2]["is_detail"] is True
     assert h["sum_check"] == {}
+
+
+def test_draft_errors_accepts_llm_template_format():
+    """回归：LLM 按分析2 模板规范输出（裸类型 VARCHAR + 独立长度/精度/标度键）
+    应通过 draft_errors——此前 draft 用内联类型（VARCHAR(20)）导致真实 LLM 产物
+    永远 MISMATCH，修正循环死循环（生产实测：17_ 文件 3 轮全败）。"""
+    structure = {"sheets": [{"name": "S", "hierarchy": {"draft": {
+        "groups_table": "S_groups", "detail_table": "S",
+        "groups_columns": [
+            {"字段名": "id", "字段类型": "INT", "源列": None, "派生": "id", "说明": ""},
+            {"字段名": "序号", "字段类型": "VARCHAR", "长度": 20, "源列": "序号", "派生": None, "说明": ""},
+            {"字段名": "炼厂名称", "字段类型": "VARCHAR", "长度": 200, "源列": "炼厂名称", "派生": None, "说明": ""},
+            {"字段名": "2026年", "字段类型": "DECIMAL", "精度": 18, "标度": 2, "源列": "2026年", "派生": None, "说明": ""},
+        ],
+        "detail_columns": [
+            {"字段名": "id", "字段类型": "INT", "源列": None, "派生": "id", "说明": ""},
+        ]}}}]}
+    tables = [{"表名": "S_groups", "表说明": "", "columns": [
+        {"字段名": "id", "字段类型": "INT", "源列": None},
+        {"字段名": "序号", "字段类型": "VARCHAR", "长度": 20, "源列": "序号"},
+        {"字段名": "炼厂名称", "字段类型": "VARCHAR", "长度": 200, "源列": "炼厂名称"},
+        {"字段名": "2026年", "字段类型": "DECIMAL", "精度": 18, "标度": 2, "源列": "2026年"}],
+        "表关系": []},
+        {"表名": "S", "表说明": "", "columns": [{"字段名": "id", "字段类型": "INT", "源列": None}],
+         "表关系": []}]
+    assert draft_errors(structure, tables) == []

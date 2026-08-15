@@ -194,11 +194,29 @@ def find_seq_col(columns, matrix):
     return best
 
 
-# 字段画像类型 → SQL 类型（draft 固定；文本给 VARCHAR(200)，数值 DECIMAL(18,2)）
+# 字段画像类型 → SQL 类型（draft 固定；裸类型 + 独立约束键，与既有管线格式一致——
+# 分析2 模板规范与 render_assets._type_with_constraint 均为「类型=VARCHAR + 长度键」，
+# 曾用内联类型（VARCHAR(200)）导致 LLM 产物（VARCHAR + 长度=200）永远校验不过）
 _TYPE_MAP = {
-    "text": "VARCHAR(200)", "number": "DECIMAL(18,2)", "date": "DATE",
+    "text": "VARCHAR", "number": "DECIMAL", "date": "DATE",
     "boolean": "BOOLEAN", "mixed": "TEXT", "empty": "TEXT",
 }
+
+
+def _constraint_keys(ftype, length=200):
+    """SQL 类型 → 约束键（VARCHAR 给长度，DECIMAL 给精度/标度，其余无）。"""
+    if ftype == "VARCHAR":
+        return {"长度": length}
+    if ftype == "DECIMAL":
+        return {"精度": 18, "标度": 2}
+    return {}
+
+
+def _draft_col(fname, ftype, src, der, note, length=200):
+    """统一构造草案列：裸类型 + 独立约束键。"""
+    col = {"字段名": fname, "字段类型": ftype, "源列": src, "派生": der, "说明": note}
+    col.update(_constraint_keys(ftype, length))
+    return col
 
 
 def _clean_field_name(name, col_pos, used):
@@ -245,31 +263,30 @@ def build_draft(sheet, rows, seq_col_idx):
         used.update(("父级名称", "路径"))
         if with_level_parent:
             used.add("层级级别")
-        cols = [{"字段名": "id", "字段类型": "INT", "源列": None, "派生": "id",
-                 "说明": "程序生成主键（自增）"},
-                {"字段名": "序号", "字段类型": "VARCHAR(20)", "源列": sheet["columns"][seq_col_idx]["name"],
-                 "派生": None, "说明": "Excel 序号列原始值"}]
+        cols = [_draft_col("id", "INT", None, "id", "程序生成主键（自增）"),
+                _draft_col("序号", "VARCHAR", sheet["columns"][seq_col_idx]["name"], None,
+                           "Excel 序号列原始值", length=20)]
         if name_col:
             fname = _clean_field_name(name_col, 1, used)
-            cols.append({"字段名": fname, "字段类型": _TYPE_MAP.get(sheet["fields"].get(name_col, {}).get("type"), "TEXT"),
-                         "源列": name_col, "派生": None, "说明": "名称列（含层级行与明细行名称）"})
+            ftype = _TYPE_MAP.get(sheet["fields"].get(name_col, {}).get("type"), "TEXT")
+            cols.append(_draft_col(fname, ftype, name_col, None,
+                                   "名称列（含层级行与明细行名称）"))
         if with_level_parent:
-            cols += [{"字段名": "层级级别", "字段类型": "INT", "源列": None, "派生": "level",
-                      "说明": "层级深度（1=最高级）"},
-                     {"字段名": "父级名称", "字段类型": "VARCHAR(200)", "源列": None, "派生": "parent",
-                      "说明": "直接父级名称，根级为空"},
-                     {"字段名": "路径", "字段类型": "VARCHAR(500)", "源列": None, "派生": "path",
-                      "说明": "完整路径，如「建设库/支线管道」，/ 分隔"}]
+            cols += [_draft_col("层级级别", "INT", None, "level", "层级深度（1=最高级）"),
+                     _draft_col("父级名称", "VARCHAR", None, "parent",
+                                "直接父级名称，根级为空", length=200),
+                     _draft_col("路径", "VARCHAR", None, "path",
+                                "完整路径，如「建设库/支线管道」，/ 分隔", length=500)]
         return cols
 
     def _src_cols(col_names, used):
         out = []
         for pos, c in enumerate(sheet["columns"]):
             if c["name"] in col_names and c["name"] not in base_fields:
-                out.append({"字段名": _clean_field_name(c["name"], pos, used),
-                            "字段类型": _TYPE_MAP.get(sheet["fields"].get(c["name"], {}).get("type"), "TEXT"),
-                            "源列": c["name"], "派生": None,
-                            "说明": sheet["fields"].get(c["name"], {}).get("type", "") + " 列"})
+                ftype = _TYPE_MAP.get(sheet["fields"].get(c["name"], {}).get("type"), "TEXT")
+                out.append(_draft_col(_clean_field_name(c["name"], pos, used), ftype,
+                                      c["name"], None,
+                                      sheet["fields"].get(c["name"], {}).get("type", "") + " 列"))
         return out
 
     groups_used = set()
@@ -277,8 +294,8 @@ def build_draft(sheet, rows, seq_col_idx):
     detail_used = set()
     detail_cols = _base_cols(with_level_parent=False, used=detail_used)
     detail_used.update(("父级名称", "路径"))
-    detail_cols += [{"字段名": "父级名称", "字段类型": "VARCHAR(200)", "源列": None, "派生": "parent", "说明": "直接父级名称"},
-                    {"字段名": "路径", "字段类型": "VARCHAR(500)", "源列": None, "派生": "path", "说明": "完整路径"}]
+    detail_cols += [_draft_col("父级名称", "VARCHAR", None, "parent", "直接父级名称", length=200),
+                    _draft_col("路径", "VARCHAR", None, "path", "完整路径", length=500)]
     sheet_cols = [c["name"] for c in sheet["columns"]]
     detail_cols += _src_cols(sheet_cols, detail_used)
     groups_cols += _src_cols(extra_cols, groups_used)
@@ -348,6 +365,20 @@ def sum_check(matrix, rows, value_cols, columns=None):
     return out
 
 
+def _type_signature(col):
+    """类型归一化签名：裸类型 + 长度/精度/标度键组合（对齐分析2 模板规范）。
+
+    比较时字段类型与约束键合并判定——LLM 产物为「VARCHAR + 长度=20」独立键格式，
+    draft 同格式；类型字符串带内联括号（VARCHAR(20)）时按裸类型比较。
+    """
+    t = str(col.get("字段类型") or "").split("(")[0].strip()
+    if t == "VARCHAR":
+        return (t, col.get("长度"))
+    if t == "DECIMAL":
+        return (t, col.get("精度"), col.get("标度"))
+    return (t,)
+
+
 def draft_errors(structure, tables):
     """校验分析2 schema part 的表集合与程序草案一致（spec §5.2 强制校验）。
 
@@ -375,7 +406,7 @@ def draft_errors(structure, tables):
                     errors.append({"severity": "error", "code": "HIER_COL_MISSING",
                                    "message": f"{tname} 缺字段: {wc['字段名']}", "path": None})
                     continue
-                if hc.get("源列") != wc["源列"] or hc.get("字段类型") != wc["字段类型"]:
+                if hc.get("源列") != wc["源列"] or _type_signature(hc) != _type_signature(wc):
                     errors.append({"severity": "error", "code": "HIER_COL_MISMATCH",
                                    "message": f"{tname}.{wc['字段名']} 与草案不一致（源列/类型固定）", "path": None})
             for extra in set(have) - {c["字段名"] for c in want_cols}:

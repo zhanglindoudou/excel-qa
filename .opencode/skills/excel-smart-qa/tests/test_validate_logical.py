@@ -194,3 +194,32 @@ def test_existing_source_sheet_ok():
     a["字段语义"][0]["来源Sheet"] = "主表"
     errors = _errors(structure=st, analysis=a)
     assert not any("来源Sheet" in e["message"] for e in errors)
+
+
+def test_pk_not_unique_exempt_for_hierarchy_seq_col():
+    """回归：层级表序号列不唯一（每级重新计数+叶子空值），不得报 PK_NOT_UNIQUE——
+    此前 LLM 把序号设为主键时 3 轮修正都修不掉（生产实测 17_ 文件分析1 全败）。"""
+    from scripts import validate_logical
+    structure = {
+        "sheets": [{
+            "name": "S", "header_row": 1,
+            "columns": [{"name": "序号", "col_idx": 0}, {"name": "炼厂名称", "col_idx": 1},
+                        {"name": "2026年", "col_idx": 2}],
+            "data_range": {"start_row": 2, "end_row": 95, "start_col": 1, "end_col": 7},
+            "hierarchy": {"seq_col": "序号"},
+            "fields": {"序号": {"type": "mixed", "unique_count": 31, "枚举判定": "skip"},
+                       "炼厂名称": {"type": "text", "unique_count": 90, "枚举判定": "free_text"},
+                       "2026年": {"type": "number", "unique_count": 30, "枚举判定": "skip"}},
+        }],
+        "total_rows": 94,
+    }
+    analysis = {"候选逻辑模型": [{
+        "表名": "refinery", "表说明": "炼厂",
+        "字段": [
+            {"字段名": "id", "来源列": "序号", "类型": "string", "主键": True},
+            {"字段名": "name", "来源列": "炼厂名称", "类型": "string", "主键": False},
+        ],
+        "数据处理方案": [],
+    }]}
+    errors = validate_logical.validate(structure, analysis)
+    assert not [e for e in errors if e["code"] == "PK_NOT_UNIQUE"], errors
