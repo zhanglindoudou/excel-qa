@@ -405,16 +405,21 @@ def test_build_draft_two_tables():
     assert by_name["长度 （公里）"]["派生"] is None and by_name["长度 （公里）"]["源列"] == "长度 （公里）"
 
 def test_sum_check_total_vs_attribute():
-    # 建设库行长度=1000 = 明细之和 → total；备注列不参与（非数值）
+    # 建设库行长度=1000 = 全部叶子后代之和（600+400）→ total；
+    # 前期库行 1000 ≠ 叶子之和 500 → attribute；支线管道行无值 → 不参与
     matrix = [[None, "建设库", "1000"], [None, "支线管道", None],
-              [None, "中俄东线南段", "600"], [None, "鄂安沧管道", "400"]]
-    rows = [{"row": 2, "level": 1, "is_detail": False},
-            {"row": 3, "level": 2, "is_detail": False},
-            {"row": 4, "level": 3, "is_detail": True},
-            {"row": 5, "level": 3, "is_detail": True}]
-    sc = sum_check(matrix, rows, 2)
+              [None, "中俄东线南段", "600"], [None, "鄂安沧管道", "400"],
+              [None, "前期库", "1000"], [None, "深圳LNG外输管道", "500"]]
+    rows = [{"row": 2, "level": 1, "is_detail": False, "path": "建设库", "parent_path": None},
+            {"row": 3, "level": 2, "is_detail": False, "path": "建设库/支线管道", "parent_path": "建设库"},
+            {"row": 4, "level": 3, "is_detail": True, "path": "建设库/支线管道", "parent_path": "建设库/支线管道"},
+            {"row": 5, "level": 3, "is_detail": True, "path": "建设库/支线管道", "parent_path": "建设库/支线管道"},
+            {"row": 6, "level": 1, "is_detail": False, "path": "前期库", "parent_path": None},
+            {"row": 7, "level": 3, "is_detail": True, "path": "前期库/干线管道", "parent_path": "前期库/干线管道"}]
+    sc = sum_check(matrix, rows, [2])
     assert sc["2"]["长度 （公里）"] == "total"
-    assert sc["3"]["长度 （公里）"] == "attribute"   # 空值不算合计
+    assert sc["6"]["长度 （公里）"] == "attribute"
+    assert "3" not in sc   # 无值的层级行不参与
 ```
 
 - [ ] **Step 14: 运行确认失败**
@@ -501,16 +506,13 @@ def sum_check(matrix, rows, value_cols):
         except (TypeError, ValueError):
             return None
 
-    children = {}
-    for r in rows:
-        p = r["parent_path"]
-        if p is not None:
-            children.setdefault(p, []).append(r)
+    details = [r for r in rows if r["is_detail"]]
     out = {}
     for r in rows:
         if r["is_detail"]:
             continue
-        subs = children.get(r["path"], [])
+        # 全部叶子后代（路径前缀匹配），非仅直接子级——合计 = 各级明细之和
+        subs = [d for d in details if d["path"].startswith(r["path"] + "/")]
         if not subs:
             continue
         row_vals = {}
