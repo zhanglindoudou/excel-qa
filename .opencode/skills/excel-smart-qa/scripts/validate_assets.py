@@ -47,10 +47,21 @@ def _table_names(analysis2):
 
 
 def _validate_spec_fields(structure, analysis1, analysis2, errors):
-    """说明书字段必须存在于确认逻辑模型。"""
+    """说明书字段必须存在于确认逻辑模型（层级表字段用草案中文列名校验）。"""
     _, model_names = _model_fields(analysis1)
+    draft_names = set()
+    for sheet in structure.get("sheets", []):
+        h = sheet.get("hierarchy")
+        if not h:
+            continue
+        d = h["draft"]
+        draft_names.update(c["字段名"] for c in d["groups_columns"] + d["detail_columns"])
     for f in analysis2["数据库说明书"]["字段说明与用户说法映射"]:
         fname = f.get("字段名")
+        # 层级表：说明书字段名 = 草案中文列名（analysis1 英文名不可用，
+        # 二者不同源会导致问答 SQL 引用不存在的列）
+        if fname and draft_names and fname in draft_names:
+            continue
         if fname and fname not in model_names:
             errors.append(_error(
                 "SPEC_FIELD_UNKNOWN",

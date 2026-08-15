@@ -771,6 +771,25 @@ def build_chunk_business_context(structure_path: str, a1_path: str) -> str:
     return "\n".join(lines)
 
 
+def _hierarchy_draft_context(struct_data: dict) -> str:
+    """层级表草案名清单：fields part 生成/修正时注入（替代 field_context）。
+
+    field_context 强调「必须用 analysis1 英文标识符」，与层级表草案中文列名
+    冲突，诱导 LLM 用英文名 → HIER_TABLE_NAME 死循环（生产实测 fields 3 轮全败
+    且 opencode 兜底不稳定）。草案清单给出唯一合法表名/字段名。
+    """
+    lines = ["# 层级表草案（表名/字段名必须严格使用以下中文标识符，"
+             "禁止用 analysis1 的英文名或自造）"]
+    for sheet in struct_data.get("sheets", []):
+        h = sheet.get("hierarchy")
+        if not h:
+            continue
+        d = h["draft"]
+        lines.append(f"- {d['groups_table']}：{'、'.join(c['字段名'] for c in d['groups_columns'])}")
+        lines.append(f"- {d['detail_table']}：{'、'.join(c['字段名'] for c in d['detail_columns'])}")
+    return "\n".join(lines)
+
+
 def build_analysis1_field_context(a1_path: str) -> str:
     """从 analysis1.json 提取候选逻辑模型的字段清单，构造注入 prompt 的文本。
 
@@ -1469,8 +1488,13 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id,
         template = open(os.path.join(skill, "prompts", prompts[p]), encoding="utf-8").read()
         # 双字段上下文：uuid（程序标识）+ 中文名（展示名），所有 part 生成均注入
         # chunks part：注入业务上下文 + 实体词表（不含表名/字段名，保持纯净性）
+        # fields part 层级表：不注入 field_context（「必须用 analysis1 英文标识符」
+        # 的强指令会诱导 LLM 用英文名 → HIER_TABLE_NAME 死循环），改注入草案名清单
+        has_hierarchy = any(sh.get("hierarchy") for sh in _struct_data.get("sheets", []))
         if p == "chunks":
             user_prompt = template + dataset_ctx + _ANALYSIS2_TABLE_RULES + _chunk_biz_ctx + _JSON_INSTRUCTION
+        elif p == "fields" and has_hierarchy:
+            user_prompt = template + dataset_ctx + _hierarchy_draft_context(_struct_data) + _ANALYSIS2_TABLE_RULES + _JSON_INSTRUCTION
         else:
             user_prompt = template + dataset_ctx + field_context + _ANALYSIS2_TABLE_RULES + _JSON_INSTRUCTION
 
@@ -1510,8 +1534,12 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id,
             fix_prompt = _build_fix_prompt(skill, structure, part_file, err_lines, a1_path=a1)
             fix_prompt += dataset_ctx  # 双字段上下文：uuid（程序标识）+ 中文名（展示名）
             # chunks part：注入业务上下文（不含表名/字段名，保持纯净性）
+            # fields part 层级表：注入草案名清单而非 field_context（同上，防英文名死循环）
             if p != "chunks":
-                fix_prompt += field_context  # 其他 part 注入字段清单防止再次编造
+                if p == "fields" and has_hierarchy:
+                    fix_prompt += _hierarchy_draft_context(_struct_data)
+                else:
+                    fix_prompt += field_context  # 其他 part 注入字段清单防止再次编造
             # 注入前序产出（修正时也需要保持与前序步骤一致）
             if dep and dep in prev_outputs:
                 dep_label = {"structure": "结构骨架", "fields": "字段细节"}.get(dep, dep)
