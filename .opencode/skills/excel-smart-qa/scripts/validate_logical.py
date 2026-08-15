@@ -98,7 +98,10 @@ def _validate_semantics(structure, analysis, errors):
             errors.append(_error("UNKNOWN_COLUMN", f"引用不存在的源列: {col}", path))
             continue
         stats = _field_stats(structure, col, analysis)
-        if stats and stats["type"] not in ("empty", "mixed"):
+        # 层级表序号列豁免类型检查：序号值含 一/（一）/1/1.1 或空值（叶子），
+        # 结构推断（number/text）与 LLM 建议（text）的差异不构成错误
+        if (stats and stats["type"] not in ("empty", "mixed")
+                and not _is_hierarchy_seq_col(structure, col)):
             suggested = item.get("字段类型建议")
             if suggested and not _type_compatible(stats["type"], suggested):
                 errors.append(_error(

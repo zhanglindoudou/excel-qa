@@ -223,3 +223,24 @@ def test_pk_not_unique_exempt_for_hierarchy_seq_col():
     }]}
     errors = validate_logical.validate(structure, analysis)
     assert not [e for e in errors if e["code"] == "PK_NOT_UNIQUE"], errors
+
+
+def test_type_mismatch_exempt_for_hierarchy_seq_col():
+    """回归：层级表序号列豁免 TYPE_MISMATCH——序号值含 一/（一）/1/1.1 或空值
+    （叶子行），结构推断 number 而 LLM 建议 text 不构成错误（生产实测 3 轮全败）。"""
+    from scripts import validate_logical
+    structure = {
+        "sheets": [{
+            "name": "S", "header_row": 1,
+            "columns": [{"name": "序号", "col_idx": 0}, {"name": "炼厂名称", "col_idx": 1}],
+            "data_range": {"start_row": 2, "end_row": 95, "start_col": 1, "end_col": 7},
+            "hierarchy": {"seq_col": "序号"},
+            "fields": {"序号": {"type": "number", "unique_count": 31, "samples": ["1", "2"]},
+                       "炼厂名称": {"type": "text", "unique_count": 90, "samples": ["北京"]}},
+        }],
+        "total_rows": 94,
+    }
+    analysis = {"字段语义": [{"列名": "序号", "字段类型建议": "text", "来源Sheet": "S"}],
+                "候选逻辑模型": []}
+    errors = validate_logical.validate(structure, analysis)
+    assert not [e for e in errors if e["code"] == "TYPE_MISMATCH"], errors
