@@ -583,6 +583,28 @@ def render(structure, analysis1, analysis2, output_dir, name, dataset_name=None)
         spec_md += "\n\n" + _render_hierarchy_section(hierarchy)
     schema = _render_database_schema(analysis2, display_name, cleaning_rules,
                                      hierarchy=hierarchy)
+    # 派生标记注入：层级表列的「派生」键只存在于结构描述草案（分析2 模板无此键，
+    # LLM 输出不带），load_postgres 靠它识别 id/level/parent/path 派生列——
+    # 渲染产物必须从草案补齐，否则装载时「层级表未知列」（生产实测）。
+    if hierarchy is not None:
+        draft_by_table = {}
+        for sheet in structure.get("sheets", []):
+            h = sheet.get("hierarchy")
+            if not h:
+                continue
+            d = h["draft"]
+            draft_by_table[d["groups_table"]] = {
+                c["字段名"]: c.get("派生") for c in d["groups_columns"]}
+            draft_by_table[d["detail_table"]] = {
+                c["字段名"]: c.get("派生") for c in d["detail_columns"]}
+        for t in schema["tables"]:
+            der_map = draft_by_table.get(t["表名"])
+            if not der_map:
+                continue
+            for c in t["columns"]:
+                der = der_map.get(c["字段名"])
+                if der:
+                    c["派生"] = der
     index = _render_index(analysis2, source_excel, name, display_name)
 
     # 资产文件总是覆盖写入（确定性渲染，analysis2 修正后必须同步）

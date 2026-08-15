@@ -745,3 +745,43 @@ def test_spec_has_hierarchy_section(tmp_path):
     assert "层级结构" in spec
     assert "建设库/支线管道" in spec
     assert "合计值" in spec and "重名" in spec
+
+
+def test_render_injects_derived_markers_from_draft(tmp_path):
+    """回归：database_schema.json 的层级表列必须带 派生 标记（来自结构描述草案）——
+    否则 load_postgres 无法识别 id/level/parent/path 派生列（生产实测「层级表未知列: id」）。"""
+    from scripts import render_assets, common
+    structure = _hier_structure()
+    structure["sheets"][0]["hierarchy"]["draft"] = {
+        "groups_table": "12_支线管道建设库_groups",
+        "detail_table": "12_支线管道建设库",
+        "groups_columns": [
+            {"字段名": "id", "字段类型": "INT", "源列": None, "派生": "id", "说明": ""},
+            {"字段名": "序号", "字段类型": "VARCHAR", "长度": 20, "源列": "序号", "派生": None, "说明": ""}],
+        "detail_columns": [
+            {"字段名": "id", "字段类型": "INT", "源列": None, "派生": "id", "说明": ""},
+            {"字段名": "路径", "字段类型": "VARCHAR", "长度": 500, "源列": None, "派生": "path", "说明": ""}],
+    }
+    analysis2 = {  # 同 test_render_embeds_hierarchy 的最小结构
+        "数据库说明书": {"整体说明": "", "表清单与粒度": "", "表关系": "",
+            "字段分类": "", "统计口径": "", "特殊数据处理": "",
+            "字段说明与用户说法映射": [], "指标计算规则": "", "时间字段": "",
+            "业务词映射": "", "SQL生成规则": ""},
+        "检索Chunk": [],
+        "数据库schema与入库材料": {"tables": [
+            {"表名": "12_支线管道建设库_groups", "表说明": "", "columns": [
+                {"字段名": "id", "字段类型": "INT", "源列": None},
+                {"字段名": "序号", "字段类型": "VARCHAR", "长度": 20, "源列": "序号"}],
+             "表关系": []},
+            {"表名": "12_支线管道建设库", "表说明": "", "columns": [
+                {"字段名": "id", "字段类型": "INT", "源列": None},
+                {"字段名": "路径", "字段类型": "VARCHAR", "长度": 500, "源列": None}],
+             "表关系": []}],
+            "清洗规则": []}}
+    render_assets.render(structure, {}, analysis2, str(tmp_path), "abc123")
+    schema = common.load_json(str(tmp_path / "abc123" / "database_schema.json"))
+    by_table = {t["表名"]: {c["字段名"]: c.get("派生") for c in t["columns"]} for t in schema["tables"]}
+    assert by_table["12_支线管道建设库_groups"]["id"] == "id"
+    assert by_table["12_支线管道建设库"]["id"] == "id"
+    assert by_table["12_支线管道建设库"]["路径"] == "path"
+    assert by_table["12_支线管道建设库_groups"]["序号"] is None  # 非派生列不注入
