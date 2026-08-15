@@ -344,6 +344,38 @@ def _render_database_spec_md(analysis2, enum_map=None, totals=None, annotations=
     return "\n".join(lines)
 
 
+def _render_hierarchy_section(hierarchy):
+    """说明书「层级结构」章节（spec §5.4）：层级说明 + 口径 + 合计校验标注 + 重名提示。"""
+    lines = ["## 层级结构", ""]
+    lines.append(f"- 序号列：`{hierarchy['seq_col']}`；层级关系由序号格式程序化识别（任意深度）。")
+    lines.append(f"- 明细表：`{hierarchy['detail_table']}`（叶子行，含完整路径列「路径」）。")
+    lines.append(f"- 层级表：`{hierarchy['groups_table']}`（每个上级行一行，含 `层级级别`/`父级名称`/`路径` 与上级行自身字段）。")
+    lines.append("")
+    lines.append("### 口径（强制）")
+    lines.append("- **汇总统计用明细表聚合（`SUM`/`GROUP BY 路径`），层级表数值列不参与 SUM。**")
+    lines.append("- 路径列用法：`路径 = 'A/B'` 精确匹配该组（不含子级）；`路径 LIKE 'A/%'` 前缀匹配（含全部子级）。")
+    lines.append("")
+    sc = hierarchy.get("sum_check") or {}
+    if sc:
+        lines.append("### 上级行数值口径（程序合计校验）")
+        for row_key, cols in sorted(sc.items()):
+            line = ", ".join(f"`{col}`={flag}" for col, flag in sorted(cols.items()))
+            lines.append(f"- 第 {row_key} 行：{line}（合计值：total=子行之和，attribute=独立属性）")
+        lines.append("")
+    # 重名分组提示（不同父级下存在同名组）
+    names = {}
+    for r in hierarchy.get("rows", []):
+        if not r["is_detail"]:
+            names.setdefault(r["name"], []).append(r["path"])
+    dup = {n: ps for n, ps in names.items() if len(ps) > 1}
+    if dup:
+        lines.append("### 重名分组（必须带完整路径限定）")
+        for n, ps in dup.items():
+            lines.append(f"- `{n}` 存在多个：{'、'.join(ps)}——查询该组时须用完整路径区分。")
+        lines.append("")
+    return "\n".join(lines)
+
+
 # 合法 SQL 标识符：中文/字母/数字/下划线（不含空白、分号、引号、注释符等注入字符）
 _SQL_IDENTIFIER_RE = re.compile(r"^[\u4e00-\u9fffA-Za-z0-9_]+$")
 
@@ -532,6 +564,9 @@ def render(structure, analysis1, analysis2, output_dir, name, dataset_name=None)
                          "detail_table": h["draft"]["detail_table"],
                          "rows": h["rows"], "sum_check": h["sum_check"]}
             break
+    # 说明书追加「层级结构」章节（spec §5.4）；非层级表 hierarchy=None 不追加
+    if hierarchy is not None:
+        spec_md += "\n\n" + _render_hierarchy_section(hierarchy)
     schema = _render_database_schema(analysis2, display_name, cleaning_rules,
                                      hierarchy=hierarchy)
     index = _render_index(analysis2, source_excel, name, display_name)

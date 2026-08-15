@@ -704,7 +704,40 @@ def test_render_embeds_hierarchy(tmp_path):
 
 
 def test_render_omits_hierarchy_for_plain_structure(tmp_path):
-    """非层级结构（sheets 无 hierarchy 键）渲染的 database_schema.json 不含 hierarchy 键。"""
+    """非层级结构（sheets 无 hierarchy 键）渲染的 database_schema.json 不含 hierarchy 键，
+    说明书也不含「层级结构」章节。"""
     out, _ = _render(tmp_path)
     schema = common.load_json(str(out / "数据集A" / "database_schema.json"))
     assert "hierarchy" not in schema
+    md = (out / "数据集A" / "database-spec.md").read_text(encoding="utf-8")
+    assert "层级结构" not in md
+
+
+def test_spec_has_hierarchy_section(tmp_path):
+    """层级表说明书追加「层级结构」章节：结构说明/强制口径/合计校验标注/重名分组提示。"""
+    structure = _hier_structure()
+    structure["sheets"][0]["hierarchy"]["sum_check"] = {"2": {"长度 （公里）": "total"}}
+    # 触发重名分组分支：建设库与前期库下各有「支线管道」组（design spec 示例重名，
+    # 用完整路径限定）。_hier_structure 与 test_render_embeds_hierarchy 共用，
+    # 故不改 fixture，仅在本测试副本中追加行。
+    structure["sheets"][0]["hierarchy"]["rows"].extend([
+        {"row": 9, "level": 1, "name": "前期库", "path": "前期库",
+         "parent_path": None, "is_detail": False},
+        {"row": 10, "level": 2, "name": "支线管道", "path": "前期库/支线管道",
+         "parent_path": "前期库", "is_detail": False},
+        {"row": 11, "level": 2, "name": "支线管道", "path": "建设库/支线管道",
+         "parent_path": "建设库", "is_detail": False},
+    ])
+    analysis2 = {  # 与 test_render_embeds_hierarchy 相同的最小结构
+        "数据库说明书": {"整体说明": "", "表清单与粒度": "", "表关系": "",
+            "字段分类": "", "统计口径": "", "特殊数据处理": "",
+            "字段说明与用户说法映射": [], "指标计算规则": "", "时间字段": "",
+            "业务词映射": "", "SQL生成规则": ""},
+        "检索Chunk": [],
+        "数据库schema与入库材料": {"tables": [{"表名": "12_支线管道建设库",
+            "表说明": "", "columns": [], "表关系": []}], "清洗规则": []}}
+    render_assets.render(structure, {}, analysis2, str(tmp_path), "abc123")
+    spec = (tmp_path / "abc123" / "database-spec.md").read_text(encoding="utf-8")
+    assert "层级结构" in spec
+    assert "建设库/支线管道" in spec
+    assert "合计值" in spec and "重名" in spec
