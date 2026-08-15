@@ -101,3 +101,46 @@ def test_chunks_part_answerable_questions_valid_passes():
     }]}
     errs = validate_analysis2_parts.validate_part("chunks", data, _structure(), _analysis1())
     assert not any("可回答问题" in e["message"] for e in errs)
+
+
+def test_fields_part_uses_draft_names_for_hierarchy():
+    """回归：层级表的 fields part 表名/字段名必须与草案一致（中文列名）——
+    此前 LLM 用 analysis1 英文名（refinery_name/y2026），说明书与 schema 列名
+    不一致导致问答 SQL 生成引用不存在的列（生产实测「column y2026 does not exist」）。"""
+    from scripts.validate_analysis2_parts import validate_part
+    structure = {"sheets": [{
+        "name": "17_炼厂加工量预测",
+        "hierarchy": {
+            "seq_col": "序号",
+            "draft": {
+                "groups_table": "17_炼厂加工量预测_groups",
+                "detail_table": "17_炼厂加工量预测",
+                "groups_columns": [
+                    {"字段名": "id", "字段类型": "INT", "源列": None, "派生": "id"},
+                    {"字段名": "序号", "字段类型": "VARCHAR", "源列": "序号", "派生": None},
+                    {"字段名": "炼厂名称", "字段类型": "VARCHAR", "源列": "炼厂名称", "派生": None},
+                    {"字段名": "2026年", "字段类型": "DECIMAL", "源列": "2026年", "派生": None}],
+                "detail_columns": [
+                    {"字段名": "id", "字段类型": "INT", "源列": None, "派生": "id"},
+                    {"字段名": "2026年", "字段类型": "DECIMAL", "源列": "2026年", "派生": None}],
+            },
+        }}]}
+    analysis1 = {"候选逻辑模型": [{"表名": "refinery_processing_forecast", "字段": [
+        {"字段名": "refinery_name"}, {"字段名": "y2026"}, {"字段名": "y2027"}]}]}
+
+    # 草案名 → 通过
+    ok_data = {"字段说明与用户说法映射": [
+        {"表名": "17_炼厂加工量预测", "字段名": "炼厂名称", "用户说法": ["炼厂名称", "省份名称", "炼厂"]},
+        {"表名": "17_炼厂加工量预测", "字段名": "2026年", "用户说法": ["2026年加工量", "2026预测值", "2026年产量"]},
+    ], "指标计算规则": "", "时间字段": [], "业务词映射": "", "SQL生成规则": ""}
+    errs = validate_part("fields", ok_data, structure, analysis1)
+    assert not [e for e in errs if e["code"] in ("UNKNOWN_FIELD", "HIER_TABLE_NAME")], errs
+
+    # 英文名/英文表名 → 报错
+    bad_data = {"字段说明与用户说法映射": [
+        {"表名": "refinery_processing_forecast", "字段名": "refinery_name",
+         "用户说法": ["炼厂名称", "省份名称", "炼厂"]},
+    ], "指标计算规则": "", "时间字段": [], "业务词映射": "", "SQL生成规则": ""}
+    errs = validate_part("fields", bad_data, structure, analysis1)
+    codes = {e["code"] for e in errs}
+    assert "HIER_TABLE_NAME" in codes, errs

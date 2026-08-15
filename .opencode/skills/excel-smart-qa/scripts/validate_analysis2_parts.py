@@ -30,9 +30,25 @@ def validate_part(part_name, data, structure, analysis1):
             if k not in data:
                 errors.append(_error("MISSING_SECTION", f"字段细节缺章节: {k}"))
         model_fields = {f["字段名"] for t in analysis1.get("候选逻辑模型", []) for f in t.get("字段", [])}
+        # 层级表：表名/字段名必须与草案一致（中文列名）——说明书与 schema 列名
+        # 同源，问答 SQL 生成才引用得到（曾用 analysis1 英文名导致列不存在）
+        draft_tables, draft_names = set(), set()
+        for s in structure.get("sheets", []):
+            h = s.get("hierarchy")
+            if not h:
+                continue
+            d = h["draft"]
+            draft_tables.update((d["groups_table"], d["detail_table"]))
+            draft_names.update(c["字段名"] for c in d["groups_columns"] + d["detail_columns"])
         for f in data.get("字段说明与用户说法映射", []):
-            if f.get("字段名") and f["字段名"] not in model_fields:
-                errors.append(_error("UNKNOWN_FIELD", f"字段不存在: {f['字段名']}"))
+            if draft_tables and f.get("表名") not in draft_tables:
+                errors.append(_error("HIER_TABLE_NAME",
+                                     f"层级表表名必须与草案一致: {f.get('表名')}"))
+            if f.get("字段名"):
+                if draft_names and f["字段名"] in draft_names:
+                    pass  # 层级表草案列名，豁免 analysis1 英文名校验
+                elif f["字段名"] not in model_fields:
+                    errors.append(_error("UNKNOWN_FIELD", f"字段不存在: {f['字段名']}"))
             if len(f.get("用户说法", [])) < 3:
                 errors.append(_error("FEW_ALIASES", f"用户说法不足 3 个: {f.get('字段名')}"))
     elif part_name == "schema":
