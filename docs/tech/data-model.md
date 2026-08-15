@@ -153,7 +153,7 @@ docker/backend（容器内）
 
 #### 层级序号表（hierarchy 段）
 
-层级文件（序号列编码上下级关系的报表式 Excel，见 [ingest-pipeline.md](ingest-pipeline.md) §6 与 [层级入库 spec](../superpowers/specs/2026-08-15-hierarchy-excel-ingest-design.md)）的 schema 顶层嵌入 `hierarchy` 段，`tables` 恒为两张表（表名/字段名/类型由程序草案 `hierarchy.draft` 固定，分析2 不得改动）：
+层级文件（序号列编码上下级关系的报表式 Excel，见 [ingest-pipeline.md](ingest-pipeline.md) §6 与 [层级入库 spec](../superpowers/specs/2026-08-15-hierarchy-excel-ingest-design.md)）的 schema 顶层嵌入 `hierarchy` 段，`tables` 恒为两张表（表名/字段名/类型由程序草案 `hierarchy.draft` 固定，分析2 不得改动）。源自原始列名的字段名经确定性清洗为 SQL 合法标识符（空格/全角括号等非法字符 → `_`、连续下划线折叠、重名追加 `_2`、全非法字符回退 `列N`）；**源列保持原始列名**（装载按源列映射单元格），`hierarchy.sum_check` 的键亦为原始列名：
 
 ```json
 {

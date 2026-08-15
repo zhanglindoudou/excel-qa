@@ -2,6 +2,7 @@
 """端到端测试：模拟 SKILL 五阶段流水线（TDD Task 7）。"""
 import json
 import os
+import re
 import sys
 
 import openpyxl
@@ -298,5 +299,32 @@ def test_e2e_hierarchy_schema_two_tables(tmp_path):
                                          "database_schema.json"), encoding="utf-8"))
     assert len(schema["tables"]) == 2
     assert {t["表名"] for t in schema["tables"]} == {draft["groups_table"], draft["detail_table"]}
+    assert schema["hierarchy"]["groups_table"] == draft["groups_table"]
+    assert schema["hierarchy"]["detail_table"] == draft["detail_table"]
+
+
+def test_e2e_hierarchy_schema_two_tables_file1(tmp_path):
+    """I1 修复：参考文件 1（列名含空格/全角括号）两表渲染 e2e——草案字段名确定性清洗后
+    render 跑通（修复前 _safe_identifier 对「长度 （公里）」抛 ValueError），
+    database_schema.json 两表 + create_sql/字段名全为合法标识符 + hierarchy 段嵌入。"""
+    xlsx = _copy_fixture(tmp_path, "12_支线管道建设库.xlsx", "12.xlsx")
+    structure = parse_excel.parse(str(xlsx), "12_支线管道建设库.xlsx")
+    draft = structure["sheets"][0]["hierarchy"]["draft"]
+    analysis2 = _hierarchy_manual(draft)
+    render_assets.render(structure, {}, analysis2, str(tmp_path / "output"), "hier12",
+                         dataset_name="12_支线管道建设库")
+    schema = json.load(open(os.path.join(str(tmp_path), "output", "hier12",
+                                         "database_schema.json"), encoding="utf-8"))
+    assert len(schema["tables"]) == 2
+    assert {t["表名"] for t in schema["tables"]} == {draft["groups_table"], draft["detail_table"]}
+    # 字段名/建表 SQL 全部为合法标识符（无空格/全角括号）；源列保持原始列名
+    identifier = re.compile(r"^[一-鿿A-Za-z0-9_]+$")
+    detail = next(t for t in schema["tables"] if t["表名"] == draft["detail_table"])
+    assert any(c["字段名"] == "长度_公里" and c["源列"] == "长度 （公里）"
+               for c in detail["columns"])
+    for t in schema["tables"]:
+        for c in t["columns"]:
+            assert identifier.match(c["字段名"]), f"非法字段名: {c['字段名']}"
+        assert "（" not in t["create_sql"] and "）" not in t["create_sql"], t["create_sql"]
     assert schema["hierarchy"]["groups_table"] == draft["groups_table"]
     assert schema["hierarchy"]["detail_table"] == draft["detail_table"]

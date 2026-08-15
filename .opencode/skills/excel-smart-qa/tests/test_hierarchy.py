@@ -120,13 +120,53 @@ def test_build_draft_two_tables():
     g_names = [c["字段名"] for c in draft["groups_columns"]]
     assert "id" in g_names and "路径" in g_names and "层级级别" in g_names
     d_names = [c["字段名"] for c in draft["detail_columns"]]
-    assert "路径" in d_names and "长度 （公里）" in d_names
+    assert "路径" in d_names and "长度_公里" in d_names
+    assert "长度 （公里）" not in d_names   # I1：原始列名须确定性清洗为 SQL 合法标识符
     assert len(set(d_names)) == len(d_names)   # 无重复列（修复 F1：_src_cols 跳过 base 已含字段）
     # 派生列标记
     by_name = {c["字段名"]: c for c in draft["detail_columns"]}
     assert by_name["路径"]["派生"] == "path" and by_name["路径"]["源列"] is None
-    assert by_name["长度 （公里）"]["派生"] is None and by_name["长度 （公里）"]["源列"] == "长度 （公里）"
+    assert by_name["长度_公里"]["派生"] is None and by_name["长度_公里"]["源列"] == "长度 （公里）"
     assert by_name["序号"]["字段类型"] == "VARCHAR(20)"   # base 固定类型不被 _src_cols（TEXT/mixed）覆盖
+
+
+def test_build_draft_sanitizes_field_names():
+    """I1：源自原始列名的字段名确定性清洗——空格/全角括号→下划线、连续下划线折叠、
+    碰撞追加 _2/_3、全非法字符回退「列{列位置+1}」；源列保持原始列名，base 固定名不变。"""
+    sheet = {"name": "12_支线管道建设库", "columns": [
+        {"name": "序号", "col_idx": 0}, {"name": "项目 名称", "col_idx": 1},
+        {"name": "长度  （公里）", "col_idx": 2}, {"name": "长度（公里）", "col_idx": 3},
+        {"name": "◇◇", "col_idx": 4}],
+        "fields": {"序号": {"type": "mixed"}, "项目 名称": {"type": "text"},
+                   "长度  （公里）": {"type": "number"}, "长度（公里）": {"type": "number"},
+                   "◇◇": {"type": "number"}}}
+    rows = [{"row": 2, "level": 1, "name": "建设库", "path": "建设库",
+             "parent_path": None, "is_detail": False},
+            {"row": 4, "level": 3, "name": "中俄东线南段", "path": "建设库/支线管道",
+             "parent_path": "建设库/支线管道", "is_detail": True}]
+    draft = build_draft(sheet, rows, 0)
+    g = {c["字段名"]: c for c in draft["groups_columns"]}
+    d = {c["字段名"]: c for c in draft["detail_columns"]}
+    # 清洗：空格/全角括号 → 下划线；连续非法字符折叠为单个下划线（原列名含两个空格）
+    assert "项目_名称" in d and "长度_公里" in d
+    assert "长度  （公里）" not in d and "长度（公里）" not in d and "长度__公里" not in d
+    # 碰撞去重：长度（公里）与 长度  （公里） 清洗后重名 → _2
+    assert "长度_公里_2" in d
+    # 全非法字符列 → 回退「列{列位置+1}」（列表位置 4 → 列5）
+    assert "列5" in d
+    # 源列保持原始列名（单元格映射依赖源列，不得清洗）
+    assert d["长度_公里"]["源列"] == "长度  （公里）"
+    assert d["长度_公里_2"]["源列"] == "长度（公里）"
+    assert d["项目_名称"]["源列"] == "项目 名称"
+    assert d["列5"]["源列"] == "◇◇"
+    # base 固定名不变
+    assert g["id"]["字段名"] == "id" and g["序号"]["字段名"] == "序号"
+    assert g["层级级别"]["字段名"] == "层级级别"
+    assert g["父级名称"]["字段名"] == "父级名称" and g["路径"]["字段名"] == "路径"
+    assert d["父级名称"]["字段名"] == "父级名称" and d["路径"]["字段名"] == "路径"
+    # 无重复字段名
+    d_names = [c["字段名"] for c in draft["detail_columns"]]
+    assert len(set(d_names)) == len(d_names)
 
 def test_sum_check_total_vs_attribute():
     # 建设库行长度=1000 = 全部叶子后代之和（600+400）→ total；

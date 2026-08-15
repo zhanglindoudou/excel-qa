@@ -13,6 +13,9 @@ DOT = re.compile(r"^\d+(\.\d+)+$")
 CIRCLED = re.compile(r"^[①②③④⑤⑥⑦⑧⑨⑩]+$")
 LETTER = re.compile(r"^[A-Za-z]$")
 SUMMARY_WORDS = ("合计", "总计", "小计", "Grand Total")
+# 字段名清洗（I1）：保留中文（CJK 统一表意文字 一-鿿）/字母/数字/下划线，其余替换为下划线
+_ILLEGAL_FIELD_RX = re.compile(r"[^一-鿿A-Za-z0-9_]")
+_UNDERSCORE_RX = re.compile(r"_+")
 
 
 def pattern_of(value):
@@ -188,11 +191,32 @@ _TYPE_MAP = {
 }
 
 
+def _clean_field_name(name, col_pos, used):
+    """确定性清洗原始列名 → SQL 合法字段名（I1 修复）。
+
+    非法字符（非中文/字母/数字/下划线，如空格/全角括号）→ 下划线；连续下划线折叠、
+    首尾下划线去除；清洗后为空 → 回退「列{列位置+1}」；与已用字段名碰撞 →
+    追加 _2/_3… 去重。**源列保持原始列名不变**（load 按源列映射单元格）。
+    """
+    cleaned = _ILLEGAL_FIELD_RX.sub("_", str(name))
+    cleaned = _UNDERSCORE_RX.sub("_", cleaned).strip("_")
+    if not cleaned:
+        cleaned = f"列{col_pos + 1}"
+    base, n = cleaned, 2
+    while cleaned in used:
+        cleaned = f"{base}_{n}"
+        n += 1
+    used.add(cleaned)
+    return cleaned
+
+
 def build_draft(sheet, rows, seq_col_idx):
     """由层级行结果生成两张表的列清单（表名/字段名/类型固定，LLM 不得改动）。
 
     层级表：id + 序号 + 名称列 + 层级级别/父级名称/路径（派生）+ 该级行非空列的并集
     明细表：id + 序号 + 名称列 + 父级名称/路径（派生）+ 全部原始列
+    源自原始列名的字段名经 _clean_field_name 确定性清洗为 SQL 合法标识符；
+    序号/层级级别/父级名称/路径/id 等 base 固定名不变；源列保持原始列名。
     """
     name_col = sheet["columns"][1]["name"] if len(sheet["columns"]) > 1 else None
     # 层级表非空列并集：需要原始矩阵判定，此处由调用方注入 sheet["_group_cols"]
@@ -202,15 +226,20 @@ def build_draft(sheet, rows, seq_col_idx):
     if name_col:
         base_fields.add(name_col)
 
-    def _base_cols(with_level_parent=True):
+    def _base_cols(with_level_parent=True, used=None):
+        used = used if used is not None else set()
+        used.add("id")
+        used.add("序号")
         cols = [{"字段名": "id", "字段类型": "INT", "源列": None, "派生": "id",
                  "说明": "程序生成主键（自增）"},
                 {"字段名": "序号", "字段类型": "VARCHAR(20)", "源列": sheet["columns"][seq_col_idx]["name"],
                  "派生": None, "说明": "Excel 序号列原始值"}]
         if name_col:
-            cols.append({"字段名": name_col, "字段类型": _TYPE_MAP.get(sheet["fields"].get(name_col, {}).get("type"), "TEXT"),
+            fname = _clean_field_name(name_col, 1, used)
+            cols.append({"字段名": fname, "字段类型": _TYPE_MAP.get(sheet["fields"].get(name_col, {}).get("type"), "TEXT"),
                          "源列": name_col, "派生": None, "说明": "名称列（含层级行与明细行名称）"})
         if with_level_parent:
+            used.update(("层级级别", "父级名称", "路径"))
             cols += [{"字段名": "层级级别", "字段类型": "INT", "源列": None, "派生": "level",
                       "说明": "层级深度（1=最高级）"},
                      {"字段名": "父级名称", "字段类型": "VARCHAR(200)", "源列": None, "派生": "parent",
@@ -219,23 +248,26 @@ def build_draft(sheet, rows, seq_col_idx):
                       "说明": "完整路径，如「建设库/支线管道」，/ 分隔"}]
         return cols
 
-    def _src_cols(col_names):
+    def _src_cols(col_names, used):
         out = []
-        for c in sheet["columns"]:
+        for pos, c in enumerate(sheet["columns"]):
             if c["name"] in col_names and c["name"] not in base_fields:
-                out.append({"字段名": c["name"],
+                out.append({"字段名": _clean_field_name(c["name"], pos, used),
                             "字段类型": _TYPE_MAP.get(sheet["fields"].get(c["name"], {}).get("type"), "TEXT"),
                             "源列": c["name"], "派生": None,
                             "说明": sheet["fields"].get(c["name"], {}).get("type", "") + " 列"})
         return out
 
-    groups_cols = _base_cols()
-    detail_cols = _base_cols(with_level_parent=False) + \
-        [{"字段名": "父级名称", "字段类型": "VARCHAR(200)", "源列": None, "派生": "parent", "说明": "直接父级名称"},
-         {"字段名": "路径", "字段类型": "VARCHAR(500)", "源列": None, "派生": "path", "说明": "完整路径"}]
+    groups_used = set()
+    groups_cols = _base_cols(used=groups_used)
+    detail_used = set()
+    detail_cols = _base_cols(with_level_parent=False, used=detail_used)
+    detail_used.update(("父级名称", "路径"))
+    detail_cols += [{"字段名": "父级名称", "字段类型": "VARCHAR(200)", "源列": None, "派生": "parent", "说明": "直接父级名称"},
+                    {"字段名": "路径", "字段类型": "VARCHAR(500)", "源列": None, "派生": "path", "说明": "完整路径"}]
     sheet_cols = [c["name"] for c in sheet["columns"]]
-    detail_cols += _src_cols(sheet_cols)
-    groups_cols += _src_cols(extra_cols)
+    detail_cols += _src_cols(sheet_cols, detail_used)
+    groups_cols += _src_cols(extra_cols, groups_used)
     return {
         "groups_table": sheet["name"] + "_groups",
         "detail_table": sheet["name"],
