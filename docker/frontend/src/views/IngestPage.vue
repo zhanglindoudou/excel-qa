@@ -117,7 +117,7 @@
               <el-option :label="STATUS_LABELS.success" value="success" />
               <el-option :label="STATUS_LABELS.error" value="error" />
             </el-select>
-            <el-select v-model="histActive" placeholder="版本" clearable size="small" class="hist-filter-select" @change="onHistFilter">
+            <el-select v-model="histActive" placeholder="是否失效" clearable size="small" class="hist-filter-select" @change="onHistFilter">
               <el-option label="有效" value="active" />
               <el-option label="已失效" value="inactive" />
             </el-select>
