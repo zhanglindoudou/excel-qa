@@ -33,6 +33,7 @@ def _build_create_table_sql(dim):
         source_excel TEXT DEFAULT '',
         answer_sql TEXT,
         raw JSONB,
+        is_active BOOLEAN DEFAULT TRUE,
         UNIQUE (dataset_id, topic, chunk_id)
     )"""
 
@@ -211,10 +212,12 @@ def vectorize(dataset, args):
         except Exception as exc:
             raise RuntimeError(f"建表失败: {exc}") from exc
 
-        # 老表幂等迁移：补 answer_sql/raw 列（ADD COLUMN IF NOT EXISTS）
+        # 老表幂等迁移：补 answer_sql/raw/is_active 列（ADD COLUMN IF NOT EXISTS；
+        # is_active 默认 TRUE——存量数据保持有效，仅新上传同名文件后旧副本被标记无效）
         cur.execute(
             f"ALTER TABLE {TABLE_NAME} ADD COLUMN IF NOT EXISTS answer_sql TEXT, "
-            f"ADD COLUMN IF NOT EXISTS raw JSONB"
+            f"ADD COLUMN IF NOT EXISTS raw JSONB, "
+            f"ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE"
         )
 
         # 先删后插（单事务）：只删 Excel chunk 行，保留 answer_sql 非空的人工行
@@ -227,6 +230,17 @@ def vectorize(dataset, args):
              source_excel, answer_sql, raw)
             VALUES (%s, %s, %s, %s, %s::vector, %s::jsonb, %s::jsonb, %s, %s, %s::jsonb)"""
         cur.executemany(insert_sql, rows)
+
+        # 同名失效：相同 source_file 的旧数据集 chunk 标记无效（最新上传生效，
+        # 检索只命中有效数据——见 vector_search_core/keyword_retrieve 的 is_active 过滤）
+        if snapshot_excel:
+            cur.execute(
+                f"UPDATE {TABLE_NAME} SET is_active = FALSE "
+                f"WHERE dataset_id IN ("
+                f"  SELECT dataset_id FROM public.asset_datasets "
+                f"  WHERE source_file = %s AND dataset_id <> %s)"
+                f"  AND is_active = TRUE",
+                (snapshot_excel, dataset_id_norm))
         conn.commit()
 
     print(f"向量化完成: dataset={dataset}  chunks={len(rows)}  维度={len(rows[0][4]) if rows else 'N/A'}")

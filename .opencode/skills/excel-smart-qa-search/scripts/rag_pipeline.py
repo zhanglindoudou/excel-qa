@@ -266,7 +266,7 @@ def keyword_retrieve(query: str, dataset: str | None, pg_params: dict,
                            tables, files, source_excel, answer_sql,
                            ({'+'.join(['(CASE WHEN content ILIKE %s THEN 1 ELSE 0 END)'] * len(terms))}) AS hit_count
                     FROM public.asset_chunk_vectors
-                    WHERE {conds}
+                    WHERE {conds} AND is_active = TRUE
                     ORDER BY hit_count DESC, length(content)
                     LIMIT %s
                 """

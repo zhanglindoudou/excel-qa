@@ -114,6 +114,7 @@ def search(query, dataset=None, top_k=5, threshold=0.6,
                            answer_sql, raw
                     FROM public.asset_chunk_vectors
                     WHERE dataset_id = COALESCE(%s, dataset_id)
+                      AND is_active = TRUE
                     ORDER BY embedding <=> %s::vector
                     LIMIT %s
                 """

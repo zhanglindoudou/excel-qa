@@ -254,3 +254,33 @@ def test_search_returns_answer_sql_and_raw(monkeypatch):
     assert len(results) == 1
     assert results[0]["answer_sql"] == "SELECT 1"
     assert results[0]["raw"] == {"标题": "x"}
+
+
+def test_search_filters_inactive_chunks(monkeypatch):
+    """同名失效：检索 SQL 必须过滤 is_active——旧副本被标记无效后不再命中。"""
+    row = ("ds1", "总览", "chunk1", "网络设备销售数据", ["t"], ["f"], "网络设备经营.xlsx",
+           0.9, None, None)
+    executed = []
+    orig_connect = vector_search_core.psycopg.connect
+
+    def _fake_connect(*a, **kw):
+        cursor = FakeCursor(rows=[row])
+        orig_execute = cursor.execute
+
+        def _patched(sql, params=None):
+            executed.append(sql)
+            return orig_execute(sql, params)
+
+        cursor.execute = _patched
+        return FakeConn(cursor=cursor)
+
+    monkeypatch.setattr(vector_search_core.psycopg, "connect", _fake_connect)
+    monkeypatch.setattr(vector_search_core, "call_embedding",
+                        lambda text, url, model: FAKE_EMBEDDING)
+
+    results = vector_search_core.search("网络设备", None, top_k=5, threshold=0.5)
+    assert results, "mock 数据应命中"
+    assert executed, f"应捕获检索 SQL: {executed}"
+    search_sql = [s for s in executed if "ASSET_CHUNK_VECTORS" in s.upper()]
+    assert search_sql, f"未找到 asset_chunk_vectors SQL: {executed}"
+    assert "is_active = TRUE" in search_sql[0], search_sql[0]

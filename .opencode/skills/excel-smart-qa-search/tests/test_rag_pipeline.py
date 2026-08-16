@@ -2122,3 +2122,25 @@ def test_sql_prompt_has_hierarchy_path_rules():
     assert "路径" in SQL_SYSTEM_PROMPT
     assert "LIKE" in SQL_SYSTEM_PROMPT
     assert "层级表" in SQL_SYSTEM_PROMPT
+
+
+def test_keyword_retrieve_filters_inactive_chunks(monkeypatch):
+    """同名失效：关键词召回 SQL 必须过滤 is_active（旧副本不再命中）。"""
+    import psycopg
+    captured = {}
+    class FakeCur:
+        def execute(self, sql, params=None):
+            captured["sql"] = sql
+        def fetchall(self):
+            return [("ds1", "总览", "c1", "内容", ["t1"], ["f1"], "x.xlsx",
+                     "SELECT 1", 2)]
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+    class FakeConn:
+        def cursor(self): return FakeCur()
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+    monkeypatch.setattr(psycopg, "connect", lambda **kw: FakeConn())
+    from scripts import rag_pipeline
+    rag_pipeline.keyword_retrieve("总览", None, {})
+    assert "is_active = TRUE" in captured["sql"], captured["sql"]

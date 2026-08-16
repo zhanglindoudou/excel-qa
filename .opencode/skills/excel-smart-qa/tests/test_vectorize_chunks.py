@@ -594,3 +594,37 @@ def test_vectorize_migrates_existing_table_columns(tmp_path):
     assert alter_sql, "必须执行 ALTER TABLE 迁移"
     assert "ADD COLUMN IF NOT EXISTS answer_sql TEXT" in alter_sql[0][1]
     assert "ADD COLUMN IF NOT EXISTS raw JSONB" in alter_sql[0][1]
+
+
+def test_vectorize_is_active_column_and_deactivate_same_name(monkeypatch, tmp_path):
+    """同名失效：建表/迁移含 is_active 列；入库成功后把相同 source_file 的旧数据集
+    chunk 标记无效（最新上传生效，检索只命中最新副本）。"""
+    base = _build_assets_dir(tmp_path, "new_ds",
+                             chunks_data={"主题A": {"topic": "主题A", "标题": "A", "内容": "测试内容A"}},
+                             source_excel="网络设备经营.xlsx")
+    conn = FakeConn()
+    monkeypatch.setattr(vectorize_chunks.db_utils, "connect", lambda params: conn)
+    monkeypatch.setattr(vectorize_chunks, "call_embedding",
+                        lambda text, url, model: _fake_embedding(text))
+
+    args = mock.Mock()
+    args.assets_dir = str(base)
+    args.dataset = "new_ds"
+    args.embed_url = "http://localhost:8006"
+    args.model = "gemma3:4b"
+    args.dim = 768
+    args.database = "excel_qa"
+    args.host = "localhost"
+    args.port = "5432"
+    args.user = "postgres"
+    args.password = ""
+    vectorize_chunks.vectorize("new_ds", args)
+
+    sqls = [s for kind, s, _ in conn.cursor_.calls if kind == "execute"]
+    create = [s for s in sqls if "CREATE TABLE" in s][0]
+    assert "is_active BOOLEAN DEFAULT TRUE" in create
+    migrate = [s for s in sqls if "ALTER TABLE" in s][0]
+    assert "is_active" in migrate
+    deact = [s for s in sqls if "is_active = FALSE" in s]
+    assert deact, "同名旧数据集应被标记无效"
+    assert "source_file = %s" in deact[0] and "dataset_id <> %s" in deact[0]
