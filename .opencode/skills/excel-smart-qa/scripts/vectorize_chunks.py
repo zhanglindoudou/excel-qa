@@ -40,7 +40,7 @@ def _build_create_table_sql(dim):
 # embedding 输入截断上限：llama.cpp llama-server 的 physical batch size=256
 # tokens，超长输入（长 chunk 内容）会触发 500（"input N tokens is too large"）；
 # 中文约 2 字符/token，500 字符 ≈ 250 tokens 留余量。截断尾部对检索语义影响小。
-MAX_EMBED_CHARS = 500
+MAX_EMBED_CHARS = 300
 
 
 def call_embedding(text, embed_url, model):

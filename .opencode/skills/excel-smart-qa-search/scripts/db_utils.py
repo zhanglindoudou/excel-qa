@@ -229,7 +229,7 @@ def embedding_params(args, env=None):
 
 # embedding 输入截断上限：llama.cpp llama-server physical batch=256 tokens，
 # 超长输入触发 500；中文约 2 字符/token，500 字符留余量（与入库侧同规则）
-MAX_EMBED_CHARS = 500
+MAX_EMBED_CHARS = 300
 
 
 def call_embedding(text, embed_url, model):
