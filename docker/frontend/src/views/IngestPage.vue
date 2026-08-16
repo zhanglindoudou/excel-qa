@@ -210,10 +210,10 @@
                 >{{ STATUS_LABELS[row.status] || row.status }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="修正轮次" width="100" sortable>
+            <el-table-column label="修正轮次" width="100" sortable :sort-method="sortByRounds">
               <template #default="{ row }">{{ row.meta?.fix_rounds ?? 0 }}</template>
             </el-table-column>
-            <el-table-column label="时间" width="170" sortable>
+            <el-table-column label="时间" width="170" sortable :sort-method="sortByTime">
               <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
             </el-table-column>
             <el-table-column label="操作" width="300">
@@ -378,6 +378,13 @@ const filteredHistory = computed(() => filterHistory(history.value, {
 function onHistFilter() { /* v-model 已驱动 computed，占位保持事件签名一致 */ }
 function sortByActive(a, b) {
   return Number(a._isActive === false) - Number(b._isActive === false)
+}
+// 自定义模板列（无 prop）排序：修正轮次按 meta.fix_rounds、时间按 created_at 时间戳
+function sortByRounds(a, b) {
+  return (a.meta?.fix_rounds ?? 0) - (b.meta?.fix_rounds ?? 0)
+}
+function sortByTime(a, b) {
+  return (a.created_at ?? 0) - (b.created_at ?? 0)
 }
 const lastActiveStage = ref('')
 
