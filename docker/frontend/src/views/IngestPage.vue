@@ -106,13 +106,29 @@
       <div class="card">
         <div class="card-header">
           <span>入库历史</span>
+          <div class="hist-filters">
+            <el-input
+              v-model="histKeyword" placeholder="搜索数据集/文件/ID" clearable size="small"
+              class="hist-filter-input" @input="onHistFilter"
+            />
+            <el-select v-model="histStatus" placeholder="状态" clearable size="small" class="hist-filter-select" @change="onHistFilter">
+              <el-option label="排队中" value="pending" />
+              <el-option label="运行中" value="running" />
+              <el-option label="成功" value="success" />
+              <el-option label="失败" value="error" />
+            </el-select>
+            <el-select v-model="histActive" placeholder="版本" clearable size="small" class="hist-filter-select" @change="onHistFilter">
+              <el-option label="有效" value="active" />
+              <el-option label="已失效" value="inactive" />
+            </el-select>
+          </div>
           <el-button text size="small" @click="loadHistory" class="custom-btn-ghost">
             刷新
           </el-button>
         </div>
         <div class="card-body" style="padding: 0">
           <el-table
-            :data="history"
+            :data="filteredHistory"
             stripe
             style="width: 100%"
             class="custom-table"
@@ -156,12 +172,12 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column prop="dataset" label="数据集" min-width="140">
+            <el-table-column prop="dataset" label="数据集" min-width="140" sortable>
               <template #default="{ row }">
                 <span class="table-dataset">{{ row.dataset }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="是否失效" width="90">
+            <el-table-column label="是否失效" width="90" sortable :sort-method="sortByActive">
               <template #default="{ row }">
                 <span class="tag-pill" :class="row._isActive === false ? 'tag-pill--error' : 'tag-pill--done'">
                   {{ row._isActive === false ? '已失效' : '有效' }}
@@ -173,7 +189,7 @@
                 <span :title="row._inactiveReason">{{ row._inactiveReason || '—' }}</span>
               </template>
             </el-table-column>
-            <el-table-column prop="filename" label="源文件" min-width="160" />
+            <el-table-column prop="filename" label="源文件" min-width="160" sortable />
             <el-table-column label="阶段" width="110">
               <template #default="{ row }">
                 <span v-if="row.status === 'running' && row.stage" class="stage-pill">{{ STAGE_LABELS[row.stage] || row.stage }}</span>
@@ -194,10 +210,10 @@
                 >{{ STATUS_LABELS[row.status] || row.status }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="修正轮次" width="100">
+            <el-table-column label="修正轮次" width="100" sortable>
               <template #default="{ row }">{{ row.meta?.fix_rounds ?? 0 }}</template>
             </el-table-column>
-            <el-table-column label="时间" width="170">
+            <el-table-column label="时间" width="170" sortable>
               <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
             </el-table-column>
             <el-table-column label="操作" width="300">
@@ -319,6 +335,7 @@
 import { onMounted, onUnmounted, computed, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { datasetApi, ingestApi } from '../api'
+import { filterHistory } from '../historyFilter'
 import { useTaskListLive } from '../composables/useTaskListLive'
 import { useIngestUpload, queuePosition } from '../composables/useIngestUpload'
 import { STAGE_LABELS, STATUS_LABELS } from '../stages'
@@ -348,6 +365,20 @@ let currentPoll = null
 const history = ref([])
 const datasetMeta = ref({})
 const failedStage = ref('')
+
+// 历史列表过滤（关键字/状态/版本），filterHistory 为可测纯函数
+const histKeyword = ref('')
+const histStatus = ref('')
+const histActive = ref('')
+const filteredHistory = computed(() => filterHistory(history.value, {
+  keyword: histKeyword.value,
+  status: histStatus.value,
+  active: histActive.value,
+}))
+function onHistFilter() { /* v-model 已驱动 computed，占位保持事件签名一致 */ }
+function sortByActive(a, b) {
+  return Number(a._isActive === false) - Number(b._isActive === false)
+}
 const lastActiveStage = ref('')
 
 const queuePos = computed(() =>
@@ -946,4 +977,16 @@ onUnmounted(() => {
   border-radius: 4px;
   padding: 2px 8px;
 }
+</style>
+
+<style scoped>
+.hist-filters {
+  display: flex;
+  gap: var(--sp-2);
+  margin-left: var(--sp-4);
+  flex: 1;
+  max-width: 560px;
+}
+.hist-filter-input { flex: 1; min-width: 160px; }
+.hist-filter-select { width: 120px; }
 </style>
