@@ -160,6 +160,10 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
     """
     patch_skill_llm()  # 惰性注入：首次调用时替换 skill 的 LLM 客户端
     from scripts import db_utils, rag_pipeline
+    # 初始化 skill 内存任务（task_id 对齐）：rewrite/retrieve 等阶段的中间产物
+    # （rewrite_entities/候选等）写入内存任务，供实体闸门等依赖——此前未创建
+    # 导致 update 静默失败，实体闸门在生产链路从未生效（跨数据集串扰根因）
+    rag_pipeline.create_task(question, dataset=dataset, task_id=task_id)
 
     llm_cfg = db_utils.llm_params({})
     pg_params = db_utils.postgres_params({})

@@ -20,9 +20,14 @@ _tasks: dict[str, dict] = {}
 _lock = threading.Lock()
 
 
-def create_task(query, dataset=None):
-    """创建新任务记录，返回 task_id。"""
-    task_id = uuid.uuid4().hex[:12]
+def create_task(query, dataset=None, task_id=None):
+    """创建新任务记录，返回 task_id。
+
+    task_id: 外部调用方（backend ask_service）已有任务 ID 时传入，
+    保证 skill 内存任务与 Redis 任务对齐（否则 rewrite 的 entities 等
+    中间产物 update 静默失败，实体闸门等依赖中间状态的功能失效）。
+    """
+    task_id = task_id or uuid.uuid4().hex[:12]
     now = time.time()
     with _lock:
         _tasks[task_id] = {

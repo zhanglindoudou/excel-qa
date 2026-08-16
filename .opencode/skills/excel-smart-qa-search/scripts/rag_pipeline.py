@@ -14,7 +14,7 @@ import psycopg
 import os as _os
 
 from scripts import db_utils
-from scripts.rag_task_store import get_task, update_task
+from scripts.rag_task_store import create_task, get_task, update_task
 
 logger = logging.getLogger(__name__)
 

@@ -303,3 +303,15 @@ def test_thread_safety_smoke():
         assert task["stage"] == "rewriting"
         assert task["meta"]["rewrite_ok"] is True
         assert task["artifacts"]["rewritten_query"] is not None
+
+
+def test_create_task_with_explicit_task_id():
+    """回归：外部调用方（backend ask_service）可指定 task_id 创建内存任务——
+    此前未创建导致 rewrite 的 entities 等中间产物 update 静默失败，
+    实体闸门在生产链路从未生效（跨数据集串扰根因）。"""
+    from scripts.rag_task_store import create_task, get_task
+    tid = create_task("测试问题", dataset="ds1", task_id="fixedtask000001")
+    assert tid == "fixedtask000001"
+    task = get_task(tid)
+    assert task["artifacts"]["original_query"] == "测试问题"
+    assert task["artifacts"]["dataset"] == "ds1"
