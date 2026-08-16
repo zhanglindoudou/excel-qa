@@ -51,14 +51,14 @@ const cards = computed(() => [
   { label: '总行数', value: data.value.overview.rows ?? 0 },
   { label: '入库成功', value: data.value.overview.ingest_success ?? 0 },
   { label: '入库失败', value: data.value.overview.ingest_failed ?? 0 },
-  { label: '问答次数', value: data.value.overview.ask_count ?? 0 },
+  { label: '查数次数', value: data.value.overview.ask_count ?? 0 },
 ])
 
 const datasets = computed(() => data.value.datasets ?? [])
 
 const taskRows = computed(() => [
   ...data.value.tasks.ingest.map(r => ({ ...r, kind: '入库' })),
-  ...data.value.tasks.ask.map(r => ({ ...r, kind: '问答', dataset: r.question })),
+  ...data.value.tasks.ask.map(r => ({ ...r, kind: '查数', dataset: r.question })),
 ])
 
 onMounted(async () => {

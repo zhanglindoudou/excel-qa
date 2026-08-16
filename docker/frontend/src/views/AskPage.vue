@@ -1,8 +1,8 @@
 <template>
   <div class="page-root">
     <header class="page-header">
-      <h1 class="page-title">智能问答</h1>
-      <p class="page-subtitle">用自然语言提问，AI 自动生成 SQL 并返回结果</p>
+      <h1 class="page-title">智能查数</h1>
+      <p class="page-subtitle">用自然语言提问，AI 自动生成 SQL 返回数据（单次查询，无多轮对话）</p>
     </header>
 
     <div class="qa-layout">
@@ -640,7 +640,7 @@ async function deleteHistory(h) {
 
 function newChat() {
   historyActions.newChat()
-  ElMessage.info('已新建问答窗口')
+  ElMessage.info('已新建查数窗口')
 }
 
 // 把任务记录应用到视图：流水线阶段 + 消息区 + 数据来源区

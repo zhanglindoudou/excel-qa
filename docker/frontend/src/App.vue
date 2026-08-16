@@ -84,7 +84,7 @@ const navItems = [
     icon: '<svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M10.5 3.5v5h5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 12.5v4h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 7.5V5a.5.5 0 01.5-.5h5l3.5 3.5v8a.5.5 0 01-.5.5h-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   },
   {
-    to: '/ask', label: '智能问答', badge: 'Ask',
+    to: '/ask', label: '智能查数', badge: 'Ask',
     icon: '<svg width="20" height="20" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.6"/><path d="M7.5 8.5a2.5 2.5 0 114 1.8c-.5.3-.9.7-1 1.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="10" cy="13.5" r="0.75" fill="currentColor"/></svg>',
   },
   {
