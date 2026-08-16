@@ -156,14 +156,21 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column prop="dataset" label="数据集" min-width="170">
+            <el-table-column prop="dataset" label="数据集" min-width="140">
               <template #default="{ row }">
-                <div class="table-dataset">
-                  <span>{{ row.dataset }}</span>
-                  <span v-if="row._isActive === false" class="tag-pill tag-pill--wait" style="margin-left: var(--sp-2)"
-                        :title="row._inactiveReason || '同名新版本已上传'">已失效</span>
-                  <div class="hist-meta">{{ row.dataset_id || '' }}</div>
-                </div>
+                <span class="table-dataset">{{ row.dataset }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="是否失效" width="90">
+              <template #default="{ row }">
+                <span class="tag-pill" :class="row._isActive === false ? 'tag-pill--error' : 'tag-pill--done'">
+                  {{ row._isActive === false ? '已失效' : '有效' }}
+                </span>
+              </template>
+            </el-table-column>
+            <el-table-column label="失效原因" min-width="200">
+              <template #default="{ row }">
+                <span :title="row._inactiveReason">{{ row._inactiveReason || '—' }}</span>
               </template>
             </el-table-column>
             <el-table-column prop="filename" label="源文件" min-width="160" />
