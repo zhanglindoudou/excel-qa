@@ -19,7 +19,7 @@
               size="large"
               popper-class="custom-popper"
             >
-              <el-option v-for="d in datasets" :key="d.dataset_id" :label="d.name" :value="d.dataset_id" />
+              <el-option v-for="d in activeDatasets" :key="d.dataset_id" :label="d.name" :value="d.dataset_id" />
             </el-select>
           </div>
         </div>
@@ -466,7 +466,9 @@ import { useDatasets } from '../composables/useDatasets'
 import { useResizable } from '../composables/useResizable'
 
 // 数据集下拉: value=dataset_id(uuid)、label=name(中文展示名)；nameOf 把 uuid 映射回展示名
+// 版本管理：已失效数据集（同名新版本已上传）不出现在下拉——避免直连旧版本数据
 const { datasets, loadDatasets, nameOf } = useDatasets(datasetApi.list)
+const activeDatasets = computed(() => datasets.value.filter((d) => d.is_active !== false))
 const dataset = ref('')
 const question = ref('')
 const busy = ref(false)

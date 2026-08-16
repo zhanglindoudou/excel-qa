@@ -2144,3 +2144,49 @@ def test_keyword_retrieve_filters_inactive_chunks(monkeypatch):
     from scripts import rag_pipeline
     rag_pipeline.keyword_retrieve("总览", None, {})
     assert "is_active = TRUE" in captured["sql"], captured["sql"]
+
+
+def test_entity_gate_full_chain_from_created_task(monkeypatch):
+    """回归（生产链路）：create_task → rewrite（mock LLM）→ retrieve_top5 → 实体闸门。
+
+    曾发生：backend 不创建 skill 内存任务 → rewrite 的 entities 写入静默失败
+    → 闸门永远跳过 → 跨数据集串扰（网络设备问题混入酒店数据）。本测试验证
+    任务存在时 entities 能真实驱动闸门过滤。"""
+    import psycopg
+    from scripts import rag_pipeline, rag_task_store
+
+    tid = rag_task_store.create_task("网络设备经营分析", task_id="gatetest000001")
+    # rewrite：mock LLM 返回含实体的 JSON
+    monkeypatch.setattr(rag_pipeline.db_utils, "call_chat",
+                        lambda **kw: '{"query": "网络设备业务经营分析", "entities": ["网络设备"]}')
+    rewritten = rag_pipeline.rewrite_query("2026年上半年网络设备经营分析", tid,
+                          {"url": "http://x", "model": "m", "max_tokens": 2000, "timeout": 30})
+    assert rag_pipeline._get_task_rewrite_entities(tid) == ["网络设备"]
+
+    # retrieve_top5：mock 向量/关键词召回返回跨数据集候选（酒店 + 网络设备）
+    hotel = {"dataset_id": "hotel_ds", "topic": "目标达成分析",
+             "content": "酒店月度目标达成率分析", "similarity": 0.58, "tables": []}
+    net = {"dataset_id": "net_ds", "topic": "同义词与别名",
+           "content": "网络设备可能被称为网络硬件", "similarity": 0.60, "tables": []}
+    monkeypatch.setattr(rag_pipeline, "keyword_retrieve",
+                        lambda q, d, pg, top_k: [hotel, net])
+
+    captured = {}
+    class FakeCur:
+        def execute(self, sql, params=None): pass
+        def fetchall(self): return []
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+    class FakeConn:
+        def cursor(self): return FakeCur()
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+    monkeypatch.setattr(psycopg, "connect", lambda **kw: FakeConn())
+    # vector_search_core.search 也 mock（retrieve_top5 函数内 import，patch 模块引用）
+    from scripts import vector_search_core
+    monkeypatch.setattr(vector_search_core, "search",
+                        lambda **kw: [hotel, net])
+    cands = rag_pipeline.retrieve_top5("网络设备业务经营分析", None, tid, {},
+                            {"url": "http://x", "model": "m"})
+    ds = {c["dataset_id"] for c in cands}
+    assert ds == {"net_ds"}, f"实体闸门应剔除酒店候选，实际: {ds}"

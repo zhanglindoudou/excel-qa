@@ -196,10 +196,17 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
 
         # ── 多数据集检测（仅未指定 dataset 时）──
         detected = rag_pipeline.detect_datasets(candidates) if candidates else []
+        # 改写失败时禁用多数据集路径：改写失败（LLM 不可用）意味着 entities 为空、
+        # 实体闸门跳过，跨数据集候选未被相关性过滤——此时保守走单数据集
+        # （rerank top-1 所属数据集），避免无关数据集混入汇总
+        from scripts import rag_task_store
+        _rec = rag_task_store.get_task(task_id)
+        _rewrite_ok = bool(_rec and _rec.get("meta", {}).get("rewrite_ok", True))
         multi_schema = (
             dataset is None
             and len(detected) > 1
             and _has_multi_topic_signal(question)
+            and _rewrite_ok
         )
 
         if multi_schema:
