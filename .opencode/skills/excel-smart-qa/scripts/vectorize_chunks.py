@@ -241,6 +241,24 @@ def vectorize(dataset, args):
                 f"  WHERE source_file = %s AND dataset_id <> %s)"
                 f"  AND is_active = TRUE",
                 (snapshot_excel, dataset_id_norm))
+            # 同步 asset_datasets 状态（前端展示失效标记与原因）：
+            # 旧数据集 is_active=FALSE + 失效原因（含新版本数据集名/id）
+            new_name = ""
+            try:
+                cur.execute(
+                    "SELECT dataset_name FROM public.asset_datasets "
+                    "WHERE dataset_id = %s", (dataset_id_norm,))
+                row = cur.fetchone()
+                new_name = row[0] if row else ""
+            except Exception:
+                new_name = ""
+            reason = (f"同名文件新版本已上传（数据集「{new_name or dataset_id_norm[:8]}」"
+                      f"{dataset_id_norm[:8]}）")
+            cur.execute(
+                "UPDATE public.asset_datasets SET is_active = FALSE, "
+                "inactive_reason = %s "
+                "WHERE source_file = %s AND dataset_id <> %s AND is_active = TRUE",
+                (reason, snapshot_excel, dataset_id_norm))
         conn.commit()
 
     print(f"向量化完成: dataset={dataset}  chunks={len(rows)}  维度={len(rows[0][4]) if rows else 'N/A'}")

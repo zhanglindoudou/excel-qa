@@ -133,4 +133,16 @@ def test_save_writes_uuid_dataset_id_and_chinese_name(tmp_path, monkeypatch):
                if "asset_datasets" in sql]
     assert len(ds_rows) == 1
     # (dataset_id=uuid, dataset_name=中文名, source_file=assets-index 来源Excel)
-    assert ds_rows[0][1] == [("5e6f7a8b9c0d1e2f", "管道里程", "")]
+    assert ds_rows[0][1] == [("5e6f7a8b9c0d1e2f", "管道里程", "", "")]
+
+
+def test_asset_datasets_has_is_active_and_md5_columns():
+    """同名版本管理：asset_datasets 建表含 file_md5/is_active/inactive_reason（老表幂等迁移）。"""
+    import hashlib
+    from scripts import save_relationships
+    ddl = save_relationships.DDL
+    ds_ddl = next(d for d in ddl if "asset_datasets" in d)
+    assert "file_md5 TEXT DEFAULT ''" in ds_ddl
+    assert "is_active BOOLEAN DEFAULT TRUE" in ds_ddl
+    assert "inactive_reason TEXT DEFAULT ''" in ds_ddl
+    assert "ADD COLUMN IF NOT EXISTS file_md5" in "\n".join(ddl), "老表需幂等迁移"

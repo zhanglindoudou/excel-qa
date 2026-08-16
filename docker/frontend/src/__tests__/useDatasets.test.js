@@ -7,7 +7,8 @@ describe('normalizeDatasets', () => {
       { dataset_id: '1a2b3c4d5e6f7890', name: '十五五期间原油管网项目规划表', name_en: 'pipeline' },
     ])
     expect(out).toEqual([
-      { dataset_id: '1a2b3c4d5e6f7890', name: '十五五期间原油管网项目规划表', name_en: 'pipeline' },
+      { dataset_id: '1a2b3c4d5e6f7890', name: '十五五期间原油管网项目规划表', name_en: 'pipeline',
+        source_file: '', file_md5: '', is_active: true, inactive_reason: '' },
     ])
   })
 
@@ -36,7 +37,8 @@ describe('useDatasets', () => {
     await loadDatasets()
     expect(listFn).toHaveBeenCalledTimes(1)
     expect(datasets.value).toEqual([
-      { dataset_id: 'abcd1234ef567890', name: '计算机周边设备销售', name_en: '' },
+      { dataset_id: 'abcd1234ef567890', name: '计算机周边设备销售', name_en: '',
+        source_file: '', file_md5: '', is_active: true, inactive_reason: '' },
     ])
   })
 

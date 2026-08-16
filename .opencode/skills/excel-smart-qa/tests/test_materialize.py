@@ -81,4 +81,4 @@ def test_materialize_passes_uuid_verbatim_and_display_name(tmp_path, monkeypatch
     assert upload_call[1][1] == "5e6f7a8b9c0d1e2f"          # uuid 原样
     rel_call = next(c for c in calls if c[0] == "relations")
     assert rel_call[1][4] == "5e6f7a8b9c0d1e2f"             # uuid 原样
-    assert rel_call[2] == {"dataset_name": "管道里程"}
+    assert rel_call[2] == {"dataset_name": "管道里程", "excel_path": str(tmp_path / "d.xlsx")}

@@ -40,7 +40,8 @@ def materialize(dataset, excel, assets_dir, bucket, pg_params, minio_params, onl
                 os.path.join(assets_dir, "load-stats.json"),
                 os.path.join(assets_dir, "assets-index.json"),
                 os.path.join(assets_dir, "minio-objects.json"),
-                dataset, pg_params, dataset_name=dataset_name)
+                dataset, pg_params, dataset_name=dataset_name,
+                excel_path=excel)
     except Exception as exc:
         print(f"落地失败: {exc}", file=sys.stderr)
         return 1

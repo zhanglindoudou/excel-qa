@@ -51,7 +51,7 @@ def list_datasets():
         conn = connect(pg)
         cur = conn.cursor()
         cur.execute(
-            "SELECT dataset_id, dataset_name, source_file "
+            "SELECT dataset_id, dataset_name, source_file, file_md5, is_active, inactive_reason "
             "FROM public.asset_datasets ORDER BY created_at DESC"
         )
         rows = cur.fetchall()
@@ -62,13 +62,16 @@ def list_datasets():
         return []
     mapping = _load_mapping()
     out = []
-    for dataset_id, dataset_name, source_file in rows:
+    for dataset_id, dataset_name, source_file, file_md5, is_active, inactive_reason in rows:
         m = mapping.get(dataset_name, {})
         out.append({
             "dataset_id": dataset_id,
             "name": dataset_name,
             "name_en": m.get("en", ""),
             "source_file": source_file or "",
+            "file_md5": file_md5 or "",
+            "is_active": bool(is_active),
+            "inactive_reason": inactive_reason or "",
         })
     return out
 

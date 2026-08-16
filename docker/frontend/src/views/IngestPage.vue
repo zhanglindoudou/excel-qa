@@ -156,9 +156,14 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column prop="dataset" label="数据集" min-width="140">
+            <el-table-column prop="dataset" label="数据集" min-width="170">
               <template #default="{ row }">
-                <span class="table-dataset">{{ row.dataset }}</span>
+                <div class="table-dataset">
+                  <span>{{ row.dataset }}</span>
+                  <span v-if="row._isActive === false" class="tag-pill tag-pill--wait" style="margin-left: var(--sp-2)"
+                        :title="row._inactiveReason || '同名新版本已上传'">已失效</span>
+                  <div class="hist-meta">{{ row.dataset_id || '' }}</div>
+                </div>
               </template>
             </el-table-column>
             <el-table-column prop="filename" label="源文件" min-width="160" />
@@ -334,6 +339,7 @@ let currentEs = null
 let currentPoll = null
 
 const history = ref([])
+const datasetMeta = ref({})
 const failedStage = ref('')
 const lastActiveStage = ref('')
 
@@ -452,13 +458,31 @@ async function start() {
       loadHistory()
     }
   } catch (e) {
-    ElMessage.error('上传失败: ' + e.message)
-    onDone({ status: 'error', stage: '', error: e.message })
+    // 同名版本校验 409：detail 为 {message, existing:{dataset_name,dataset_id,source_file}}
+    const detail = e.response?.data?.detail
+    if (e.response?.status === 409 && detail?.existing) {
+      const ex = detail.existing
+      const msg = `${detail.message || '相同文件已存在'}（数据集：${ex.dataset_name}，ID：${ex.dataset_id}，文件：${ex.source_file}）`
+      ElMessage.warning(msg)
+      onDone({ status: 'error', stage: '', error: msg })
+    } else {
+      ElMessage.error('上传失败: ' + e.message)
+      onDone({ status: 'error', stage: '', error: e.message })
+    }
   }
 }
 
 async function loadHistory() {
   const { data } = await ingestApi.list()
+  // 数据集版本状态（is_active/失效原因/md5）：datasets API 返回，按 dataset_id 关联
+  let metaMap = {}
+  try {
+    const { data: ds } = await datasetApi.list()
+    metaMap = Object.fromEntries(
+      (ds || []).map(d => [d.dataset_id, d]),
+    )
+  } catch (e) { /* 列表失败不影响历史展示 */ }
+  datasetMeta.value = metaMap
   // 保留之前已加载的 _tables 数据（按 dataset_id 缓存——数据集名字可重复，不能按名字）
   const oldMap = Object.fromEntries(
     history.value.filter(h => h._tables).map(h => [h.dataset_id || h.task_id, h._tables]),
@@ -468,6 +492,9 @@ async function loadHistory() {
     if (oldMap[key]) {
       h._tables = oldMap[key]
     }
+    const meta = h.dataset_id ? metaMap[h.dataset_id] : null
+    h._isActive = meta ? meta.is_active !== false : true
+    h._inactiveReason = meta ? meta.inactive_reason : ''
     return h
   })
 }

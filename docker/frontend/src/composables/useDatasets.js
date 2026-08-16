@@ -12,11 +12,15 @@ export function normalizeDatasets(data) {
   if (!Array.isArray(data)) return []
   if (data.length === 0) return []
   if (typeof data[0] === 'object' && data[0] !== null) {
-    // 新格式: [{dataset_id, name, name_en, source_file}]
+    // 新格式: [{dataset_id, name, name_en, source_file, file_md5, is_active, inactive_reason}]
     return data.map((d) => ({
       dataset_id: d.dataset_id,
       name: d.name,
       name_en: d.name_en || '',
+      source_file: d.source_file || '',
+      file_md5: d.file_md5 || '',
+      is_active: d.is_active !== false,   // 缺省视为有效（旧数据）
+      inactive_reason: d.inactive_reason || '',
     }))
   }
   // 旧格式兼容: ["name1", "name2"] —— dataset_id 回退为名字本身

@@ -24,6 +24,34 @@ router = APIRouter(prefix="/api/ingest")
 store = TaskStore(settings.redis_url)
 
 
+def _find_same_file(filename, file_md5):
+    """查 asset_datasets 中 source_file 相同且 file_md5 相同的已入库数据集。
+
+    返回 {dataset_name, dataset_id, source_file} 或 None。PG 不可用时返回 None
+    （不阻断上传——校验是增强项，非硬闸门）。
+    """
+    if not file_md5:
+        return None
+    try:
+        from scripts.db_utils import connect
+        pg = postgres_params({})
+        conn = connect(pg)
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT dataset_name, dataset_id, source_file FROM public.asset_datasets "
+            "WHERE source_file = %s AND file_md5 = %s AND file_md5 <> '' LIMIT 1",
+            (filename, file_md5))
+        row = cur.fetchone()
+        cur.close()
+        conn.close()
+        if not row:
+            return None
+        return {"dataset_name": row[0], "dataset_id": row[1], "source_file": row[2]}
+    except Exception as exc:
+        logger.warning("同名文件校验查询失败（放行上传）: %s", exc)
+        return None
+
+
 @router.post("")
 async def create_ingest(file: UploadFile = File(...), dataset: str = Form(...)):
     logger.info("上传请求: dataset=%r filename=%r content_type=%r",
@@ -51,6 +79,22 @@ async def create_ingest(file: UploadFile = File(...), dataset: str = Form(...)):
     path = os.path.join(upload_dir, f"{tid}{ext}")
     with open(path, "wb") as f:
         f.write(await file.read())
+
+    # 同名版本校验（md5）：文件名相同且 md5 相同 → 拒绝上传（已有相同文件）
+    import hashlib
+    with open(path, "rb") as f:
+        file_md5 = hashlib.md5(f.read()).hexdigest()
+    existing = _find_same_file(file.filename, file_md5)
+    if existing:
+        os.remove(path)
+        store.delete(tid)
+        logger.info("上传被拒(相同文件已存在): filename=%r md5=%s existing=%s",
+                    file.filename, file_md5, existing)
+        raise HTTPException(409, {
+            "message": "相同文件已存在（文件名与内容均相同），无需重复上传",
+            "existing": existing,
+        })
+
     store.update(tid, upload_path=path)  # 记录落盘路径(worker 据此执行)
     store.enqueue("ingest", tid)
     logger.info("上传入库 task=%s dataset=%s dataset_id=%s file=%s size=%s -> %s (已入队)",

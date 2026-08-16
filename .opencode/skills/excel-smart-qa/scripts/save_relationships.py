@@ -17,8 +17,15 @@ DDL = [
         dataset_id TEXT PRIMARY KEY,
         dataset_name TEXT NOT NULL,
         source_file TEXT,
+        file_md5 TEXT DEFAULT '',
+        is_active BOOLEAN DEFAULT TRUE,
+        inactive_reason TEXT DEFAULT '',
         created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     )""",
+    # 老表幂等迁移：版本管理字段（file_md5/is_active/inactive_reason）
+    """ALTER TABLE public.asset_datasets ADD COLUMN IF NOT EXISTS file_md5 TEXT DEFAULT '',
+        ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE,
+        ADD COLUMN IF NOT EXISTS inactive_reason TEXT DEFAULT ''""",
     """CREATE TABLE IF NOT EXISTS public.asset_tables (
         dataset_id TEXT NOT NULL,
         table_name TEXT NOT NULL,
@@ -43,11 +50,13 @@ DDL = [
 
 
 def save(schema_path, stats_path, assets_index_path, objects_path, dataset, params,
-         dataset_name=None):
+         dataset_name=None, excel_path=None):
     """单事务先删后插四张元数据表，返回每表写入数。
 
     dataset: 数据集内部标识（uuid），直接作为 asset_* 表的 dataset_id（不 normalize）。
     dataset_name: 中文展示名，写入 asset_datasets.dataset_name（缺省回退为 dataset）。
+    excel_path: 源 Excel 路径——非空时计算 md5 写入 asset_datasets.file_md5
+                （上传同名文件时用于版本比较：md5 相同拒绝上传，不同则旧副本失效）。
     """
     schema = common.load_json(schema_path)
     stats = common.load_json(stats_path)
@@ -70,14 +79,19 @@ def save(schema_path, stats_path, assets_index_path, objects_path, dataset, para
               for c in assets_index.get("chunks", [])]
 
     source_file = assets_index.get("来源Excel", "")
+    file_md5 = ""
+    if excel_path and os.path.exists(excel_path):
+        import hashlib
+        with open(excel_path, "rb") as f:
+            file_md5 = hashlib.md5(f.read()).hexdigest()
     rows = {
-        "asset_datasets": [(dataset_id, dataset_name or dataset, source_file)],
+        "asset_datasets": [(dataset_id, dataset_name or dataset, source_file, file_md5)],
         "asset_tables": tables,
         "asset_files": files,
         "asset_chunks": chunks,
     }
     columns = {
-        "asset_datasets": ("dataset_id", "dataset_name", "source_file"),
+        "asset_datasets": ("dataset_id", "dataset_name", "source_file", "file_md5"),
         "asset_tables": ("dataset_id", "table_name", "row_count"),
         "asset_files": ("dataset_id", "rel_path", "object_key", "file_type"),
         "asset_chunks": ("dataset_id", "topic", "chunk_file", "chunk_count"),
