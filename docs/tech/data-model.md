@@ -26,13 +26,14 @@
 | `asset_tables` | dataset_id, table_name, row_count | (dataset_id, table_name) | save_relationships（行数来自 load-stats counted） |
 | `asset_files` | dataset_id, rel_path, object_key, file_type | (dataset_id, rel_path) | save_relationships（来自 minio-objects.json） |
 | `asset_chunks` | dataset_id, topic, chunk_file, chunk_count(DEFAULT 1) | (dataset_id, topic) | save_relationships |
-| `asset_chunk_vectors` | id BIGSERIAL PK, dataset_id, topic, chunk_id, content, embedding vector({dim}), tables JSONB, files JSONB, source_excel, answer_sql, raw JSONB | UNIQUE(dataset_id, topic, chunk_id) | vectorize_chunks（Excel 行）/ save_knowledge（人工行） |
+| `asset_chunk_vectors` | id BIGSERIAL PK, dataset_id, topic, chunk_id, content, embedding vector({dim}), tables JSONB, files JSONB, source_excel, answer_sql, raw JSONB, is_active BOOLEAN DEFAULT TRUE | UNIQUE(dataset_id, topic, chunk_id) | vectorize_chunks（Excel 行）/ save_knowledge（人工行） |
 
 `asset_chunk_vectors` 关键语义：
 - **行内快照**（tables/files/source_excel）：检索命中时优先用快照回溯，为空才 JOIN 元数据表（快照优先策略，容忍元数据被删）
 - `answer_sql`：Excel chunk 恒 NULL；人工知识 chunk 存验证过的 SQL，检索命中后注入 SQL 生成参考
 - `raw`：chunk.json 原文（前端 chunks API 从 raw 解析 标题/内容/可回答问题）
 - 重建向量时先删后插**仅删 answer_sql 为空的行**，保留人工行
+- `is_active`：**同名失效**——上传同名文件（source_file 相同）入库成功后，旧数据集 chunk 标记 `is_active=FALSE`（最新上传生效）；向量检索与关键词召回均过滤 `is_active=TRUE`。老表迁移 `ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE`（存量默认有效）。**注意**：检索侧为 backend 进程内 import 的模块，改 search skill 代码后需重启 qa-backend 生效（入库侧 subprocess 调用即时生效）
 
 ### 2.3 向量检索 SQL（vector_search_core）
 
