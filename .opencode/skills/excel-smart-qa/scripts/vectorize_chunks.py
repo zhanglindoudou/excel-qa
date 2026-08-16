@@ -37,12 +37,21 @@ def _build_create_table_sql(dim):
     )"""
 
 
+# embedding 输入截断上限：llama.cpp llama-server 的 physical batch size=256
+# tokens，超长输入（长 chunk 内容）会触发 500（"input N tokens is too large"）；
+# 中文约 2 字符/token，500 字符 ≈ 250 tokens 留余量。截断尾部对检索语义影响小。
+MAX_EMBED_CHARS = 500
+
+
 def call_embedding(text, embed_url, model):
     """调用 OpenAI 兼容 embedding 服务，返回向量列表。
+    输入超长时截断（见 MAX_EMBED_CHARS）。
 
     Raises:
         RuntimeError: 服务不可用或返回异常时。
     """
+    if len(text) > MAX_EMBED_CHARS:
+        text = text[:MAX_EMBED_CHARS]
     url = embed_url.rstrip("/") + "/v1/embeddings"
     body = json.dumps({"model": model, "input": text}).encode("utf-8")
     req = urllib.request.Request(

@@ -227,12 +227,20 @@ def embedding_params(args, env=None):
     }
 
 
+# embedding 输入截断上限：llama.cpp llama-server physical batch=256 tokens，
+# 超长输入触发 500；中文约 2 字符/token，500 字符留余量（与入库侧同规则）
+MAX_EMBED_CHARS = 500
+
+
 def call_embedding(text, embed_url, model):
     """调用 OpenAI 兼容 embedding 服务，返回向量列表。
+    输入超长时截断（见 MAX_EMBED_CHARS）。
 
     Raises:
         RuntimeError: 服务不可用或返回异常时。
     """
+    if len(text) > MAX_EMBED_CHARS:
+        text = text[:MAX_EMBED_CHARS]
     url = embed_url.rstrip("/") + "/v1/embeddings"
     body = json.dumps({"model": model, "input": text}).encode("utf-8")
     req = urllib.request.Request(
