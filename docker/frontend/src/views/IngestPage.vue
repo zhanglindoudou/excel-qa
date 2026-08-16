@@ -112,10 +112,10 @@
               class="hist-filter-input" @input="onHistFilter"
             />
             <el-select v-model="histStatus" placeholder="状态" clearable size="small" class="hist-filter-select" @change="onHistFilter">
-              <el-option label="排队中" value="pending" />
-              <el-option label="运行中" value="running" />
-              <el-option label="成功" value="success" />
-              <el-option label="失败" value="error" />
+              <el-option :label="STATUS_LABELS.pending" value="pending" />
+              <el-option :label="STATUS_LABELS.running" value="running" />
+              <el-option :label="STATUS_LABELS.success" value="success" />
+              <el-option :label="STATUS_LABELS.error" value="error" />
             </el-select>
             <el-select v-model="histActive" placeholder="版本" clearable size="small" class="hist-filter-select" @change="onHistFilter">
               <el-option label="有效" value="active" />
