@@ -429,7 +429,7 @@ def test_e2e_hierarchy_header_blank_row_before_data(monkeypatch, tmp_path):
     assert [r[1] for r in detail_rows] == ["1", "2"]       # 序号列（VARCHAR(20)）
     assert detail_rows[0][2] == "中俄东线南段"
     assert detail_rows[0][3] == "建设库"                    # 父级名称
-    assert detail_rows[0][4] == "建设库"                    # 路径
+    assert detail_rows[0][4] == "建设库/中俄东线南段"       # 路径（完整路径含自身名）
     assert detail_rows[0][5] == 639.9                      # 长度 （公里）→ 长度_公里
 
 

@@ -37,10 +37,10 @@ def test_classify_three_levels():
     assert [r["level"] for r in out] == [1, 2, 3, 2, 3, 1, 2, 3]
     assert out[0]["path"] == "建设库" and out[0]["parent_path"] is None
     assert out[1]["path"] == "建设库/支线管道"
-    assert out[2]["path"] == "建设库/支线管道" and out[2]["is_detail"] is True
-    assert out[4]["path"] == "建设库/互联互通"     # 序号 1 重新计数，父级正确
+    assert out[2]["path"] == "建设库/支线管道/中俄东线南段" and out[2]["is_detail"] is True
+    assert out[4]["path"] == "建设库/互联互通/鄂安沧管道"  # 序号 1 重新计数，父级正确
     assert out[6]["path"] == "前期库/支线管道"     # 重名组由完整路径区分
-    assert out[7]["path"] == "前期库/支线管道"
+    assert out[7]["path"] == "前期库/支线管道/广东省管网"
 
 def test_classify_empty_seq_leaf():
     # 参考文件 2 形态：序号在上级行，叶子行序号为空
@@ -73,7 +73,7 @@ def test_classify_dot_mixed_depth():
     assert out[3]["name"] == "A21" and out[3]["level"] == 3
     assert out[3]["parent_path"] == "A/A2"     # 父级 = 1.2
     assert out[3]["is_detail"] is True
-    assert out[3]["path"] == "A/A2"            # 最深级行 path 改写为父级路径
+    assert out[3]["path"] == "A/A2/A21"        # 明细行 path 含自身名（完整路径）
     assert out[1]["parent_path"] == "A" and out[5]["parent_path"] == "B"
 
 def test_classify_blank_and_summary_rows():
@@ -222,7 +222,7 @@ def test_build_draft_sanitizes_table_names():
 
 def test_sum_check_total_vs_attribute():
     # 建设库行长度=1000 = 全部叶子后代之和（600+400）→ total；
-    # 支线管道（中间级组行）1000 = 其直接叶子之和 → total（F2 修复点）；
+    # 支线管道（中间级组行）1000 = 其直接叶子之和 → total（前缀匹配天然覆盖）；
     # 前期库行 1000 ≠ 叶子之和 500 → attribute；华东库行无值 → 不参与
     # matrix 为含表头的 values_only 原始矩阵（Excel 行 N = matrix[N-1]）
     matrix = [["序号", "项目名称", "长度 （公里）"], [None, "建设库", "1000"],
@@ -232,10 +232,10 @@ def test_sum_check_total_vs_attribute():
               [None, "华东管道一", "300"]]
     rows = [{"row": 2, "level": 1, "is_detail": False, "path": "建设库", "parent_path": None},
             {"row": 3, "level": 2, "is_detail": False, "path": "建设库/支线管道", "parent_path": "建设库"},
-            {"row": 4, "level": 3, "is_detail": True, "path": "建设库/支线管道", "parent_path": "建设库/支线管道"},
-            {"row": 5, "level": 3, "is_detail": True, "path": "建设库/支线管道", "parent_path": "建设库/支线管道"},
+            {"row": 4, "level": 3, "is_detail": True, "path": "建设库/支线管道/中俄东线南段", "parent_path": "建设库/支线管道"},
+            {"row": 5, "level": 3, "is_detail": True, "path": "建设库/支线管道/鄂安沧管道", "parent_path": "建设库/支线管道"},
             {"row": 6, "level": 1, "is_detail": False, "path": "前期库", "parent_path": None},
-            {"row": 7, "level": 3, "is_detail": True, "path": "前期库/干线管道", "parent_path": "前期库/干线管道"},
+            {"row": 7, "level": 3, "is_detail": True, "path": "前期库/干线管道/深圳LNG外输管道", "parent_path": "前期库/干线管道"},
             {"row": 8, "level": 1, "is_detail": False, "path": "华东库", "parent_path": None},
             {"row": 9, "level": 2, "is_detail": True, "path": "华东库/华东管道一", "parent_path": "华东库/华东管道一"}]
     columns = [{"name": "序号", "col_idx": 0}, {"name": "项目名称", "col_idx": 1},

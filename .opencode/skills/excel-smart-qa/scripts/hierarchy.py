@@ -113,14 +113,12 @@ def classify_rows(rows, seq_col_idx, name_col_idx):
         out.append({"row": i + 1, "level": lvl, "name": nm, "path": path,
                     "parent_path": parent_path, "is_detail": False})
         out_pats.append((pat, depth, lvl))
-    # 最深级别行 → 明细行（spec §5.1.6 示例：level 3 行 path=父级路径、is_detail=true）。
-    # 空序号叶子/OTHER 行已是明细，保留自身路径（供合计校验前缀匹配）。
+    # 最深级别行 → 明细行（path 保持完整路径含自身名——与空序号叶子形态一致；
+    # 统一后「某组下明细」查询一律 LIKE '组/%'，sum_check 前缀匹配天然成立）
     max_level = max((r["level"] for r in out), default=0)
     for r in out:
         if r["level"] == max_level and not r["is_detail"]:
             r["is_detail"] = True
-            if r["parent_path"] is not None:
-                r["path"] = r["parent_path"]
     return out
 
 
@@ -340,10 +338,9 @@ def sum_check(matrix, rows, value_cols, columns=None):
     for r in rows:
         if r["is_detail"]:
             continue
-        # 全部叶子后代（路径前缀匹配或路径相同），非仅直接子级——合计 = 各级明细之和；
-        # 路径相同：最深级明细行 path 被改写为父级路径后，中间级组行与子明细 path 一致（F2）
-        subs = [d for d in details
-                if d["path"] == r["path"] or d["path"].startswith(r["path"] + "/")]
+        # 全部叶子后代（路径前缀匹配——明细 path 恒为「组路径/自身名」），
+        # 非仅直接子级——合计 = 各级明细之和
+        subs = [d for d in details if d["path"].startswith(r["path"] + "/")]
         if not subs:
             continue
         row_vals = {}
