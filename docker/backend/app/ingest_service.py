@@ -790,6 +790,37 @@ def _hierarchy_draft_context(struct_data: dict) -> str:
     return "\n".join(lines)
 
 
+def _hierarchy_model_context(struct_data: dict) -> str:
+    """层级表完整模型上下文：structure/fields part 生成时注入。
+
+    分析2 各 part 默认按 analysis1 候选逻辑模型（英文名单表）撰写，层级表的
+    两表模型（组/明细语义、路径、合计口径）LLM 拿不到 → 说明书主体章节
+    （表清单/字段分类/统计口径/指标规则）与数据库实际两表脱节，问答 SQL
+    生成全靠猜（生产实测：表清单只有 refinery_processing_forecast、
+    字段分类写 seq_no/refinery_name，而数据库列是中文名）。
+    本上下文给出完整两表模型，要求各章节按它撰写。
+    """
+    lines = []
+    for sheet in struct_data.get("sheets", []):
+        h = sheet.get("hierarchy")
+        if not h:
+            continue
+        d = h["draft"]
+        sc = h.get("sum_check") or {}
+        lines.append(f"# 层级 Sheet「{sheet['name']}」的数据库模型（本 part 所有章节必须严格按此两表模型撰写）")
+        lines.append(f"- **层级表** `{d['groups_table']}`：每个上级行（组：省份/分类/库等）一行，"
+                     f"列 = {'、'.join(c['字段名'] for c in d['groups_columns'])}。"
+                     f"**组名（如「广东」）只存在此表，不在明细表名称列**；"
+                     f"组行数值为合计值或独立属性（合计校验：{sc}），汇总统计不得 SUM 层级表数值列。")
+        lines.append(f"- **明细表** `{d['detail_table']}`：每个叶子行（具体记录：炼厂/项目等）一行，"
+                     f"列 = {'、'.join(c['字段名'] for c in d['detail_columns'])}。"
+                     f"明细行名称不含组名（如「茂名石化*」）。")
+        lines.append("- 路径列：`路径 LIKE '组名/%'` 取某组下全部明细；组名取值直接查层级表。")
+        lines.append("- 表清单与粒度/表关系/字段分类/统计口径/特殊数据处理/指标计算规则 等章节"
+                     "**必须覆盖两张表**，字段名一律用上述中文列名，禁止 analysis1 英文名。")
+    return "\n".join(lines)
+
+
 def build_analysis1_field_context(a1_path: str) -> str:
     """从 analysis1.json 提取候选逻辑模型的字段清单，构造注入 prompt 的文本。
 
@@ -1493,8 +1524,13 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id,
         has_hierarchy = any(sh.get("hierarchy") for sh in _struct_data.get("sheets", []))
         if p == "chunks":
             user_prompt = template + dataset_ctx + _ANALYSIS2_TABLE_RULES + _chunk_biz_ctx + _JSON_INSTRUCTION
-        elif p == "fields" and has_hierarchy:
-            user_prompt = template + dataset_ctx + _hierarchy_draft_context(_struct_data) + _ANALYSIS2_TABLE_RULES + _JSON_INSTRUCTION
+        elif has_hierarchy and p in ("structure", "fields"):
+            # 层级表：structure（表清单/字段分类/统计口径等章节）与 fields
+            # 都必须按两表模型撰写——注入完整模型上下文（字段名中文列名）
+            if p == "structure":
+                user_prompt = template + dataset_ctx + _hierarchy_model_context(_struct_data) + _ANALYSIS2_TABLE_RULES + _JSON_INSTRUCTION
+            else:
+                user_prompt = template + dataset_ctx + _hierarchy_model_context(_struct_data) + _hierarchy_draft_context(_struct_data) + _ANALYSIS2_TABLE_RULES + _JSON_INSTRUCTION
         else:
             user_prompt = template + dataset_ctx + field_context + _ANALYSIS2_TABLE_RULES + _JSON_INSTRUCTION
 
@@ -1534,10 +1570,12 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id,
             fix_prompt = _build_fix_prompt(skill, structure, part_file, err_lines, a1_path=a1)
             fix_prompt += dataset_ctx  # 双字段上下文：uuid（程序标识）+ 中文名（展示名）
             # chunks part：注入业务上下文（不含表名/字段名，保持纯净性）
-            # fields part 层级表：注入草案名清单而非 field_context（同上，防英文名死循环）
+            # structure/fields part 层级表：注入模型上下文 + 草案名清单（防英文名死循环）
             if p != "chunks":
-                if p == "fields" and has_hierarchy:
-                    fix_prompt += _hierarchy_draft_context(_struct_data)
+                if has_hierarchy and p in ("structure", "fields"):
+                    fix_prompt += _hierarchy_model_context(_struct_data)
+                    if p == "fields":
+                        fix_prompt += _hierarchy_draft_context(_struct_data)
                 else:
                     fix_prompt += field_context  # 其他 part 注入字段清单防止再次编造
             # 注入前序产出（修正时也需要保持与前序步骤一致）

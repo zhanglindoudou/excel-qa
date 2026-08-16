@@ -70,10 +70,21 @@ def _validate_spec_fields(structure, analysis1, analysis2, errors):
             ))
 
 
-def _validate_metrics(analysis2, analysis1, errors):
+def _validate_metrics(analysis2, analysis1, errors, structure=None):
     _, model_names = _model_fields(analysis1)
+    draft_names = set()
+    if structure:
+        for sheet in structure.get("sheets", []):
+            h = sheet.get("hierarchy")
+            if not h:
+                continue
+            d = h["draft"]
+            draft_names.update(c["字段名"] for c in d["groups_columns"] + d["detail_columns"])
     for m in analysis2["数据库说明书"].get("指标计算规则", []):
         for f in m.get("涉及字段", []):
+            # 层级表：指标涉及字段用草案中文列名（analysis1 英文名不可用）
+            if draft_names and f in draft_names:
+                continue
             if f not in model_names:
                 errors.append(_error(
                     "METRIC_UNKNOWN_FIELD",
@@ -327,7 +338,7 @@ def _validate_statistical_clarity(structure, analysis2, errors):
 def validate(structure, analysis1, analysis2, chunks=None):
     errors = []
     _validate_spec_fields(structure, analysis1, analysis2, errors)
-    _validate_metrics(analysis2, analysis1, errors)
+    _validate_metrics(analysis2, analysis1, errors, structure=structure)
     _validate_relations(structure, analysis1, analysis2, errors)
     _validate_chunks(analysis2, chunks, errors)
     _validate_chunk_purity(analysis2, errors)
