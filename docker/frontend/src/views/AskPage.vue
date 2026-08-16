@@ -40,7 +40,7 @@
               @click="viewHistory(h)"
             >
               <div class="hist-question">{{ h.question }}</div>
-              <div class="hist-meta">{{ h.dataset_id || '—' }}</div>
+              <div class="hist-meta">{{ formatHistoryTime(h.created_at) }}{{ h.dataset_id ? ' · ' + h.dataset_id : '' }}</div>
               <span class="hist-del" title="删除" @click.stop="deleteHistory(h)">
                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
                   <path d="M3 4h10M6.5 4V3h3v1M5 4l.5 9h5L11 4M6.5 6.5v4M9.5 6.5v4"
@@ -344,6 +344,15 @@ export function canSaveKnowledge(current) {
 }
 
 /** 说明书/表数据入口可用性: 无 dataset_id(uuid)时无法定位数据集 → 显示 — */
+export function formatHistoryTime(ts) {
+  // 任务记录 created_at 为秒级时间戳 → 本地时区 YYYY-MM-DD HH:mm
+  if (!ts) return ''
+  const d = new Date(Number(ts) * 1000)
+  if (Number.isNaN(d.getTime())) return ''
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
 export function canViewSpec(datasetId) {
   return Boolean(datasetId)
 }

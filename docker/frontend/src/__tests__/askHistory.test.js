@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { createHistoryActions } from '../views/AskPage.vue'
+import { createHistoryActions, formatHistoryTime } from '../views/AskPage.vue'
 import { askApi } from '../api'
 
 const LAST_KEY = 'qa.last.task'
@@ -78,5 +78,19 @@ describe('createHistoryActions.newChat', () => {
 describe('askApi.remove', () => {
   it('方法存在并 DELETE 到 /ask/{id}', () => {
     expect(typeof askApi.remove).toBe('function')
+  })
+})
+
+describe('formatHistoryTime', () => {
+  it('秒级时间戳 → 本地 YYYY-MM-DD HH:mm', () => {
+    // 2026-08-15 20:30:00 CST 的秒级时间戳
+    const ts = new Date(2026, 7, 15, 20, 30).getTime() / 1000
+    const out = formatHistoryTime(ts)
+    expect(out).toMatch(/^2026-08-15 \d{2}:30$/)
+  })
+  it('空/非法输入返回空串', () => {
+    expect(formatHistoryTime()).toBe('')
+    expect(formatHistoryTime(null)).toBe('')
+    expect(formatHistoryTime('abc')).toBe('')
   })
 })
