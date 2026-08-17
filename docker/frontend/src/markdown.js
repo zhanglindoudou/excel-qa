@@ -8,3 +8,19 @@ export function renderMarkdown(text) {
   if (!text) return ''
   return md.render(text)
 }
+
+// 纯文本剥离：渲染为 HTML(html:false) 后剥标签 + 解码实体，供「复制回答」用。
+// 解码顺序注意：&amp; 必须最后解（否则 &amp;lt; 会被误解为 '<'）。
+export function stripMarkdown(text) {
+  if (!text) return ''
+  const html = renderMarkdown(text)
+  return html
+    .replace(/<[^>]*>/g, '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/&amp;/g, '&')
+    .trim() // markdown-it 块级标签后带换行，剥标签后统一 trim 掉首尾空白
+}
