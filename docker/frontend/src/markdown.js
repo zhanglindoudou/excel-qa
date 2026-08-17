@@ -5,14 +5,14 @@ import MarkdownIt from 'markdown-it'
 const md = new MarkdownIt({ html: false, linkify: true })
 
 export function renderMarkdown(text) {
-  if (!text) return ''
+  if (!text || typeof text !== 'string') return ''
   return md.render(text)
 }
 
 // 纯文本剥离：渲染为 HTML(html:false) 后剥标签 + 解码实体，供「复制回答」用。
 // 解码顺序注意：&amp; 必须最后解（否则 &amp;lt; 会被误解为 '<'）。
 export function stripMarkdown(text) {
-  if (!text) return ''
+  if (!text || typeof text !== 'string') return ''
   const html = renderMarkdown(text)
   return html
     .replace(/<[^>]*>/g, '')

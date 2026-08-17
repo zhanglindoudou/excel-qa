@@ -469,6 +469,7 @@ const stageTags = computed(() => computeStageTags(stage.value))
 async function send() {
   if (!question.value.trim() || busy.value) return
   busy.value = true
+  stage.value = '' // 新查询开始时清空流水线，避免首个 stage 事件到达前显示上一次的完成状态
   query.value = { question: question.value.trim(), answer: '' }
   const q = question.value
   question.value = ''
@@ -827,6 +828,8 @@ onMounted(() => { loadDatasets(); loadHistory(); restoreLastTask() })
   font-weight: var(--weight-semibold);
   color: var(--ink);
   line-height: var(--leading-normal);
+  min-width: 0; /* 长问题可换行收缩，不把右侧 .query-actions(flex-shrink:0) 挤出卡片 */
+  overflow-wrap: anywhere;
 }
 
 .query-actions {
