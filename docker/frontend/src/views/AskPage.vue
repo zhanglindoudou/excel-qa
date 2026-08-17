@@ -28,9 +28,6 @@
           <div class="card-header">
             <span>历史问题</span>
             <span class="history-count" v-if="history.length">{{ history.length }}</span>
-            <el-button text size="small" class="custom-btn-ghost hist-new" @click="newChat" :disabled="busy">
-              + 新建
-            </el-button>
           </div>
           <div class="card-body history-list" style="padding: 0; flex:1; overflow-y: auto;">
             <div
@@ -57,11 +54,28 @@
 
       <div class="pane-resizer" @mousedown="historyDrag"></div>
 
-      <!-- Center: Chat -->
+      <!-- Center: Query -->
       <section class="qa-chat">
         <div class="card" style="flex:1; display:flex; flex-direction:column; overflow:hidden;">
-          <div class="card-body chat-body" ref="chatRef">
-            <div v-if="messages.length === 0" class="empty-state" style="height:100%">
+          <!-- 查询输入条（顶部） -->
+          <div class="query-input-bar">
+            <el-input
+              v-model="question"
+              placeholder="用自然语言描述你想查的数据…"
+              size="large"
+              @keyup.enter="send"
+              :disabled="busy"
+              class="query-input"
+            >
+              <template #append>
+                <el-button type="primary" :disabled="!question.trim() || busy" @click="send">查 询</el-button>
+              </template>
+            </el-input>
+          </div>
+
+          <div class="card-body query-body">
+            <!-- 空状态 -->
+            <div v-if="!query.question" class="empty-state" style="height:100%">
               <div class="empty-state-icon">
                 <svg width="56" height="56" viewBox="0 0 56 56" fill="none">
                   <circle cx="28" cy="22" r="12" stroke="currentColor" stroke-width="1.6"/>
@@ -69,76 +83,22 @@
                   <path d="M28 10v5M16 16l4 3M40 16l-4 3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
                 </svg>
               </div>
-              <div class="empty-state-title">开始提问吧</div>
+              <div class="empty-state-title">输入问题，AI 自动生成 SQL 返回数据</div>
               <div class="empty-state-desc">例如："今年管输里程有多少公里？" 或 "上月销量最高的产品是什么？"</div>
               <div class="empty-state-desc hist-tip">提示：每次提问相互独立，系统不记忆上下文，请完整描述问题。</div>
             </div>
 
-            <div
-              v-for="(m, i) in messages"
-              :key="i"
-              class="chat-msg"
-              :class="'chat-msg--' + m.role"
-            >
-              <div class="msg-avatar">
-                <template v-if="m.role === 'user'">
-                  <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
-                    <circle cx="9" cy="7" r="3.5" stroke="currentColor" stroke-width="1.5"/>
-                    <path d="M4 16c0-2.8 2.2-5 5-5s5 2.2 5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-                  </svg>
-                </template>
-                <template v-else>
-                  <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
-                    <rect x="2" y="2" width="14" height="14" rx="3.5" stroke="currentColor" stroke-width="1.5"/>
-                    <path d="M5.5 7.5l2.5 2.5 4.5-4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-                  </svg>
-                </template>
+            <!-- 当前查询结果卡片（替换式）；操作按钮工具栏在 Task 3 接入 -->
+            <div v-else class="query-card">
+              <div class="query-card-header">
+                <span class="query-q">{{ query.question }}</span>
               </div>
-              <div class="msg-bubble">
-                <!-- 中间窗口只展示 LLM 回复（Markdown），SQL/查询结果在右侧栏 -->
-                <MarkdownText v-if="m.text" :text="m.text" />
+              <div v-if="busy" class="query-loading">
+                <div class="shimmer" style="width:100%; height:16px;"></div>
+                <div class="query-loading-text">查询中…（右栏流水线实时推进）</div>
               </div>
+              <MarkdownText v-else-if="query.answer" :text="query.answer" class="query-answer" />
             </div>
-
-            <!-- Typing indicator -->
-            <div v-if="busy" class="chat-msg chat-msg--assistant">
-              <div class="msg-avatar">
-                <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
-                  <rect x="2" y="2" width="14" height="14" rx="3.5" stroke="currentColor" stroke-width="1.5"/>
-                  <path d="M5.5 7.5l2.5 2.5 4.5-4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-              </div>
-              <div class="msg-bubble typing-indicator">
-                <span></span><span></span><span></span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Input bar -->
-          <div class="chat-input-bar">
-            <el-input
-              v-model="question"
-              placeholder="输入问题，按回车发送…"
-              size="large"
-              @keyup.enter="send"
-              :disabled="busy"
-              class="chat-input"
-            >
-              <template #suffix>
-                <el-button
-                  type="primary"
-                  :disabled="!question.trim() || busy"
-                  @click="send"
-                  circle
-                  size="small"
-                  class="send-btn"
-                >
-                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                    <path d="M2 8l12-6-6 12-2-4-4-2z" fill="currentColor"/>
-                  </svg>
-                </el-button>
-              </template>
-            </el-input>
           </div>
         </div>
       </section>
@@ -427,13 +387,13 @@ export function createAskSourceDialogs(api) {
 }
 
 /**
- * 历史列表操作工厂：删除（确认后调 API，删除当前任务时清空视图）与新建（清空会话）。
+ * 历史列表操作工厂：删除（确认后调 API，删除当前任务时清空视图）。
  * api/confirm/getState/setState/lastTaskKey/onChanged 全部注入，供 vitest 测试。
- * 清空会话 = messages/current/stage/lastTaskId 置空 + localStorage 移除。
+ * 清空会话 = query/current/stage/lastTaskId 置空 + localStorage 移除。
  */
 export function createHistoryActions({ api, confirm, getState, setState, lastTaskKey, onChanged }) {
   function clearSession() {
-    setState({ messages: [], current: {}, stage: '', lastTaskId: '' })
+    setState({ query: { question: '', answer: '' }, current: {}, stage: '', lastTaskId: '' })
     if (lastTaskKey) localStorage.removeItem(lastTaskKey)
   }
 
@@ -447,12 +407,7 @@ export function createHistoryActions({ api, confirm, getState, setState, lastTas
     return true
   }
 
-  function newChat() {
-    clearSession()
-    if (onChanged) onChanged()
-  }
-
-  return { deleteTask, newChat }
+  return { deleteTask }
 }
 </script>
 
@@ -472,11 +427,10 @@ const activeDatasets = computed(() => datasets.value.filter((d) => d.is_active !
 const dataset = ref('')
 const question = ref('')
 const busy = ref(false)
-const messages = ref([])
+const query = ref({ question: '', answer: '' })
 const history = ref([])
 const current = ref({})
 const stage = ref('')
-const chatRef = ref(null)
 
 // 数据来源区两个弹窗(表数据 / 数据库说明书): 生产接线自动解包 axios 响应的 .data
 const { dataDialog, specDialog, openTableData, openSpec } = createAskSourceDialogs(datasetApi)
@@ -507,16 +461,6 @@ const { width: detailWidth, startDrag: detailDrag } = useResizable({
   onPersist: (w) => localStorage.setItem('qa.pane.detail', String(w)),
 })
 
-function scrollToBottom() {
-  nextTick(() => {
-    if (chatRef.value) {
-      chatRef.value.scrollTop = chatRef.value.scrollHeight
-    }
-  })
-}
-watch(() => messages.value.length, () => scrollToBottom())
-watch(() => busy.value, () => scrollToBottom())
-
 import { computeStageTags } from '../stages'
 
 // 流水线状态：computeStageTags 处理 done→全部 success（完成按钮不闪）、
@@ -526,7 +470,7 @@ const stageTags = computed(() => computeStageTags(stage.value))
 async function send() {
   if (!question.value.trim() || busy.value) return
   busy.value = true
-  messages.value.push({ role: 'user', text: question.value })
+  query.value = { question: question.value.trim(), answer: '' }
   const q = question.value
   question.value = ''
   current.value = {}
@@ -564,8 +508,7 @@ async function send() {
       if (arts.columns && arts.rows) arts.rows = rowsToObjects(arts.columns, arts.rows)
       current.value = arts
       const ans = arts.answer || (d.error ? '错误：' + d.error : '（无结果）')
-      const msg = { role: 'assistant', text: ans }
-      messages.value.push(msg)
+      query.value.answer = ans
       if (d.meta && d.meta.no_data) {
         ElMessage.info('未找到相关数据')
       }
@@ -575,7 +518,7 @@ async function send() {
       loadHistory()
     }
   } catch (e) {
-    messages.value.push({ role: 'assistant', text: '请求失败：' + e.message })
+    query.value.answer = '请求失败：' + e.message
     busy.value = false
   }
 }
@@ -617,9 +560,9 @@ const historyActions = createHistoryActions({
   confirm: () => ElMessageBox.confirm('确定删除该历史问题？', '删除确认', { type: 'warning' })
     .then(() => true)
     .catch(() => false),
-  getState: () => ({ messages: messages.value, current: current.value, stage: stage.value, lastTaskId: lastTaskId.value }),
+  getState: () => ({ query: query.value, current: current.value, stage: stage.value, lastTaskId: lastTaskId.value }),
   setState: (s) => {
-    messages.value = s.messages
+    query.value = s.query
     current.value = s.current
     stage.value = s.stage
     lastTaskId.value = s.lastTaskId
@@ -638,22 +581,14 @@ async function deleteHistory(h) {
   }
 }
 
-function newChat() {
-  historyActions.newChat()
-  ElMessage.info('已新建查数窗口')
-}
-
-// 把任务记录应用到视图：流水线阶段 + 消息区 + 数据来源区
+// 把任务记录应用到视图：流水线阶段 + 查询卡片 + 数据来源区
 // （历史点击与切窗恢复共用；rows 转对象数组供查询结果表格）
 function applyRecord(rec) {
   stage.value = rec.stage || ''
   const arts = { ...(rec.artifacts || {}) }
   if (arts.columns && arts.rows) arts.rows = rowsToObjects(arts.columns, arts.rows)
   current.value = arts
-  messages.value = [
-    { role: 'user', text: rec.question || '' },
-    { role: 'assistant', text: arts.answer || '' },
-  ]
+  query.value = { question: rec.question || '', answer: arts.answer || '' }
 }
 
 function viewHistory(h) {
@@ -825,144 +760,81 @@ onMounted(() => { loadDatasets(); loadHistory(); restoreLastTask() })
   color: var(--muted-light);
 }
 
-.hist-new {
-  margin-left: auto;
-}
+/* ── Query ──────────────────────────────────── */
 
-/* ── Chat ───────────────────────────────────── */
-
-.chat-body {
-  flex: 1;
-  overflow-y: auto;
-  padding: var(--sp-5);
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-4);
-}
-
-.chat-msg {
-  display: flex;
-  gap: var(--sp-3);
-  max-width: 90%;
-}
-
-.chat-msg--user {
-  align-self: flex-end;
-  flex-direction: row-reverse;
-}
-
-.chat-msg--assistant {
-  align-self: flex-start;
-}
-
-.msg-avatar {
-  width: 34px;
-  height: 34px;
-  min-width: 34px;
-  border-radius: var(--radius-sm);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.chat-msg--user .msg-avatar {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.chat-msg--assistant .msg-avatar {
-  background: var(--border-light);
-  color: var(--muted);
-}
-
-.msg-bubble {
-  padding: var(--sp-3) var(--sp-4);
-  border-radius: var(--radius-md);
-  font-size: var(--text-sm);
-  line-height: var(--leading-relaxed);
-  word-break: break-word;
-}
-
-.chat-msg--user .msg-bubble {
-  background: var(--accent);
-  color: #FFFFFF;
-  border-bottom-right-radius: var(--radius-xs);
-}
-
-.chat-msg--assistant .msg-bubble {
-  background: var(--surface-raised);
-  border: 1px solid var(--border-light);
-  color: var(--ink);
-  border-bottom-left-radius: var(--radius-xs);
-}
-
-/* Typing indicator */
-.typing-indicator {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: var(--sp-3) var(--sp-5);
-}
-
-.typing-indicator span {
-  display: block;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--muted-light);
-  animation: typing-bounce 1.2s ease-in-out infinite;
-}
-
-.typing-indicator span:nth-child(2) { animation-delay: 0.15s; }
-.typing-indicator span:nth-child(3) { animation-delay: 0.3s; }
-
-@keyframes typing-bounce {
-  0%, 60%, 100% { transform: translateY(0); opacity: 0.4; }
-  30% { transform: translateY(-6px); opacity: 1; }
-}
-
-/* ── Input ──────────────────────────────────── */
-
-.chat-input-bar {
+.query-input-bar {
   padding: var(--sp-4);
-  border-top: 1px solid var(--border-light);
+  border-bottom: 1px solid var(--border-light);
   background: var(--surface);
 }
 
-.chat-input :deep(.el-input__wrapper) {
-  border-radius: var(--radius-full);
+.query-input :deep(.el-input__wrapper) {
+  border-radius: var(--radius-sm);
   box-shadow: none;
   border: 1px solid var(--border);
   background: var(--stone);
-  padding-right: 6px;
-  transition: all var(--duration-fast) var(--ease-out);
 }
 
-.chat-input :deep(.el-input__wrapper:hover) {
+.query-input :deep(.el-input__wrapper:hover) {
   border-color: var(--muted-light);
 }
 
-.chat-input :deep(.el-input__wrapper.is-focus) {
+.query-input :deep(.el-input__wrapper.is-focus) {
   border-color: var(--accent);
   box-shadow: var(--shadow-glow);
   background: var(--surface);
 }
 
-.send-btn {
-  width: 36px;
-  height: 36px;
-  color: #FFFFFF;
-  border: none;
-  transition: all var(--duration-fast) var(--ease-out);
+.query-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--sp-5);
 }
 
-.send-btn:not(:disabled):hover {
-  transform: scale(1.06);
+.query-card {
+  background: var(--surface-raised);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  padding: var(--sp-4) var(--sp-5);
 }
 
-.send-btn:not(:disabled):active {
-  transform: scale(0.96);
+.query-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-3);
+}
+
+.query-q {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  color: var(--ink);
+  line-height: var(--leading-normal);
+}
+
+.query-actions {
+  display: flex;
+  gap: var(--sp-1);
+  flex-shrink: 0;
+}
+
+.query-loading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-2) 0;
+}
+
+.query-loading-text {
+  font-size: var(--text-xs);
+  color: var(--muted-light);
+}
+
+.query-answer {
+  font-size: var(--text-sm);
+  line-height: var(--leading-relaxed);
+  color: var(--ink);
 }
 
 /* ── Pipeline mini ──────────────────────────── */

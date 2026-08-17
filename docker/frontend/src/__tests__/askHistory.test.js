@@ -17,7 +17,7 @@ beforeEach(() => {
 })
 
 function makeActions({ confirmResult = true, api = askApi } = {}) {
-  const state = { messages: [{ role: 'user', text: 'x' }], current: { sql: 'SELECT 1' }, stage: 'done', lastTaskId: 't1' }
+  const state = { query: { question: 'x', answer: '' }, current: { sql: 'SELECT 1' }, stage: 'done', lastTaskId: 't1' }
   const getState = () => state
   const setState = vi.fn((s) => Object.assign(state, s))
   const onChanged = vi.fn()
@@ -51,7 +51,7 @@ describe('createHistoryActions.deleteTask', () => {
     const { actions, setState, state } = makeActions({ api })
     localStorage.setItem(LAST_KEY, 't1')
     await actions.deleteTask({ task_id: 't1' })
-    expect(setState).toHaveBeenCalledWith({ messages: [], current: {}, stage: '', lastTaskId: '' })
+    expect(setState).toHaveBeenCalledWith({ query: { question: '', answer: '' }, current: {}, stage: '', lastTaskId: '' })
     expect(localStorage.getItem(LAST_KEY)).toBeNull()
     expect(state.lastTaskId).toBe('')
   })
@@ -61,17 +61,6 @@ describe('createHistoryActions.deleteTask', () => {
     const { actions, setState } = makeActions({ api })
     await actions.deleteTask({ task_id: 't9' })
     expect(setState).not.toHaveBeenCalled()
-  })
-})
-
-describe('createHistoryActions.newChat', () => {
-  it('清空会话状态与 localStorage 并触发 onChanged', () => {
-    const { actions, setState, onChanged } = makeActions()
-    localStorage.setItem(LAST_KEY, 't1')
-    actions.newChat()
-    expect(setState).toHaveBeenCalledWith({ messages: [], current: {}, stage: '', lastTaskId: '' })
-    expect(localStorage.getItem(LAST_KEY)).toBeNull()
-    expect(onChanged).toHaveBeenCalled()
   })
 })
 
