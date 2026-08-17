@@ -88,10 +88,15 @@
               <div class="empty-state-desc hist-tip">提示：每次提问相互独立，系统不记忆上下文，请完整描述问题。</div>
             </div>
 
-            <!-- 当前查询结果卡片（替换式）；操作按钮工具栏在 Task 3 接入 -->
+            <!-- 当前查询结果卡片（替换式） -->
             <div v-else class="query-card">
               <div class="query-card-header">
                 <span class="query-q">{{ query.question }}</span>
+                <span class="query-actions">
+                  <el-button text size="small" class="custom-btn-ghost" :disabled="busy" @click="retry">重试</el-button>
+                  <el-button text size="small" class="custom-btn-ghost" :disabled="!query.answer" @click="copyAnswer">复制</el-button>
+                  <el-button v-if="canSaveKnowledge(current)" text size="small" class="custom-btn-ghost" @click="saveKnowledge">存入知识库</el-button>
+                </span>
               </div>
               <div v-if="busy" class="query-loading">
                 <div class="shimmer" style="width:100%; height:16px;"></div>
@@ -129,13 +134,6 @@
         <div class="card" style="margin-top: var(--sp-4)">
           <div class="card-header">
             <span>SQL</span>
-            <el-button
-              v-if="canSaveKnowledge(current)"
-              text
-              size="small"
-              class="custom-btn-ghost"
-              @click="saveKnowledge"
-            >存入知识库</el-button>
             <el-button
               v-if="current.sql"
               text
@@ -412,10 +410,11 @@ export function createHistoryActions({ api, confirm, getState, setState, lastTas
 </script>
 
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { askApi, datasetApi } from '../api'
 import { rowsToObjects } from '../tableRows'
+import { stripMarkdown } from '../markdown'
 import MarkdownText from '../components/MarkdownText.vue'
 import { useDatasets } from '../composables/useDatasets'
 import { useResizable } from '../composables/useResizable'
@@ -523,6 +522,23 @@ async function send() {
   }
 }
 
+// 重试：重新提交当前问题（查数无上下文，重试即重新跑一次）
+function retry() {
+  if (!query.value.question || busy.value) return
+  question.value = query.value.question
+  send()
+}
+
+// 复制回答：Markdown → 纯文本 → clipboard
+function copyAnswer() {
+  const text = stripMarkdown(query.value.answer)
+  navigator.clipboard.writeText(text).then(() => {
+    ElMessage.success('回答已复制')
+  }).catch(() => {
+    ElMessage.error('复制失败')
+  })
+}
+
 function copySQL() {
   if (current.value.sql) {
     navigator.clipboard.writeText(current.value.sql).then(() => {
@@ -554,7 +570,7 @@ async function loadHistory() {
 // 最近查看的任务（切窗/刷新后恢复会话用）
 const LAST_TASK_KEY = 'qa.last.task'
 
-// 历史列表操作：删除（确认→API→当前任务则清空视图）/ 新建（清空会话）
+// 历史列表操作：删除（确认→API→当前任务则清空视图）
 const historyActions = createHistoryActions({
   api: askApi,
   confirm: () => ElMessageBox.confirm('确定删除该历史问题？', '删除确认', { type: 'warning' })
