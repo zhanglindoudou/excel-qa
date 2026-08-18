@@ -4,8 +4,9 @@ r"""Task 6: 编排 — 5 库 Excel 入库（真实系统 API）→ 抽样跑题 
 1. 每库：api_client.ingest_upload(excel, 数据集名)；数据集名 = _safe_name(db)
    （清洗非法字符，满足 ^[\w一-鿿-]+$）
 2. 入库成功后读 questions.json，sample_questions() 抽 ~10 道 gold SQL
-   可执行的题（本地 sqlite 校验），逐题 api_client.ask_question；
-   入库失败记 ingest_failed 不跑题
+   可执行的题（本地 sqlite 校验），逐题 api_client.ask_question（**不带
+   dataset，走完整 RAG 检索路径**——设计约束：测系统真实跨库检索/rerank
+   能力，不直连数据集）；入库失败记 ingest_failed 不跑题
 3. 每库完成后立即写盘 config.EVAL_DIR / "eval_results.json"（断点续跑）：
    已有结果中 questions 非空的库视为已完成，下次运行自动跳过
 """
@@ -45,9 +46,12 @@ def sample_questions(db: str, questions: list[dict], limit: int = 10) -> list[di
     return out
 
 
-def _ask_entry(q: dict, dataset: str | None = None) -> dict:
-    """问一题：ask 结果按 {ok, info, error} 结构记录。"""
-    aok, ainfo = api_client.ask_question(q["question"], dataset=dataset)
+def _ask_entry(q: dict) -> dict:
+    """问一题：ask 结果按 {ok, info, error} 结构记录。
+
+    设计约束：跑题一律 POST /api/ask 不带 dataset（测完整 RAG 检索路径）。
+    """
+    aok, ainfo = api_client.ask_question(q["question"])
     err = None if aok else (ainfo or {}).get("error")
     return {"question": q["question"], "gold_sql": q["gold_sql"],
             "gold_sql_normalized": q.get("gold_sql_normalized"),
@@ -58,14 +62,14 @@ def _run_one(db: str, excel: Path) -> dict:
     ok, info = api_client.ingest_upload(excel, _safe_name(db), timeout=INGEST_TIMEOUT)
     if not ok:
         return {"ok": False, "ingest_failed": True, "info": info}
-    # 题库逐题直连本库数据集（dataset_id 指定，跳过 RAG 跨库路由，杜绝串扰）
+    # dataset_id 仅作元数据记录（对应入库数据集），跑题不走直连（见 _ask_entry）
     dataset_id = info.get("dataset_id") if isinstance(info, dict) else None
     qf = config.EVAL_DIR / "subset" / db / "questions.json"
     if not qf.exists():
         return {"ok": True, "dataset_id": dataset_id, "info": info,
                 "questions": [], "error": "questions.json 缺失"}
     qs = json.loads(qf.read_text(encoding="utf-8"))
-    items = [_ask_entry(q, dataset_id) for q in sample_questions(db, qs)]
+    items = [_ask_entry(q) for q in sample_questions(db, qs)]
     return {"ok": True, "dataset_id": dataset_id, "info": info, "questions": items}
 
 

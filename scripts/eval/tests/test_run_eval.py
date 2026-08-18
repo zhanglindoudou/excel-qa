@@ -90,15 +90,14 @@ def test_main_flow_and_resume(tmp_path, monkeypatch):
     monkeypatch.setattr(db_gold, "run_gold",
                         lambda db, sql: {"error": None, "rows": []})
     calls = {"ingest": 0, "ask": 0}
-    ask_datasets = []
 
     def fake_ingest(excel, name, timeout=0):
         calls["ingest"] += 1
         return True, {"dataset_id": f"did-{name}", "meta": {}}
 
-    def fake_ask(query, dataset=None):
+    def fake_ask(query):
+        # 只接受 query：跑题必须不带 dataset（RAG 路径），传 dataset 即 TypeError
         calls["ask"] += 1
-        ask_datasets.append(dataset)
         return True, {"artifacts": {"answer": "1"}, "meta": {}}
 
     monkeypatch.setattr(api_client, "ingest_upload", fake_ingest)
@@ -112,8 +111,7 @@ def test_main_flow_and_resume(tmp_path, monkeypatch):
                          "error": None}
     assert q0["gold_sql_normalized"] == "SELECT 1"
     assert calls == {"ingest": 2, "ask": 2}
-    assert results[0]["dataset_id"] == "did-库甲"
-    assert ask_datasets == ["did-库甲", "did-库乙"]  # 逐题直连本库数据集
+    assert results[0]["dataset_id"] == "did-库甲"  # dataset_id 仅作元数据记录
 
     # 断点续跑：questions 非空 → 整库跳过
     run_eval.main()
@@ -143,7 +141,7 @@ def test_main_ingest_failed_retryable(tmp_path, monkeypatch):
 
     monkeypatch.setattr(api_client, "ingest_upload", fake_ingest_ok)
     monkeypatch.setattr(api_client, "ask_question",
-                        lambda q, dataset=None: (True, {"artifacts": {"answer": "1"}, "meta": {}}))
+                        lambda q: (True, {"artifacts": {"answer": "1"}, "meta": {}}))
     monkeypatch.setattr(db_gold, "run_gold", lambda db, sql: {"error": None, "rows": []})
     results = run_eval.main()
     assert results[0]["ok"] is True and results[0]["questions"][0]["ask"]["ok"] is True
