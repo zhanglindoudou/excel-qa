@@ -50,7 +50,7 @@ def ask_question(query: str) -> tuple[bool, dict]:
         try:
             tid = _post(f"{config.BASE_URL}/api/ask", json={"query": query})["task_id"]
             last = wait_task(tid, "ask")
-            return True, last
+            return last.get("status") == "done", last
         except (TimeoutError, requests.RequestException) as e:
             last = {"error": str(e)}
     return False, last
