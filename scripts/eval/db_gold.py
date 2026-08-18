@@ -108,6 +108,86 @@ def build_typed_gold(db_name: str, tables_dir: Path, db_path: Path,
     finally:
         conn.close()
 
+# ---------------- CLI：typed 金标重建/校验入口（README 步骤 1 可照做） ----------------
+
+SCHEMA_ROOT = config.EVAL_DIR / "dusql" / "db_build" / "database"
+
+
+def _main(argv: list[str] | None = None) -> int:
+    """`python -m scripts.eval.db_gold rebuild [--dbs 库...] [--out 目录]`
+
+    用官方 schema.sql 原文建表（Gyyz/DuSQL_DB_build 构建产物，
+    `data/dusql/db_build/database/{库}/schema.sql`）+ subset CSV 原样入库
+    （SQLite affinity 转换），重建 typed 金标 sqlite——与官方 typed sqlite
+    语义一致。缺省重建全部 5 库、产物写 `data/gold/`；`check` 子命令打印
+    各库表清单用于确认。
+    """
+    import argparse
+
+    p = argparse.ArgumentParser(
+        prog="python -m scripts.eval.db_gold",
+        description="DuSQL typed 金标 sqlite 重建/校验。")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    rb = sub.add_parser("rebuild", help="重建 typed 金标库（缺省 5 库全量）")
+    rb.add_argument("--dbs", nargs="*", default=None,
+                    help="库名清单（缺省=config.SELECTED_DBS 全部）")
+    rb.add_argument("--out", type=Path, default=None,
+                    help="输出目录（缺省=data/gold）")
+    rb.add_argument("--tables-root", type=Path, default=None,
+                    help="subset 根目录（缺省=data/subset）")
+    rb.add_argument("--schema-root", type=Path, default=None,
+                    help="官方 schema 根目录（缺省=data/dusql/db_build/database）")
+
+    chk = sub.add_parser("check", help="校验 typed 金标库并打印表清单")
+    chk.add_argument("--dbs", nargs="*", default=None,
+                     help="库名清单（缺省=config.SELECTED_DBS 全部）")
+    chk.add_argument("--out", type=Path, default=None,
+                     help="金标目录（缺省=data/gold）")
+
+    args = p.parse_args(argv)
+    dbs = args.dbs or list(config.SELECTED_DBS)
+    out = args.out or config.EVAL_DIR / "gold"
+
+    if args.cmd == "rebuild":
+        tables_root = args.tables_root or config.EVAL_DIR / "subset"
+        schema_root = args.schema_root or SCHEMA_ROOT
+        fail = 0
+        for db in dbs:
+            tables_dir = tables_root / db / "tables"
+            schema_path = schema_root / db / "schema.sql"
+            if not tables_dir.is_dir() or not schema_path.is_file():
+                print(f"[db_gold] 跳过 {db}: 缺少 {tables_dir} 或 {schema_path}",
+                      flush=True)
+                fail = 1
+                continue
+            db_path = out / f"{db}.db"
+            build_typed_gold(db, tables_dir, db_path, schema_path)
+            n = len(list(tables_dir.glob("*.csv")))
+            print(f"[db_gold] 重建 {db}: {db_path}（{n} 表）", flush=True)
+        print(f"[db_gold] rebuild 完成：{len(dbs)} 库 -> {out}", flush=True)
+        return fail
+
+    # check：确认各库 typed sqlite 已生成并打印表清单
+    missing = 0
+    for db in dbs:
+        db_path = out / f"{db}.db"
+        if not db_path.exists():
+            print(f"[db_gold] 缺失 {db}: {db_path}", flush=True)
+            missing += 1
+            continue
+        conn = sqlite3.connect(db_path)
+        try:
+            tables = [r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+        finally:
+            conn.close()
+        print(f"[db_gold] {db}: {len(tables)} 表 -> {', '.join(tables)}", flush=True)
+    print(f"[db_gold] check 完成：{len(dbs) - missing}/{len(dbs)} 库存在", flush=True)
+    return 1 if missing else 0
+
+
 def run_gold(db_name: str, gold_sql: str) -> dict | None:
     db_path = GOLD_DIR / f"{db_name}.db"
     if not db_path.exists():
@@ -130,3 +210,7 @@ def run_gold(db_name: str, gold_sql: str) -> dict | None:
     if t.is_alive():
         return {"columns": [], "rows": [], "error": "timeout"}
     return result
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

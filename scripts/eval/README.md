@@ -29,16 +29,15 @@ HTTP API 交互。
 cd /data/excel-smart-qa
 PY=/data/tianjin/searchapi/y/bin/python3
 
-# 1. 数据准备：下载 DuSQL → 导出 5 库子集（csv + questions.json）→ 转 Excel → 建 gold sqlite
+# 1. 数据准备：下载 DuSQL → 导出 5 库子集（csv + questions.json）→ 转 Excel → 重建 typed 金标 sqlite
 $PY -m scripts.eval.fetch_dusql
 $PY -c "import json, pathlib; from scripts.eval import convert_to_excel as c; from scripts.eval import config
 for db in config.SELECTED_DBS:
     t = config.EVAL_DIR/'subset'/db/'tables'
     c.build_excel(db, t, config.EVAL_DIR/'excel'/f'{db}.xlsx')"
-$PY -c "from scripts.eval import db_gold, config
-for db in config.SELECTED_DBS:
-    t = config.EVAL_DIR/'subset'/db/'tables'
-    db_gold.build_sqlite(db, t, config.EVAL_DIR/'gold'/f'{db}.db')"
+# typed 金标重建：官方 schema.sql 原文建表 + CSV 原样入库（README 默认路径）
+$PY -m scripts.eval.db_gold rebuild
+$PY -m scripts.eval.db_gold check   # 确认 5 库 typed sqlite 已生成
 
 # 2. 跑题：5 库入库（真实 API，每库 5-15 分钟）→ 每库抽 ~10 道 gold 可执行题 → 逐题 ask
 #    （ask 不带 dataset，走完整 RAG 检索路径）；断点续跑，结果写 data/eval_results.json
@@ -50,7 +49,16 @@ judge.run(json.load(open('scripts/eval/data/eval_results.json')))"
 ```
 
 说明：
-- 第 1 步产物已在 `data/`（gitignore），重跑测评可跳过；`fetch_dusql` 的 `explore` 参数可探查题目格式。
+- **typed 金标**：`db_gold.build_typed_gold` 逐条执行 DuSQL 官方 db_build 包的
+  `schema.sql` 原文建表（`data/dusql/db_build/database/{库}/schema.sql`，
+  `fetch_dusql` 下载的 Gyyz/DuSQL_DB_build 官方构建产物；同目录另有官方 typed
+  `.sqlite` 作对账基准），保留列类型声明与表级 primary key / foreign key 约束；
+  CSV 值**原样入库**、由 SQLite affinity 自动转换——纯数字串转数值、带单位串
+  （'30度'/'35天'）保持 TEXT，与官方 typed sqlite 语义一致（含行序）。重建幂等
+  （先删后建），可随时重跑；`rebuild --dbs 库名... --out 目录` 可指定子集与输出。
+  旧无类型 `build_sqlite` 保留仅供测试/历史对比，不再作为金标路径。
+- 第 1 步产物已在 `data/`（gitignore），重跑测评可跳过；金标重建（`db_gold
+  rebuild` + `check`）随时可重跑以自检。
 - 第 2 步会真实调用系统 API（入库 + 50 次 ask），耗时约 30-60 分钟。
 - 第 3 步每次全量 50 次 LLM 判定调用（temperature=0，重试 3 次），可重复执行；报告含每题明细、
   环节归因、自动典型案例与统计。
@@ -62,7 +70,7 @@ judge.run(json.load(open('scripts/eval/data/eval_results.json')))"
 | `data/eval_results.json` | 全量原始结果：每库每题的 gold SQL、ask 返回（artifacts.sql/rows/answer、meta） |
 | `data/subset/{库}/` | 5 库子集：`tables/*.csv` + `questions.json`（DuSQL 金标 SQL） |
 | `data/excel/{库}.xlsx` | 库表转多 sheet Excel（入库用） |
-| `data/gold/{库}.db` | gold sqlite（金标 SQL 执行用） |
+| `data/gold/{库}.db` | typed 金标 sqlite（官方 schema.sql 建表 + CSV 原样入库，含表级 PK/FK；judge 执行金标 SQL 用） |
 | `data/dusql/` | DuSQL 官方包与 db_build（含官方 typed sqlite/schema.sql） |
 | `data/run.log` | run_eval 过程日志 |
 | `docs/superpowers/reports/2026-08-18-dusql-eval.md` | 测评报告（judge 生成） |
@@ -78,8 +86,13 @@ judge.run(json.load(open('scripts/eval/data/eval_results.json')))"
 
 ## 已知局限
 
-- 金标 sqlite 建表无类型声明（BLOB affinity），文本列与数字字面量比较按存储类序（TEXT > 数字），
-  与数值语义/MySQL 语义不一致，影响 17/50 题金标结果；修复方向见测评报告「金标口径问题与已知局限」
-  （用官方 schema.sql typed 重建 + 单位剥离 cast）。
-- judge 模型为推理模型，temperature=0 下同题复跑仍有小幅波动（三次全量 correct 19/18/19）。
-- 测试：`python3 -m pytest scripts/eval/tests/ -v`（35 个，全绿）。
+- **typed 金标语义**：金标按官方 sqlite 引擎语义构建（affinity 原样入库），带单位文本列
+  （'30度'/'19岁'）存储为 TEXT——「数字字面量 vs 带单位串」比较按 SQLite 存储类序
+  （如 `年龄 >= 25` 对 '19岁' 恒假），这是 DuSQL 官方数据/引擎的固有限制，非本流程伪影；
+  系统侧按 MySQL 语义做单位剥离 cast 反而可能与 typed 金标不一致（详见测评报告「金标口径」）。
+- **judge 波动**：judge 模型为推理模型，temperature=0 下同题复跑仍有小幅波动（无类型金标下
+  三次全量 correct 19/18/19；typed 金标全量重判 24/50）。复跑正确率 ±1-2 题（46%-50%）均属
+  已知波动，报告以最后一次全量结果为准并附判定明细。
+- **最终口径**：typed 金标全量判定 correct 24/50 = 48%（环节分布：检索失败 7 / SQL 生成失败
+  8 / 结果错误 16）；无类型金标 38% 为历史伪影口径，已被替换。
+- 测试：`python3 -m pytest scripts/eval/tests/ -v`（39 个，全绿）。
