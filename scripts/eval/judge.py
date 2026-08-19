@@ -24,6 +24,9 @@ STAGES = ["入库失败", "检索失败", "SQL 生成失败", "空结果闸门",
 # 检索无命中的判定信号（系统终态 answer / meta.error / info.error / ask.error）
 RETRIEVAL_MISS_MARKS = ("无相关命中", "没有检索到与问题匹配的数据")
 
+JUDGE_VOTES = 3  # 多数投票次数：同题判 N 次取多数，消判定波动
+
+
 JUDGE_SYSTEM = (
     "你是严格的中文数据比对裁判。用户会给你：问题、金标SQL与结果、系统SQL与结果、系统回答。"
     "先逐条比对两个结果集的数字与集合（顺序无关），再检查系统回答表述与数字是否与结果集一致。"
@@ -184,9 +187,17 @@ def run(results: list[dict]) -> dict:
                 ctx = _sys_ctx(q)
                 item["sys_sql"] = ctx["sys_sql"] or ""
                 try:
-                    verdict, reason = judge_one(q["question"], gres,
-                                                ctx["sys_sql"], ctx["sys_res"],
-                                                ctx["sys_answer"])
+                    # 多数投票（3 判取 2）：消 LLM 判定波动（实测同题波动 ±2 题）
+                    votes: list[str] = []
+                    reasons: list[str] = []
+                    for _ in range(JUDGE_VOTES):
+                        v, r = judge_one(q["question"], gres,
+                                         ctx["sys_sql"], ctx["sys_res"],
+                                         ctx["sys_answer"])
+                        votes.append(v)
+                        reasons.append(r)
+                    verdict = max(set(votes), key=votes.count)
+                    reason = reasons[votes.index(verdict)]
                 except RuntimeError as e:
                     verdict, reason = "unclear", str(e)
                     llm_fail_n += 1

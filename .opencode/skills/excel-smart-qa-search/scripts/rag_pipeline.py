@@ -320,6 +320,7 @@ def retrieve_top5(query, dataset, task_id, pg_params, embed_cfg,
     vec_limit = max(limit * 2, 10)  # 向量路多召回，给融合留空间
 
     # 路 1：向量召回（默认 0.45 阈值滤低相似度噪声；串扰拦截靠实体词闸门）
+    # 实测 0.30 阈值（2026-08-20 测评对比）不改善检索失败率，维持 0.45
     vector_cands = search(
         query=query,
         dataset=dataset,
@@ -775,6 +776,16 @@ SQL_SYSTEM_PROMPT = (
     "（如订单明细按地区 JOIN 月度目标后 SUM(销售目标) 会被订单行数放大）。\n"
     "   正确写法示例：完成率 = (SELECT SUM(实际列) FROM 明细表 WHERE 条件) "
     "/ (SELECT SUM(目标列) FROM 目标表 WHERE 条件)，分母不得来自 JOIN 后的重复行。\n"
+    "15. **带单位数值列（重要）**：说明书字段说明标注「带单位数值列」的字段"
+    "（值形如 '30度'/'10万'/'3分'/'19岁'，单位是列内值的一部分），"
+    "对该列做数值比较（>、<、>=、<=）或数值聚合（SUM/AVG/MAX/MIN）前，"
+    "必须用 CAST(REPLACE(列名, '单位', '') AS NUMERIC) 剥离单位后再比较/聚合，"
+    "禁止直接对原值比较/聚合（'30度' > 30 在 PG 中按 varchar 比较必然错误）。"
+    "参考说明书标注的单位与示例值。\n"
+    "16. **否定语义（重要）**：问题含「不属于/不在/除…外/没有/未/不含」等否定表达时，"
+    "SQL 必须用 NOT IN / NOT EXISTS / NOT LIKE（按上下文选合适者），禁止写成 IN / EXISTS。"
+    "双重否定要逐层保留：如「不属于动物园超过5个的城市」= 城市 NOT IN (动物园数>5 的城市集合)，"
+    "每一层否定都不得丢失。\n"
     "14. 示例（仅作结构示范，表名/列名必须换成说明书中的真实名称；问题问几个维度，"
     "GROUP BY 就含几个维度）：\n"
     "   问题：「2026年上半年收入最高的酒店，其主要客源渠道和会员等级分别是什么？」\n"
@@ -1203,7 +1214,10 @@ def regenerate_sql_with_error(question, spec_content, sql, error, task_id,
         f"上次生成的 SQL 执行失败，PostgreSQL 错误信息：\n{(error or '')[:500]}\n\n"
         f"出错的 SQL：\n{sql}\n\n"
         f"请修复 SQL 的语法问题（如引号未闭合、标识符拼写、数字字面量、"
-        f"关键字缺失等），保持查询意图完全不变，重新生成。只输出 SQL。"
+        f"关键字缺失等），保持查询意图完全不变，重新生成。只输出 SQL。\n"
+        f"若错误信息含类型相关提示（如 operator does not exist / character varying / "
+        f"cannot be cast），优先检查：是否存在「带单位文本列」（值如 '30度'/'10万'）"
+        f"未剥离单位就被数值比较或聚合——需改为 CAST(REPLACE(列名, '单位', '') AS NUMERIC) 后再比较/聚合。"
     )
     logger.debug("执行失败重试 prompt（节选）: %s...", retry_prompt[:500])
     try:

@@ -248,6 +248,39 @@ def _error_count(out: str) -> int:
     return int(m.group(1)) if m else 0
 
 
+def _repair_merge_fields(part_file: str) -> bool:
+    """merge 失败的确定性程序化修复：时间字段「类型」枚举修正。
+
+    背景：LLM 常把年份/月份等整数形式时间列的「类型」写成 int/number，
+    merge 的 jsonschema 校验（enum: date/datetime/text）失败，且 LLM 修正轮
+    可能反复重犯（模板虽注明「文本型时间列如年份」，LLM 仍按存储类型直觉）。
+    年份/月份/季度等时间列在说明书中语义即 text，直接程序化修正。
+
+    Args:
+        part_file: analysis2-fields-part.json 路径
+
+    Returns:
+        bool: 是否发生修改
+    """
+    try:
+        with open(part_file, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return False
+    fields = data.get("时间字段")
+    if not isinstance(fields, list):
+        return False
+    changed = False
+    for item in fields:
+        if isinstance(item, dict) and item.get("类型") not in ("date", "datetime", "text"):
+            item["类型"] = "text"
+            changed = True
+    if changed:
+        with open(part_file, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+    return changed
+
+
 def _repair_fields_unknown(fields_part: str, a1_path: str) -> bool:
     """修复 fields part 中 LLM 简化/改写的字段名（UNKNOWN_FIELD 兜底）。
 
@@ -1658,10 +1691,25 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id,
             merge_ok = True
             logger.info("analysis2 merge 成功（第 %s 轮）", m_round)
             break
-        # merge 失败（stderr 含 jsonschema 错误）→ 重写 fields part
+        # merge 失败（stderr 含 jsonschema 错误）→ 先尝试程序化修复确定性错误
+        # （如「时间字段.类型」非枚举：int/number → text），修好则免 LLM 重写
         logger.warning("analysis2 merge 第 %s/%s 轮失败：%s",
                        m_round, settings.fix_max_rounds, out[:500])
         fields_part_file = os.path.join(work, "analysis2-fields-part.json")
+        if _repair_merge_fields(fields_part_file):
+            out2 = run_script(["scripts.merge_analysis2", "--structure",
+                               os.path.join(work, "analysis2-structure-part.json"),
+                               "--fields", fields_part_file,
+                               "--schema", os.path.join(work, "analysis2-schema-part.json"),
+                               "--chunks", os.path.join(work, "analysis2-chunks-part.json"),
+                               "--name", os.path.basename(work),
+                               "--dataset-name", dataset_name, "--out", a2_path],
+                              cwd=skill, check=False)
+            if "analysis2 已合并" in out2:
+                merge_ok = True
+                logger.info("analysis2 merge 程序化修复后通过（第 %s 轮）", m_round)
+                break
+            out = out2  # 程序化修复未根治，继续 LLM 修正轮（用最新输出）
         fix_prompt = _build_fix_prompt(skill, structure, fields_part_file,
                                        [out], a1_path=a1,
                                        extra_rules=(dataset_ctx + field_context +

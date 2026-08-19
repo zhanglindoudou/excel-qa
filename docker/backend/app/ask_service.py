@@ -393,7 +393,7 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                         meta["sql_retried_empty"] = True
                     store.update(task_id, stage="done", status="success",
                                  meta=meta,
-                                 artifacts={"answer": "未找到相关数据：在已入库的数据集中没有检索到与问题匹配的数据。",
+                                 artifacts={"answer": "未找到相关数据：查询执行成功，但没有找到符合条件的数据。",
                                             "sql": sql, "columns": columns, "rows": [],
                                             "source_excel": best.get("source_excel"),
                                             "topic": best.get("topic"), "dataset_id": schema,
