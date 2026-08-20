@@ -21,13 +21,23 @@ def test_attribute_ingest_failed():
 
 
 def test_attribute_retrieval_miss():
-    # 检索失败优先于结果错误：answer 含「没有检索到与问题匹配的数据」
+    # 真检索失败：SQL 为空（检索 0 候选无法生成 SQL）才归检索失败
+    q = {"ask": {"ok": True, "info": {"artifacts": {
+             "answer": "未找到相关数据：在已入库的数据集中没有检索到与问题匹配的数据。",
+             "sql": "", "rows": []},
+             "meta": {"no_data": True}}},
+         "verdict": "wrong"}
+    assert attribute_failure(q) == "检索失败"
+
+
+def test_attribute_has_sql_no_data_is_not_retrieval():
+    # 有 SQL 的 no_data（执行 0 行）不是检索失败——归空结果闸门
     q = {"ask": {"ok": True, "info": {"artifacts": {
              "answer": "未找到相关数据：在已入库的数据集中没有检索到与问题匹配的数据。",
              "sql": "SELECT 1", "rows": []},
              "meta": {"no_data": True}}},
          "verdict": "wrong"}
-    assert attribute_failure(q) == "检索失败"
+    assert attribute_failure(q) == "空结果闸门"
 
 
 def test_attribute_sql_gen_failed():

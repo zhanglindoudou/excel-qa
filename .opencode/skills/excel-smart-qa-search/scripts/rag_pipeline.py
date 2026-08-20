@@ -782,11 +782,13 @@ SQL_SYSTEM_PROMPT = (
     "   正确写法示例：完成率 = (SELECT SUM(实际列) FROM 明细表 WHERE 条件) "
     "/ (SELECT SUM(目标列) FROM 目标表 WHERE 条件)，分母不得来自 JOIN 后的重复行。\n"
     "15. **带单位数值列（重要）**：说明书字段说明标注「带单位数值列」的字段"
-    "（值形如 '30度'/'10万'/'3分'/'19岁'，单位是列内值的一部分），"
+    "（值形如 '30度'/'10万'/'3分'/'500米'，单位是列内值的一部分），"
     "对该列做数值比较（>、<、>=、<=）或数值聚合（SUM/AVG/MAX/MIN）前，"
-    "必须用 CAST(REPLACE(列名, '单位', '') AS NUMERIC) 剥离单位后再比较/聚合，"
-    "禁止直接对原值比较/聚合（'30度' > 30 在 PG 中按 varchar 比较必然错误）。"
-    "参考说明书标注的单位与示例值。\n"
+    "必须用 CAST(REGEXP_REPLACE(列名, '[^0-9.\\-]', '', 'g') AS NUMERIC) "
+    "剥离全部非数字字符后再比较/聚合（容忍单位变体：米/千米/公里、分/分钟、"
+    "度/摄氏度 等），禁止直接对原值比较/聚合（'30度' > 30 在 PG 中按 varchar "
+    "比较必然错误），也禁止用 REPLACE 只剥单个单位名（'500米' 剥 '公里' "
+    "剥不干净会导致 cast 失败）。\n"
     "16. **否定语义（重要）**：问题含「不属于/不在/除…外/没有/未/不含」等否定表达时，"
     "SQL 必须用 NOT IN / NOT EXISTS / NOT LIKE（按上下文选合适者），禁止写成 IN / EXISTS。"
     "双重否定要逐层保留：如「不属于动物园超过5个的城市」= 城市 NOT IN (动物园数>5 的城市集合)，"
@@ -1222,7 +1224,9 @@ def regenerate_sql_with_error(question, spec_content, sql, error, task_id,
         f"关键字缺失等），保持查询意图完全不变，重新生成。只输出 SQL。\n"
         f"若错误信息含类型相关提示（如 operator does not exist / character varying / "
         f"cannot be cast），优先检查：是否存在「带单位文本列」（值如 '30度'/'10万'）"
-        f"未剥离单位就被数值比较或聚合——需改为 CAST(REPLACE(列名, '单位', '') AS NUMERIC) 后再比较/聚合。"
+        f"未剥离单位就被数值比较或聚合——需改为 "
+        f"CAST(REGEXP_REPLACE(列名, '[^0-9.\\-]', '', 'g') AS NUMERIC) 后再比较/聚合"
+        f"（用正则剥全部非数字字符，容忍单位变体，勿用 REPLACE 只剥单个单位名）。"
     )
     logger.debug("执行失败重试 prompt（节选）: %s...", retry_prompt[:500])
     try:

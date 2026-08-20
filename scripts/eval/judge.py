@@ -111,14 +111,15 @@ def attribute_failure(q: dict) -> str:
     answer = str(artifacts.get("answer") or "")
     sql = artifacts.get("sql") or ""
     rows = artifacts.get("rows") or []
-    # 2. 检索失败：error 含「无相关命中」/answer 含「没有检索到与问题匹配的数据」；
-    #    或 SQL 为空且 no_data
-    err_text = " ".join(str(x or "") for x in
-                        (meta.get("error"), info.get("error"), ask.get("error")))
-    if any(m in answer or m in err_text for m in RETRIEVAL_MISS_MARKS):
-        return "检索失败"
-    if meta.get("no_data") and not (sql or "").strip():
-        return "检索失败"
+    # 2. 检索失败：仅当 SQL 为空（检索 0 候选 → 无 best → 无法生成 SQL）
+    #    才是真检索失败；有 SQL 的 no_data /「没有检索到」文案是执行空结果
+    #    （多数据集路径文案与检索失败共用，已由 ask_service 文案区分）
+    if not (sql or "").strip():
+        err_text = " ".join(str(x or "") for x in
+                            (meta.get("error"), info.get("error"), ask.get("error")))
+        if meta.get("no_data") or any(m in answer or m in err_text
+                                      for m in RETRIEVAL_MISS_MARKS):
+            return "检索失败"
     # 3. SQL 生成失败：语义告警或重试仍失败，且无结果
     if (meta.get("sql_semantic_warning") or meta.get("sql_retried_error")) and not rows:
         return "SQL 生成失败"

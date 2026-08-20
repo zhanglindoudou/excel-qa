@@ -266,8 +266,8 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
 
             if not all_results:
                 store.update(task_id, stage="done", status="success",
-                             meta={"no_data": True},
-                             artifacts={"answer": "未找到相关数据：在已入库的数据集中没有检索到与问题匹配的数据。",
+                             meta={"no_data": True, "no_data_reason": "多数据集查询全部失败"},
+                             artifacts={"answer": "未找到相关数据：查询未能执行（涉及多个数据集，查询均失败）。",
                                         "sql": "", "columns": [], "rows": [],
                                         "source_excel": "", "topic": "", "dataset_id": ""})
                 return
