@@ -1093,7 +1093,7 @@ async def run_ingest(task_id: str, dataset_id: str, dataset_name: str,
         struct = json.load(open(structure, encoding="utf-8"))
         a1_schema = os.path.join(skill, "templates", "schema_analysis1.json")
         a1_prompt = build_analysis_prompt(template, struct) + dataset_ctx + _build_schema_structure_hint(a1_schema) + _ANALYSIS1_EXTRA_RULES + _JSON_INSTRUCTION
-        a1_text = chat("你是企业级数据分析专家", a1_prompt, json_mode=True, max_tokens=32000)
+        a1_text = chat("你是企业级数据分析专家", a1_prompt, json_mode=True, max_tokens=32000, temperature=0.1)
         open(a1, "w", encoding="utf-8").write(_strip_markdown_fences(a1_text))
         # 容错：补全 LLM 输出中可程序化修复的缺漏（如 数据处理方案[].参数 缺 字段/说明）
         _repair_analysis1(a1)
@@ -1465,7 +1465,7 @@ async def _fix_loop(skill, structure, target, label, store, task_id,
                                    a1_path=a1_path, extra_rules=extra_prompt_rules,
                                    schema_path=schema_path)
         # 大文件（如完整的 analysis2.json 可超 60KB）需要足够 max_tokens
-        fixed = chat("你是数据建模专家", prompt, json_mode=True, max_tokens=32000)
+        fixed = chat("你是数据建模专家", prompt, json_mode=True, max_tokens=32000, temperature=0.1)
         open(target, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
         store.update(task_id, meta={"fix_rounds": round_no})
 
@@ -1583,7 +1583,7 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id,
         if p == "schema" and _hier_blocks:
             user_prompt += "\n\n" + "\n".join(_hier_blocks)
 
-        text = chat("你是数据知识资产生成专家", user_prompt, json_mode=True)
+        text = chat("你是数据知识资产生成专家", user_prompt, json_mode=True, temperature=0.1)
         open(part_file, "w", encoding="utf-8").write(_strip_markdown_fences(text))
 
         # 校验 + 修正循环（本 part 通过后才进入下一个 part）
@@ -1631,7 +1631,7 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id,
             if p == "schema" and _hier_blocks:
                 fix_prompt += "\n\n" + "\n".join(_hier_blocks)
             fix_prompt += _ANALYSIS2_TABLE_RULES
-            fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
+            fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True, temperature=0.1)
             open(part_file, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
             # 心跳：part 级修正轮次也刷新 updated_at，避免长任务被僵尸清扫误判
             store.update(task_id, meta={"fix_rounds": round_no, "part": p})
@@ -1714,7 +1714,7 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id,
                                        [out], a1_path=a1,
                                        extra_rules=(dataset_ctx + field_context +
                                                     _build_schema_structure_hint(a2_schema_path)))
-        fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
+        fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True, temperature=0.1)
         open(fields_part_file, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
     else:
         # opencode 兜底：诊断 merge 失败根因，修正 fields part 后重试 merge
@@ -1744,7 +1744,7 @@ async def _run_analysis2(skill, work, structure, a1, store, task_id,
         fix_prompt = _build_fix_prompt(skill, structure, a2_path, schema_errors,
                                        a1_path=a1, schema_path=a2_schema)
         fix_prompt += dataset_ctx  # 双字段上下文：uuid（程序标识）+ 中文名（展示名）
-        fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True)
+        fixed = chat("你是数据知识资产生成专家", fix_prompt, json_mode=True, temperature=0.1)
         open(a2_path, "w", encoding="utf-8").write(_strip_markdown_fences(fixed))
     else:
         # opencode 兜底：深度诊断 jsonschema 结构问题
