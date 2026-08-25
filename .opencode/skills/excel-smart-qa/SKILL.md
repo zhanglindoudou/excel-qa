@@ -17,7 +17,7 @@ description: 将 Excel（.xlsx/.xls）转换为标准化数据知识资产（数
 - **输出**：每个 Excel 独立产出至 `data/knowledge-assets/<uuid>/`：
   - `database-spec.md`：数据库说明书（人读版）
   - `database_metadata.json`：数据库说明书（LLM 版，与 md 同源一致）
-  - `database_schema.json`：建表定义（`CREATE TABLE IF NOT EXISTS`，支持表不存在则创建）+ 源列↔库字段↔类型/单位/清洗映射
+  - `database_schema.json`：建表定义（`CREATE TABLE IF NOT EXISTS`，支持表不存在则创建）+ 源列↔库字段↔类型/单位/清洗映射（**降级模式下不产出**——见「阶段四 · 降级模式」）
   - `assets-index.json`：来源 Excel ↔ Chunk ↔ 说明书 ↔ schema 对应关系索引
   - `chunks/<topic>/chunk.json`：检索 Chunk（仅 JSON，含来源 Excel 与关联说明书元数据）
   - `校验报告.md`、`处理报告.md`
@@ -85,7 +85,9 @@ python -m scripts.validate_logical --structure work/<uuid>/结构描述.json --a
 
 ### 阶段四：LLM 分析2 子工作流（4 步，会话模型 → 程序渲染）
 
-读取确认后的 `结构描述.json` + `analysis1.json`，按 **4 步子工作流** 推进（每步 LLM 小输出 + 程序校验 + 修正循环 ≤3）：
+读取确认后的 `结构描述.json` + `analysis1.json`，按 **4 步子工作流** 推进（每步 LLM 小输出 + 程序校验 + 修正循环 ≤3）。
+
+**依赖关系**：A→B→C 串行（B 依赖 A 的表清单、C 依赖 B 的字段信息）；**Step D（检索 Chunk）仅依赖结构描述与分析1，与 A/B/C 产出无依赖，可与 C 并行或先行**（其 prompt 输入注入段只引用这两个文件）。C 修正耗尽时流水线**不终止**，进入降级模式继续产出其余资产（见下文）。
 
 **Step A：说明书·结构骨架**
 ```bash
@@ -106,10 +108,11 @@ python -m scripts.validate_analysis2_parts --part schema --data work/<uuid>/anal
 ```bash
 python -m scripts.validate_analysis2_parts --part chunks --data work/<uuid>/analysis2-chunks-part.json --structure work/<uuid>/结构描述.json --analysis1 work/<uuid>/analysis1.json
 ```
+> D 不依赖 A/B/C 产物，C 失败不影响 D。
 
-每步流程：加载对应子 prompt（`prompts/分析2.结构骨架.prompt.md` / `分析2.字段细节.prompt.md` / `分析2.schema.prompt.md` / `分析2.chunk.prompt.md`）→ 会话模型写入 part 文件 → 程序校验 → 有 error 加载 `修正.prompt.md` 重写整个 part → 重新校验（**≤3 轮**）。前序步骤未通过不得进入下一步。
+每步流程：加载对应子 prompt（`prompts/分析2.结构骨架.prompt.md` / `分析2.字段细节.prompt.md` / `分析2.schema.prompt.md` / `分析2.chunk.prompt.md`）→ 会话模型写入 part 文件 → 程序校验 → 有 error 加载 `修正.prompt.md` 重写整个 part → 重新校验（**≤3 轮**）。**A→B→C 串行门禁：前序未通过不得进入下一步；Step D 独立，不阻塞。**
 
-> part 文件统一命名 `analysis2-<part>-part.json`（与 `结构描述.json` 同目录）。四步全部完成后可一次校验：
+> part 文件统一命名 `analysis2-<part>-part.json`（与 `结构描述.json` 同目录）。四步全部完成后可一次校验（**降级模式下不要跑 `--all`**——schema part 必然失败，改用 `--part` 分别校验存活 part）：
 
 ```bash
 python -m scripts.validate_analysis2_parts --all --structure work/<uuid>/结构描述.json --analysis1 work/<uuid>/analysis1.json
@@ -119,6 +122,17 @@ python -m scripts.validate_analysis2_parts --all --structure work/<uuid>/结构�
 ```bash
 python -m scripts.merge_analysis2 --structure work/<uuid>/analysis2-structure-part.json --fields work/<uuid>/analysis2-fields-part.json --schema work/<uuid>/analysis2-schema-part.json --chunks work/<uuid>/analysis2-chunks-part.json --name <uuid> --dataset-name <展示名> --out work/<uuid>/analysis2.json
 ```
+
+### 降级模式（Step C 失败不终止流水线）
+
+- **触发**：Step C（schema/入库材料）校验 3 轮耗尽仍未通过。流水线**不终止**：继续完成 Step D → 合并 → 渲染 → 校验，仅缺 schema 类资产。
+- **合并**（降级合并，产物无「数据库schema与入库材料」键，处理说明标注降级）：
+  ```bash
+  python -m scripts.merge_analysis2 --structure work/<uuid>/analysis2-structure-part.json --fields work/<uuid>/analysis2-fields-part.json --chunks work/<uuid>/analysis2-chunks-part.json --name <uuid> --dataset-name <展示名> --skip-schema --out work/<uuid>/analysis2.json
+  ```
+- **渲染/校验自动识别降级**（无需额外参数）：不产出 `database_schema.json`、`assets-index.json` 无 schema 条目、处理报告/校验报告标注「降级模式」并跳过表关系/schema 一致性校验项（说明书/字段/指标/Chunk 校验不减弱）。
+- **不可用能力**：入库（load_to_db）、落地（materialize）、向量化（vectorize_chunks）均依赖 `database_schema.json`，**降级数据集禁止执行**。
+- **恢复路径**（复用原 uuid，断点续跑语义）：人工修复 `analysis2-schema-part.json` → `--part schema` 校验通过 → 全量合并（去掉 `--skip-schema`）→ `render_assets`（覆盖写自动补出 `database_schema.json` 并刷新处理报告）→ `validate_assets` → 可选入库/落地/向量化。
 
 **程序渲染**（生成 6+N 资产，断点续跑）：
 ```bash
@@ -132,12 +146,13 @@ python -m scripts.validate_assets --structure work/<uuid>/结构描述.json --an
 ```
 
 - 校验项：字段真实存在、指标/维度来源、表关系一致、Chunk 与说明书一致、Chunk 纯净性（不含 schema 细节）。
+- 降级数据集（analysis2 无 schema 键）：跳过表关系/schema 一致性校验项，校验报告标注「降级模式」；说明书字段/指标/Chunk 校验不减弱。
 - 有 error → 加载 `prompts/修正.prompt.md` 注入错误清单 → 会话模型重写 analysis2 对应部分（仅修正错误，上限 N 轮）→ 重渲染。
 - 通过后输出最终 `校验报告.md` 与 `处理报告.md`。
 
 ### 入库（可选，程序确定性执行，无 LLM）
 
-按 `database_schema.json` 建表 + 从 Excel 读数据入库（示例 SQLite；换 PostgreSQL 改连接即可）：
+按 `database_schema.json` 建表 + 从 Excel 读数据入库（示例 SQLite；换 PostgreSQL 改连接即可）。**降级数据集（缺 `database_schema.json`）不可执行本步骤**：
 
 ```bash
 python -m scripts.load_to_db --schema data/knowledge-assets/<uuid>/database_schema.json --excel <xlsx> --db <output.db>
@@ -148,7 +163,7 @@ python -m scripts.load_to_db --schema data/knowledge-assets/<uuid>/database_sche
 
 ### 落地（可选，程序确定性执行，无 LLM）
 
-将知识资产落地到本地环境（PostgreSQL 独立库 excel_qa + MinIO）：
+将知识资产落地到本地环境（PostgreSQL 独立库 excel_qa + MinIO）。**降级数据集（缺 `database_schema.json`）不可执行本步骤**：
 
 ```bash
 # 一键落地（推荐）：入库 → MinIO 上传 → 关联关系保存（连接信息读 config.json）
@@ -179,7 +194,7 @@ docker exec wenshu-postgres psql -U wenshu -d excel_qa -c "SELECT count(*) FROM 
 
 ### 向量化入库（可选，程序确定性执行，无 LLM）
 
-将 Chunk 资产向量化入 pgvector（excel_qa 库 `asset_chunk_vectors` 表，每行自带关联快照：业务表名 + MinIO 对象路径 + 来源 Excel）：
+将 Chunk 资产向量化入 pgvector（excel_qa 库 `asset_chunk_vectors` 表，每行自带关联快照：业务表名 + MinIO 对象路径 + 来源 Excel）。**降级数据集（缺 `database_schema.json`）不可执行本步骤**：
 
 ```bash
 # 向量化入库（embedding 服务默认 http://localhost:8006，模型 bge-m3，768 维，读 config.json）
@@ -195,7 +210,7 @@ python -m scripts.vectorize_chunks --dataset <uuid>
 
 1. **触发**：会话中提及「Excel 问数 / 数据知识资产 / Excel 说明书」等触发词时应用本 Skill。
 2. **断点续跑**：任一阶段产物已存在即跳过；重新执行不会重复生成。
-3. **修正轮次**：阶段三/五各上限 N 轮，超限输出失败状态与错误清单，需人工介入。
+3. **修正轮次**：阶段三/五各上限 N 轮，超限输出失败状态与错误清单，需人工介入。阶段四 Step C 超限走**降级模式**（见阶段四），不终止流水线；恢复补全后重渲染自动覆盖 `database_schema.json` 并刷新处理报告。
 4. **调参入口**：`prompts/` 下三个提示词各自独立成文件，可单独调整；`templates/` 下为返回 JSON Schema 与渲染模板。
 5. **范围边界**：本 Skill 生成知识资产（说明书/Chunk/schema/索引/报告）并入库落地（PostgreSQL/MinIO + pgvector 向量化）；向量检索（CLI/HTTP）与问答在独立 Skill `excel-smart-qa-search`；Text-to-SQL 为后续工作。
 6. **质量回归**：`python -m pytest tests/` 覆盖解析/校验/渲染/入库全流程；检索相关测试与样例资产命中率验证已随检索代码迁移至 `excel-smart-qa-search`。

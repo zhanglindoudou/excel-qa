@@ -27,15 +27,24 @@ from datetime import datetime
 from scripts import common, db_utils
 from scripts.validate_logical import corrected_total_rows
 
-# 输出资产清单（断点续跑判定）
-ASSET_FILES = [
-    "database-spec.md",
-    "database_metadata.json",
-    "database_schema.json",
-    "assets-index.json",
-    "校验报告.md",
-    "处理报告.md",
-]
+# 输出资产清单（断点续跑判定锚点；降级模式缺 database_schema.json）
+def asset_files(degraded=False):
+    files = [
+        "database-spec.md",
+        "database_metadata.json",
+        "database_schema.json",
+        "assets-index.json",
+        "校验报告.md",
+        "处理报告.md",
+    ]
+    if degraded:
+        files.remove("database_schema.json")
+    return files
+
+
+#: 处理报告降级标记（写入与 marker 对比共用，防文案漂移——恢复补全后报告
+#: 靠「标记与当前降级状态不符」判断刷新，否则「文件存在即跳过」会留下旧报告）
+DEGRADED_REPORT_MARKER = "降级模式"
 
 TEMPLATE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "templates")
 
@@ -491,14 +500,15 @@ def _render_index(analysis2, source_excel, name, dataset_name=None):
 
     name: 数据集内部标识（uuid）——dataset_id（顶层与每个 chunk）用它；
     dataset_name: 中文展示名——「数据集」字段用它（缺省回退为 name）。
+    降级产物（无 schema 键）不输出 schema 条目，并在说明中标注。
     """
-    return {
+    degraded = common.is_analysis2_degraded(analysis2)
+    index = {
         "dataset_id": name,
         "数据集": dataset_name or name,
         "来源Excel": source_excel,
         "说明书": "database-spec.md",
         "说明书LLM版": "database_metadata.json",
-        "schema": "database_schema.json",
         "chunks": [
             {"topic": c["topic"], "标题": c["标题"], "文件": f"chunks/{c['topic']}/chunk.json",
              "dataset_id": name}
@@ -506,6 +516,11 @@ def _render_index(analysis2, source_excel, name, dataset_name=None):
         ],
         "说明": "将来可基于此索引将各材料入库或写入向量库。",
     }
+    if not degraded:
+        index["schema"] = "database_schema.json"
+    else:
+        index["说明"] += "（降级模式：缺 database_schema.json，本数据集不可入库/落地）"
+    return index
 
 
 def _clean_chunk_meta(chunk, source_excel):
@@ -559,7 +574,9 @@ def render(structure, analysis1, analysis2, output_dir, name, dataset_name=None)
                                        annotations=field_annotations,
                                        dataset_name=display_name, dataset_id=name)
     metadata = analysis2["数据库说明书"]
-    cleaning_rules = _cleaning_rules_map(analysis2)
+    # 降级模式（analysis2 无 schema 键，步骤C失败跳过）：不产出 database_schema.json，
+    # 说明书/索引/Chunk 照常渲染；入库/落地/向量化因缺文件不可用（SKILL 层面禁止）
+    degraded = common.is_analysis2_degraded(analysis2)
     # 层级段（I3 多层级 list 化）：全部含 hierarchy 的 sheet 逐个嵌入为列表元素
     # （seq_col/sheet/两表名/rows/sum_check/data_start_row）；无层级 sheet 输出
     # hierarchy=None → 不输出该键（向后兼容）。
@@ -581,39 +598,46 @@ def render(structure, analysis1, analysis2, output_dir, name, dataset_name=None)
     # 说明书追加「层级结构」章节（spec §5.4）；非层级表 hierarchy=None 不追加
     if hierarchy is not None:
         spec_md += "\n\n" + _render_hierarchy_section(hierarchy)
-    schema = _render_database_schema(analysis2, display_name, cleaning_rules,
-                                     hierarchy=hierarchy)
-    # 派生标记注入：层级表列的「派生」键只存在于结构描述草案（分析2 模板无此键，
-    # LLM 输出不带），load_postgres 靠它识别 id/level/parent/path 派生列——
-    # 渲染产物必须从草案补齐，否则装载时「层级表未知列」（生产实测）。
-    if hierarchy is not None:
-        draft_by_table = {}
-        for sheet in structure.get("sheets", []):
-            h = sheet.get("hierarchy")
-            if not h:
-                continue
-            d = h["draft"]
-            draft_by_table[d["groups_table"]] = {
-                c["字段名"]: c.get("派生") for c in d["groups_columns"]}
-            draft_by_table[d["detail_table"]] = {
-                c["字段名"]: c.get("派生") for c in d["detail_columns"]}
-        for t in schema["tables"]:
-            der_map = draft_by_table.get(t["表名"])
-            if not der_map:
-                continue
-            for c in t["columns"]:
-                der = der_map.get(c["字段名"])
-                if der:
-                    c["派生"] = der
+    schema = None
+    if not degraded:
+        # schema 渲染（含清洗规则映射）整体守卫：_render_database_schema 的返回值
+        # 被下方派生标记注入与 assets dict 多处消费，单守卫覆盖全部消费点
+        cleaning_rules = _cleaning_rules_map(analysis2)
+        schema = _render_database_schema(analysis2, display_name, cleaning_rules,
+                                         hierarchy=hierarchy)
+        # 派生标记注入：层级表列的「派生」键只存在于结构描述草案（分析2 模板无此键，
+        # LLM 输出不带），load_postgres 靠它识别 id/level/parent/path 派生列——
+        # 渲染产物必须从草案补齐，否则装载时「层级表未知列」（生产实测）。
+        if hierarchy is not None:
+            draft_by_table = {}
+            for sheet in structure.get("sheets", []):
+                h = sheet.get("hierarchy")
+                if not h:
+                    continue
+                d = h["draft"]
+                draft_by_table[d["groups_table"]] = {
+                    c["字段名"]: c.get("派生") for c in d["groups_columns"]}
+                draft_by_table[d["detail_table"]] = {
+                    c["字段名"]: c.get("派生") for c in d["detail_columns"]}
+            for t in schema["tables"]:
+                der_map = draft_by_table.get(t["表名"])
+                if not der_map:
+                    continue
+                for c in t["columns"]:
+                    der = der_map.get(c["字段名"])
+                    if der:
+                        c["派生"] = der
     index = _render_index(analysis2, source_excel, name, display_name)
 
-    # 资产文件总是覆盖写入（确定性渲染，analysis2 修正后必须同步）
+    # 资产文件总是覆盖写入（确定性渲染，analysis2 修正后必须同步）；
+    # 降级模式不产出 database_schema.json（schema=None）
     assets = {
         "database-spec.md": spec_md,
         "database_metadata.json": json.dumps(metadata, ensure_ascii=False, indent=2),
-        "database_schema.json": json.dumps(schema, ensure_ascii=False, indent=2),
         "assets-index.json": json.dumps(index, ensure_ascii=False, indent=2),
     }
+    if not degraded:
+        assets["database_schema.json"] = json.dumps(schema, ensure_ascii=False, indent=2)
     for fname, content in assets.items():
         path = os.path.join(out_root, fname)
         with open(path, "w", encoding="utf-8") as f:
@@ -645,20 +669,33 @@ def render(structure, analysis1, analysis2, output_dir, name, dataset_name=None)
     else:
         print("已存在，跳过: 校验报告.md")
 
-    # 处理报告
+    # 处理报告：文件不存在或「降级标记与当前降级状态不符」时覆盖写——
+    # 恢复补全（降级→全量）后旧报告仍声称降级会误导，靠 marker 对比自动刷新
     pr_path = os.path.join(out_root, "处理报告.md")
+    report = render_processing_report(structure, analysis1, analysis2, display_name,
+                                      degraded=degraded)
     if not os.path.exists(pr_path):
-        report = render_processing_report(structure, analysis1, analysis2, display_name)
         with open(pr_path, "w", encoding="utf-8") as f:
             f.write(report)
     else:
-        print("已存在，跳过: 处理报告.md")
+        with open(pr_path, encoding="utf-8") as f:
+            existing = f.read()
+        if (DEGRADED_REPORT_MARKER in existing) != degraded:
+            with open(pr_path, "w", encoding="utf-8") as f:
+                f.write(report)
+            print("处理报告.md 降级状态变化，已覆盖刷新")
+        else:
+            print("已存在，跳过: 处理报告.md")
 
     return {"数据库说明书": metadata}
 
 
-def render_processing_report(structure, analysis1, analysis2, dataset_name, validation_ok=True, rounds=0):
-    """处理报告.md：输入、阶段、修正轮次、资产清单、断点续跑状态。"""
+def render_processing_report(structure, analysis1, analysis2, dataset_name, validation_ok=True, rounds=0, degraded=False):
+    """处理报告.md：输入、阶段、修正轮次、资产清单、断点续跑状态。
+
+    degraded=True（降级模式，analysis2 无 schema 键）时标注缺 database_schema.json
+    与修复路径——marker 与 render() 的刷新判定共用。
+    """
     chunks = len(analysis2["检索Chunk"])
     lines = [
         "# 处理报告",
@@ -675,7 +712,13 @@ def render_processing_report(structure, analysis1, analysis2, dataset_name, vali
         "",
         "- database-spec.md（说明书人读版）",
         "- database_metadata.json（说明书 LLM 版）",
-        "- database_schema.json（建表定义 + 入库材料）",
+    ]
+    if degraded:
+        lines.append(f"- database_schema.json（{DEGRADED_REPORT_MARKER}：未生成——步骤C未通过校验；"
+                     "缺此文件则入库/落地/向量化不可用）")
+    else:
+        lines.append("- database_schema.json（建表定义 + 入库材料）")
+    lines += [
         "- assets-index.json（对应关系索引）",
         f"- chunks/（{chunks} 个检索 Chunk）",
         "- 校验报告.md",
@@ -686,6 +729,12 @@ def render_processing_report(structure, analysis1, analysis2, dataset_name, vali
         "- 全部产物为程序确定性渲染，未引入结构描述与分析结果之外的信息。",
         "",
     ]
+    if degraded:
+        lines += [
+            f"- {DEGRADED_REPORT_MARKER}：分析2 步骤C（schema/入库材料）修正耗尽被跳过；"
+            "修复路径：重跑步骤C → 全量合并 → 重渲染（覆盖写）→ 重校验。",
+            "",
+        ]
     return "\n".join(lines)
 
 

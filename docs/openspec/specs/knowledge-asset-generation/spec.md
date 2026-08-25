@@ -101,6 +101,10 @@
 - **WHEN** 知识资产生成完成
 - **THEN** 输出 `database_schema.json`，含每张表的建表定义与源列↔库字段映射，与最终逻辑模型一致
 
+#### Scenario: 降级模式豁免（步骤C失败）
+- **WHEN** Step C（schema/入库材料）修正循环耗尽仍未通过
+- **THEN** 系统 SHALL NOT 输出 `database_schema.json`，SHALL 在资产索引与处理/校验报告中标注缺失，SHALL 禁止在降级数据集上执行入库/落地/向量化；恢复路径为重跑 Step C → 全量合并 → 重渲染
+
 #### Scenario: 导入时表不存在则创建
 - **WHEN** 后续入库程序依据 `database_schema.json` 向数据库导入数据
 - **THEN** 对目标数据库中不存在的表，程序可按该 schema 的建表定义先创建表再导入数据
@@ -135,7 +139,7 @@
 - **THEN** 处理报告的总行数等于修正后的有效数据行数（如 49 而非含残留行的 51）
 
 ### Requirement: 分析2 子工作流拆分
-系统 SHALL 将 LLM 第二次分析从单次整体生成拆分为程序编排的多步子工作流，覆盖说明书 11 章节、schema/入库材料与检索 Chunk 的全部内容：Step A 说明书·结构骨架（整体说明/表清单与粒度/表关系/字段分类/统计口径/特殊数据处理）→ Step B 说明书·字段细节（字段说明与用户说法映射/指标计算规则/时间字段/业务词映射/SQL生成规则）→ Step C schema/入库材料 → Step D 检索 Chunk。每步由 LLM 生成较小的结构化输出，经程序校验与修正循环（上限 3 轮）通过后进入下一步。
+系统 SHALL 将 LLM 第二次分析从单次整体生成拆分为程序编排的多步子工作流，覆盖说明书 11 章节、schema/入库材料与检索 Chunk 的全部内容：Step A 说明书·结构骨架（整体说明/表清单与粒度/表关系/字段分类/统计口径/特殊数据处理）→ Step B 说明书·字段细节（字段说明与用户说法映射/指标计算规则/时间字段/业务词映射/SQL生成规则）→ Step C schema/入库材料 → Step D 检索 Chunk。Step D 仅依赖基础输入（结构描述与分析1 中的业务实体信息），与 A/B/C 产出无依赖。每步由 LLM 生成较小的结构化输出，经程序校验与修正循环（上限 3 轮）通过后进入下一步（Step D 不依赖前序产出，可与 C 并行或先行）。
 
 #### Scenario: 大 Excel 分步生成
 - **WHEN** Excel 包含多 Sheet、多表或大量字段，单次整体生成超出模型稳定输出区间
@@ -150,18 +154,26 @@
 - **THEN** 说明书 11 章节全部由 Step A 与 Step B 覆盖，无遗漏章节
 
 ### Requirement: 子步骤顺序与依赖
-系统 SHALL 按依赖顺序执行子工作流：Step A 说明书结构骨架 → Step B 说明书字段细节（依赖结构骨架确定的表清单）→ Step C schema/入库材料（依赖字段信息）→ Step D 检索 Chunk（依赖业务实体信息）；前序步骤未通过校验时不得进入后续步骤。
+系统 SHALL 按依赖顺序执行子工作流：Step A 说明书结构骨架 → Step B 说明书字段细节（依赖结构骨架确定的表清单）→ Step C schema/入库材料（依赖字段信息）；A→B→C 前序步骤未通过校验时不得进入后续步骤。Step D 检索 Chunk 仅依赖基础输入（结构描述与分析1 中的业务实体信息），不依赖 A/B/C 产出，可并行或先行执行。Step C 修正循环耗尽时系统 SHALL 进入降级模式而非终止流水线：其余子步骤与合并/渲染/校验继续执行，降级状态 SHALL 在产物与报告中标注。
 
 #### Scenario: 依赖顺序保证
 - **WHEN** Step A 存在 error 级问题
-- **THEN** 后续 Step B/C/D 不执行，先修正 Step A
+- **THEN** 后续 Step B/C 不执行，先修正 Step A
+
+#### Scenario: 降级模式触发（步骤C失败）
+- **WHEN** Step C 修正循环耗尽仍未通过校验
+- **THEN** 系统进入降级模式：Step D 与合并/渲染/校验继续执行，产物缺 schema 键与 `database_schema.json`，处理报告与校验报告标注降级状态
 
 ### Requirement: 合并产物一致性
-系统 SHALL 将各子步骤产物合并为 analysis2.json，其结构与单次整体生成的产物完全一致（数据库说明书/检索Chunk/数据库schema与入库材料/处理说明四部分），使下游渲染与一致性校验无需变更。处理说明可由合并脚本自动生成，无需 LLM 单独输出。
+系统 SHALL 将各子步骤产物合并为 analysis2.json，其结构与单次整体生成的产物完全一致（数据库说明书/检索Chunk/数据库schema与入库材料/处理说明四部分），使下游渲染与一致性校验无需变更。处理说明可由合并脚本自动生成，无需 LLM 单独输出。降级模式（Step C 失败跳过）下合并产物 SHALL NOT 含「数据库schema与入库材料」键，SHALL 跳过完整 jsonschema 自检改用轻量章节校验（说明书章节齐全 + 检索Chunk 存在），处理说明 SHALL 标注降级状态与恢复路径。
 
 #### Scenario: 合并产物结构不变
 - **WHEN** 子工作流完成并合并
 - **THEN** 合并后的 analysis2.json 通过 schema_analysis2.json 校验，结构与既有一致
+
+#### Scenario: 降级合并产物豁免
+- **WHEN** Step C 失败进入降级模式
+- **THEN** 合并产物不含「数据库schema与入库材料」键，跳过完整 jsonschema 自检，处理说明标注降级状态
 
 #### Scenario: 处理说明自动生成
 - **WHEN** 合并脚本生成 analysis2.json

@@ -18,6 +18,17 @@ def save_json(obj, path):
         json.dump(obj, f, ensure_ascii=False, indent=2)
 
 
+#: 降级模式的唯一权威判定：analysis2.json 缺失「数据库schema与入库材料」键
+#: （步骤C/schema part 失败跳过）即为降级产物。merge/render/validate 共用，
+#: 防止降级标志在交接物间漂移。
+SCHEMA_KEY = "数据库schema与入库材料"
+
+
+def is_analysis2_degraded(analysis2):
+    """analysis2 是否为降级产物（无 schema 键）。键存在但为空 dict 不算降级。"""
+    return SCHEMA_KEY not in analysis2
+
+
 class DatasetDir:
     """数据集工作目录：管理某数据集在 work/ 下的中间产物路径。"""
 

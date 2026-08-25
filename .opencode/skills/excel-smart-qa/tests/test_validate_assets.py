@@ -55,7 +55,9 @@ def _analysis2():
                 {"表名": "运量表", "字段名": "运量", "字段说明": "货物运量", "用户说法": ["运量"], "单位": "万吨"},
             ],
             "表关系": [],
-            "指标计算规则": [{"指标名": "总运量", "计算规则": "SUM(运量)", "涉及字段": ["运量"]}],
+            "指标计算规则": [{"指标名": "总运量", "计算规则": "SUM(运量)",
+                             "说明": "统计周期：月度；统计范围：全部地区；单位：万吨",
+                             "涉及字段": ["运量"]}],
             "字段分类": [{"字段名": "地区", "分类": "维度"}, {"字段名": "运量", "分类": "度量"}],
             "统计口径": [{"口径名": "月度", "说明": "按月汇总"}],
             "特殊数据处理": [{"说明": "无"}],
@@ -170,6 +172,57 @@ def test_render_final_report(tmp_path):
 
 def test_max_rounds_constant():
     assert validate_assets.MAX_ASSET_CORRECTION_ROUNDS == 3
+
+
+def _analysis2_degraded():
+    """降级产物：深拷贝 _analysis2() 后移除 schema 键（步骤C失败跳过的形态）。"""
+    import copy
+    a2 = copy.deepcopy(_analysis2())
+    a2.pop("数据库schema与入库材料")
+    return a2
+
+
+def test_validate_degraded_no_crash():
+    """降级产物（无 schema 键）+ 表关系引用不存在表 → 不抛异常、RELATION 校验跳过。"""
+    a2 = _analysis2_degraded()
+    a2["数据库说明书"]["表关系"] = [{"表名": "运量表", "关联表": "维度表", "关联方式": "1:N", "说明": "x"}]
+    errors = _errors(analysis2=a2)
+    assert errors == [], f"降级模式应跳过表关系校验: {[e['message'] for e in errors]}"
+
+
+def test_validate_degraded_hierarchy_skips_hier_errors():
+    """层级数据集降级时 draft_errors 必须跳过（空 tables 会误报 HIER_* 错误）。"""
+    import copy
+    structure = copy.deepcopy(_structure())
+    structure["sheets"] = [
+        {"name": "S1", "columns": [], "data_range": {"start_row": 2, "end_row": 3},
+         "hierarchy": {"draft": {"groups_table": "S1_groups", "detail_table": "S1",
+                                 "groups_columns": [], "detail_columns": []}}},
+    ]
+    errors = _errors(structure=structure, analysis2=_analysis2_degraded())
+    hier = [e for e in errors if e["code"].startswith("HIER")]
+    assert hier == [], f"降级模式不应报 HIER 错误: {[e['message'] for e in hier]}"
+
+
+def test_validate_degraded_report_marks():
+    errors = _errors(analysis2=_analysis2_degraded())
+    report = validate_assets.render_final_report(_structure(), _analysis2_degraded(), errors)
+    assert "降级模式" in report
+    assert "database_schema.json" in report
+    # 非降级对照不含降级字样
+    normal = validate_assets.render_final_report(_structure(), _analysis2(), [])
+    assert "降级模式" not in normal
+
+
+def test_validate_degraded_keeps_other_checks():
+    """降级只跳过表关系/schema 校验，说明书字段/指标校验强度不减。"""
+    a2 = _analysis2_degraded()
+    a2["数据库说明书"]["字段说明与用户说法映射"].append(
+        {"表名": "运量表", "字段名": "幽灵字段", "字段说明": "不存在", "用户说法": [], "单位": None}
+    )
+    errors = _errors(analysis2=a2)
+    assert any("幽灵字段" in m and "不存在" in m for m in _msgs(errors)), \
+        "降级模式仍应校验字段存在性"
 
 
 def test_hierarchy_errors_not_duplicated_per_sheet():
