@@ -174,7 +174,18 @@ def _field_annotation(fd):
     - skip+date: （日期格式：…）——格式从 samples 推断, 推断不出标「未识别格式」
     - skip+number: （数值范围：min ~ max）——min/max 缺失省略标注
     - 其余(skip 其他类型等): 不标注
+    - 带单位数值列（P0-3）：优先于枚举标注——替换「用 = / IN」误导性标注，
+      提示 SQL 生成对数值比较/聚合前剥离单位
     """
+    unit = fd.get("数值单位")
+    if unit:
+        vals = [str(v) for v in (fd.get("枚举值") or [])][:5]
+        val_txt = "、".join(vals) if vals else f"数字+{unit}"
+        return (
+            f"（带单位数值列：值形如'{val_txt}'，数值比较/聚合前必须用 "
+            "CAST(REGEXP_REPLACE(列名, '[^0-9.\\-]', '', 'g') AS NUMERIC) "
+            "剥离单位后再比较/聚合）"
+        )
     judgement = fd.get("枚举判定")
     if judgement == "enum":
         values = [str(v) for v in (fd.get("枚举值") or [])]
@@ -289,7 +300,11 @@ def _render_database_spec_md(analysis2, enum_map=None, totals=None, annotations=
     lines.append("")
     if spec["表关系"]:
         for r in spec["表关系"]:
-            lines.append(f"- {r['表名']} → {r['关联表']}（{r['关联方式']}）：{r['说明']}")
+            key = r.get("关联字段")
+            if key:
+                lines.append(f"- {r['表名']} → {r['关联表']}（{r['关联方式']}，关联键：{key}）：{r['说明']}")
+            else:
+                lines.append(f"- {r['表名']} → {r['关联表']}（{r['关联方式']}）：{r['说明']}")
     else:
         lines.append("无。")
     lines.append("")

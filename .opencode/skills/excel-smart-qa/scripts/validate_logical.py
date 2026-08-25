@@ -9,6 +9,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 
 from scripts import common
@@ -139,6 +140,23 @@ def _sheet_data_rows(structure, sheet_name):
     return 0
 
 
+def _split_join_key(join_key):
+    """拆分关联键表达式「本表字段 = 关联表字段」为两侧字段列表（P0-1）。
+
+    复合键用逗号/顿号分隔（如「年份, 地区 = 年份, 地区」）；无 '=' 时整段视为
+    本表侧字段（容忍 LLM 漏写右侧）。去掉引号/反引号包裹。
+    """
+    if not isinstance(join_key, str):
+        return [], []
+    _bq = chr(96)
+    parts = [p.strip().strip('"').strip(_bq) for p in join_key.split("=", 1)]
+    if len(parts) != 2:
+        return ([parts[0]] if parts and parts[0] else []), []
+    lhs = [p.strip().strip('"').strip(_bq) for p in re.split(r"[,，、]", parts[0]) if p.strip()]
+    rhs = [p.strip().strip('"').strip(_bq) for p in re.split(r"[,，、]", parts[1]) if p.strip()]
+    return lhs, rhs
+
+
 def _validate_model(structure, analysis, errors):
     """候选逻辑模型：字段来源列存在、主键唯一、表关系闭合。"""
     cols = _all_column_names(structure, analysis)
@@ -174,6 +192,32 @@ def _validate_model(structure, analysis, errors):
                     f"表关系引用了不存在的表: {rel['关联表']}",
                     f"候选逻辑模型[{tname}].表关系",
                 ))
+            # P0-1：关联键两侧字段必须真实存在（本表字段 / 关联表字段），
+            # 防止说明书写入编造的关联键误导 SQL JOIN 生成
+            join_key = rel.get("关联字段")
+            if join_key:
+                lhs, rhs = _split_join_key(join_key)
+                local_fields = {f.get("字段名") for f in t.get("字段", [])}
+                rel_fields: set = set()
+                if rel.get("关联表"):
+                    for rt in analysis.get("候选逻辑模型", []):
+                        if rt.get("表名") == rel["关联表"]:
+                            rel_fields = {f.get("字段名") for f in rt.get("字段", [])}
+                            break
+                for f in lhs:
+                    if f and f not in local_fields:
+                        errors.append(_error(
+                            "REL_FIELD_UNKNOWN",
+                            f"表关系关联键「{join_key}」本表侧字段不存在: {f}",
+                            f"候选逻辑模型[{tname}].表关系",
+                        ))
+                for f in rhs:
+                    if f and f not in rel_fields:
+                        errors.append(_error(
+                            "REL_FIELD_UNKNOWN",
+                            f"表关系关联键「{join_key}」关联表「{rel.get('关联表')}」侧字段不存在: {f}",
+                            f"候选逻辑模型[{tname}].表关系",
+                        ))
 
 
 def _validate_cleaning(structure, analysis, errors):

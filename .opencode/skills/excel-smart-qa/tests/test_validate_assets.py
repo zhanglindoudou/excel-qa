@@ -127,6 +127,32 @@ def test_table_relation_inconsistent():
     assert any("表关系不一致" in m or "维度表" in m for m in _msgs(errors))
 
 
+def test_relation_join_key_inconsistent():
+    """说明书与 schema 表关系关联键不一致 → 报错（P0-1）。"""
+    a2 = _analysis2()
+    a2["数据库说明书"]["表关系"] = [
+        {"表名": "运量表", "关联表": "运量表", "关联方式": "自关联", "说明": "x", "关联字段": "地区 = 地区"},
+    ]
+    a2["数据库schema与入库材料"]["tables"][0]["表关系"] = [
+        {"关联表": "运量表", "关联方式": "自关联", "关联字段": "地区 = 运量"},
+    ]
+    errors = _errors(analysis2=a2)
+    assert any("关联键" in m and "不一致" in m for m in _msgs(errors))
+
+
+def test_relation_join_key_consistent_ok():
+    """说明书与 schema 表关系关联键一致 → 不报错（P0-1）。"""
+    a2 = _analysis2()
+    a2["数据库说明书"]["表关系"] = [
+        {"表名": "运量表", "关联表": "运量表", "关联方式": "自关联", "说明": "x", "关联字段": "地区 = 地区"},
+    ]
+    a2["数据库schema与入库材料"]["tables"][0]["表关系"] = [
+        {"关联表": "运量表", "关联方式": "自关联", "关联字段": "地区 = 地区"},
+    ]
+    errors = _errors(analysis2=a2)
+    assert not any("关联键" in m for m in _msgs(errors))
+
+
 def test_chunk_spec_consistent_with_index():
     """Chunk topic 必须出现在索引，且元数据指向的说明书存在。"""
     chunks = [{"topic": "运量概览", "标题": "各地区月度运量数据",

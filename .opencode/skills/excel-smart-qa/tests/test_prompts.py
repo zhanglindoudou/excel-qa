@@ -32,6 +32,12 @@ def test_structure_prompt_covers_six_sections():
         assert k in c, f"结构骨架 prompt 缺章节: {k}"
 
 
+def test_structure_prompt_relation_join_key():
+    """结构骨架 prompt 必须指导表关系写明关联键（P0-1）。"""
+    c = open(os.path.join(PROMPTS, "分析2.结构骨架.prompt.md"), encoding="utf-8").read()
+    assert "关联字段" in c
+
+
 def test_fields_prompt_covers_five_sections():
     c = open(os.path.join(PROMPTS, "分析2.字段细节.prompt.md"), encoding="utf-8").read()
     for k in ["字段说明与用户说法映射", "指标计算规则", "时间字段", "业务词映射", "SQL生成规则"]:

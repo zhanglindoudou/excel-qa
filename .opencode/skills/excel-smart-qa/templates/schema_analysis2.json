@@ -48,6 +48,7 @@
               "表名": { "type": "string" },
               "关联表": { "type": "string" },
               "关联方式": { "type": "string" },
+              "关联字段": { "type": "string", "description": "关联键列名表达式（可选）：格式「本表字段 = 关联表字段」（如「球员id = 词条id」），复合键用逗号分隔；无明确关联键可留空" },
               "说明": { "type": "string" }
             }
           }
@@ -186,7 +187,8 @@
                   "required": ["关联表", "关联方式"],
                   "properties": {
                     "关联表": { "type": "string" },
-                    "关联方式": { "type": "string" }
+                    "关联方式": { "type": "string" },
+                    "关联字段": { "type": "string", "description": "关联键列名表达式（可选）：格式「本表字段 = 关联表字段」" }
                   }
                 }
               }

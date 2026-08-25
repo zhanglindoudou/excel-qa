@@ -94,12 +94,14 @@ def _validate_metrics(analysis2, analysis1, errors, structure=None):
 
 
 def _validate_relations(structure, analysis1, analysis2, errors):
-    """说明书表关系与 schema 表关系一致，且关联表存在于表清单。"""
+    """说明书表关系与 schema 表关系一致（含关联键），且关联表存在于表清单。"""
     schema_tables = _table_names(analysis2)
     schema_rels = set()
+    schema_keys: dict = {}
     for t in analysis2["数据库schema与入库材料"]["tables"]:
         for r in t.get("表关系", []):
             schema_rels.add((t["表名"], r.get("关联表")))
+            schema_keys[(t["表名"], r.get("关联表"))] = r.get("关联字段")
     for r in analysis2["数据库说明书"].get("表关系", []):
         tname = r.get("表名")
         rel_table = r.get("关联表")
@@ -114,6 +116,16 @@ def _validate_relations(structure, analysis1, analysis2, errors):
             errors.append(_error(
                 "RELATION_INCONSISTENT",
                 f"表关系不一致: 说明书「{tname}→{rel_table}」未在 schema 表关系中出现",
+                f"说明书.表关系[{tname}]",
+            ))
+            continue
+        # P0-1：说明书与 schema 两处都填写了关联键时必须一致
+        spec_key = r.get("关联字段")
+        schema_key = schema_keys.get((tname, rel_table))
+        if spec_key and schema_key and spec_key != schema_key:
+            errors.append(_error(
+                "RELATION_JOIN_KEY_INCONSISTENT",
+                f"表关系关联键不一致: 说明书「{tname}→{rel_table}」为「{spec_key}」，schema 为「{schema_key}」",
                 f"说明书.表关系[{tname}]",
             ))
 

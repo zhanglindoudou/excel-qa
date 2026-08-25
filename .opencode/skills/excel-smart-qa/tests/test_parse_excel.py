@@ -237,6 +237,53 @@ def test_header_candidates_multi_row_data_integrity(tmp_path):
     assert len(sheet["header_candidates"]) >= 2
 
 
+# ---- P0-3: 带单位数值列识别 ----
+
+def test_unit_column_detected(tmp_path):
+    """'30天'/'35天' 文本列 → 识别为带单位数值列（数值单位=天）。"""
+    p = tmp_path / "t.xlsx"
+    _single_col_xlsx(p, "寒假天数", ["30天", "35天", "40天"])
+    r = parse_excel.parse(str(p))
+    f = r["sheets"][0]["fields"]["寒假天数"]
+    assert f["数值单位"] == "天"
+
+
+def test_percent_column_detected(tmp_path):
+    """'18.21%'/'9.5%' → 识别单位 '%'。"""
+    p = tmp_path / "t.xlsx"
+    _single_col_xlsx(p, "占比", ["18.21%", "9.5%", "3%"])
+    r = parse_excel.parse(str(p))
+    f = r["sheets"][0]["fields"]["占比"]
+    assert f["数值单位"] == "%"
+
+
+def test_plain_text_no_unit(tmp_path):
+    """普通文本列 → 无 数值单位 键。"""
+    p = tmp_path / "t.xlsx"
+    _single_col_xlsx(p, "地区", ["华东", "华北", "华南"])
+    r = parse_excel.parse(str(p))
+    f = r["sheets"][0]["fields"]["地区"]
+    assert f.get("数值单位") is None
+
+
+def test_sparse_unit_suffix_no_false_positive(tmp_path):
+    """仅少数值带单位后缀的文本列 → 不识别为单位列（防误判自由文本）。"""
+    p = tmp_path / "t.xlsx"
+    _single_col_xlsx(p, "备注", ["30天", "正常", "异常", "待定", "完成"])
+    r = parse_excel.parse(str(p))
+    f = r["sheets"][0]["fields"]["备注"]
+    assert f.get("数值单位") is None
+
+
+def test_code_like_text_no_unit(tmp_path):
+    """编码类文本（L485M(X52M)）不以数字开头 → 不识别为单位列。"""
+    p = tmp_path / "t.xlsx"
+    _single_col_xlsx(p, "牌号", ["L485M(X52M)", "L360M(X52M)", "L485(X70)"])
+    r = parse_excel.parse(str(p))
+    f = r["sheets"][0]["fields"]["牌号"]
+    assert f.get("数值单位") is None
+
+
 # ---- Task 1(2026-08-13): 枚举值上限 50→200 ----
 
 def test_enum_values_above_50_injected(tmp_path):

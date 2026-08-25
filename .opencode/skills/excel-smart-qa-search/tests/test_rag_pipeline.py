@@ -40,6 +40,118 @@ def test_rewrite_system_prompt_is_string():
     assert len(rag_pipeline.REWRITE_SYSTEM_PROMPT) > 0
 
 
+def test_sql_system_prompt_join_key_rule():
+    """SQL 生成 prompt 必须指导 JOIN 键取自说明书「表关系」章节的关联键（P0-1）。"""
+    assert "关联键" in rag_pipeline.SQL_SYSTEM_PROMPT
+    assert "表关系" in rag_pipeline.SQL_SYSTEM_PROMPT
+
+
+# ============================================================
+# P0-2: validate_sql_columns / load_table_columns
+# ============================================================
+
+_BBALL_COLS = {
+    "basketball_players": ["词条id", "中文名", "年龄", "场上位置"],
+    "match_records": ["球员id", "赛季", "出场次数"],
+}
+
+
+def test_validate_sql_columns_unknown_column_rejected():
+    """裸列引用不在任何已引用表 → 校验失败（P0-2）。"""
+    sql = 'SELECT 中文名, 幽灵列 FROM "s"."basketball_players"'
+    ok, reason = rag_pipeline.validate_sql_columns(sql, _BBALL_COLS)
+    assert not ok
+    assert "幽灵列" in reason
+
+
+def test_validate_sql_columns_alias_qualified_unknown_rejected():
+    """别名限定列（bp.player_id）不在该表 → 校验失败（P0-2，对应测评 join 错键）。"""
+    sql = ('SELECT bp.中文名 FROM "s"."basketball_players" bp '
+           'JOIN "s"."match_records" mr ON bp.player_id = mr.球员id')
+    ok, reason = rag_pipeline.validate_sql_columns(sql, _BBALL_COLS)
+    assert not ok
+    assert "player_id" in reason
+
+
+def test_validate_sql_columns_valid_sql_passes():
+    """正确列引用（含中文列、别名限定、聚合函数）→ 校验通过。"""
+    sql = """SELECT bp.中文名, bp.年龄, COUNT(*) AS cnt
+             FROM "s"."basketball_players" bp
+             JOIN "s"."match_records" mr ON bp.词条id = mr.球员id
+             WHERE mr.赛季 = '2024'
+             GROUP BY bp.中文名, bp.年龄"""
+    ok, reason = rag_pipeline.validate_sql_columns(sql, _BBALL_COLS)
+    assert ok, reason
+
+
+def test_validate_sql_columns_string_literal_not_flagged():
+    """字符串字面量内容不得被当作列名（P0-2）。"""
+    sql = """SELECT 中文名 FROM "s"."basketball_players" WHERE 中文名 = 'player_id'"""
+    ok, reason = rag_pipeline.validate_sql_columns(sql, _BBALL_COLS)
+    assert ok, reason
+
+
+def test_validate_sql_columns_select_alias_ok():
+    """SELECT 别名（AS total / ORDER BY total）不得被误判为列（P0-2）。"""
+    sql = ('SELECT 赛季, SUM(出场次数) AS total FROM "s"."match_records" '
+           'GROUP BY 赛季 ORDER BY total DESC')
+    ok, reason = rag_pipeline.validate_sql_columns(sql, _BBALL_COLS)
+    assert ok, reason
+
+
+def test_validate_sql_columns_no_schema_map_skips():
+    """table_columns 为空/缺失 → 跳过校验（降级，不阻断）。"""
+    ok, _ = rag_pipeline.validate_sql_columns("SELECT 幽灵列 FROM t", None)
+    assert ok
+    ok, _ = rag_pipeline.validate_sql_columns("SELECT 幽灵列 FROM t", {})
+    assert ok
+
+
+def test_load_table_columns_assets_dir(tmp_path):
+    """assets_dir 下有 database_schema.json → {表: [列]} 映射。"""
+    d = tmp_path / "testds"
+    d.mkdir(parents=True)
+    (d / "database_schema.json").write_text(
+        '{"tables": [{"表名": "t1", "columns": [{"字段名": "a"}, {"字段名": "b"}]}]}',
+        encoding="utf-8")
+    cols = rag_pipeline.load_table_columns("testds", assets_dir=str(tmp_path))
+    assert cols == {"t1": ["a", "b"]}
+
+
+def test_load_table_columns_missing_returns_none(tmp_path):
+    """文件缺失 → None（调用方降级跳过列校验）。"""
+    assert rag_pipeline.load_table_columns("nope", assets_dir=str(tmp_path)) is None
+
+
+def test_load_table_columns_minio(tmp_path):
+    """MinIO 优先：mock Minio.get_object 返回 schema json。"""
+    class _FakeResp:
+        def read(self):
+            return '{"tables": [{"表名": "t", "columns": [{"字段名": "x"}]}]}'.encode("utf-8")
+
+        def close(self):
+            pass
+
+        def release_conn(self):
+            pass
+
+    class _FakeMinio:
+        def __init__(self, *a, **kw):
+            pass
+
+        def get_object(self, bucket, key):
+            assert key == "testds/database_schema.json"
+            return _FakeResp()
+
+    import sys as _sys
+    with mock.patch.dict(_sys.modules, {"minio": mock.Mock(Minio=_FakeMinio)}):
+        cols = rag_pipeline.load_table_columns(
+            "testds",
+            minio_cfg={"endpoint": "x", "access_key": "k",
+                       "secret_key": "s", "bucket": "b"})
+    assert cols == {"t": ["x"]}
+
+
 # ============================================================
 # rewrite_query — 成功路径
 # ============================================================

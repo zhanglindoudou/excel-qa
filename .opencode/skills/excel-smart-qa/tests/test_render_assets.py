@@ -785,3 +785,31 @@ def test_render_injects_derived_markers_from_draft(tmp_path):
     assert by_table["12_支线管道建设库"]["id"] == "id"
     assert by_table["12_支线管道建设库"]["路径"] == "path"
     assert by_table["12_支线管道建设库_groups"]["序号"] is None  # 非派生列不注入
+
+
+def test_render_spec_unit_column_annotation(tmp_path):
+    """带单位数值列 → 说明书标注「带单位数值列」+ CAST 指引，不再标「用 = / IN」（P0-3）。"""
+    st = _structure()
+    st["sheets"][0]["fields"]["运量"] = {
+        "type": "text", "samples": ["30天", "35天"], "null_rate": 0.0,
+        "unique_count": 2, "min": None, "max": None,
+        "枚举判定": "enum", "枚举值": ["30天", "35天"], "数值单位": "天",
+    }
+    out = tmp_path / "output"
+    render_assets.render(st, _analysis1(), _analysis2(), str(out), "数据集A")
+    md = (out / "数据集A" / "database-spec.md").read_text(encoding="utf-8")
+    assert "带单位数值列" in md
+    assert "REGEXP_REPLACE" in md
+    assert "用 = / IN" not in md
+
+
+def test_render_spec_relation_join_key(tmp_path):
+    """表关系渲染必须包含关联键（P0-1：说明书显式关联键供 SQL JOIN 使用）。"""
+    a2 = _analysis2()
+    a2["数据库说明书"]["表关系"] = [
+        {"表名": "运量表", "关联表": "目标表", "关联方式": "多对一", "说明": "按地区关联", "关联字段": "地区 = 目标地区"},
+    ]
+    out = tmp_path / "output"
+    render_assets.render(_structure(), _analysis1(), a2, str(out), "数据集A")
+    md = (out / "数据集A" / "database-spec.md").read_text(encoding="utf-8")
+    assert "关联键：地区 = 目标地区" in md

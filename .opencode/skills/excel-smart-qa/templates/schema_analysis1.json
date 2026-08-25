@@ -81,6 +81,7 @@
               "properties": {
                 "关联表": { "type": "string", "description": "必须存在于候选逻辑模型" },
                 "关联方式": { "type": "string" },
+                "关联字段": { "type": "string", "description": "关联键列名表达式（可选）：格式「本表字段 = 关联表字段」（如「球员id = 词条id」），复合键用逗号分隔（如「年份, 地区 = 年份, 地区」）；无明确关联键可留空" },
                 "说明": { "type": "string" }
               }
             }

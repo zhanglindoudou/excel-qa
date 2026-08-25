@@ -964,6 +964,9 @@ def _is_business_entity_column(col_name: str, field_profile: dict,
         # 前缀1-3个字母 + 连字符/下划线 + 多位数字 → 编码，不是业务实体
         if re.match(r'^[A-Za-z]{1,3}[-_]\d{2,}$', s):
             continue
+        # 带单位数值串（'30天'/'18.21%'/'500米'）→ 数值列，不是业务实体（P0-3）
+        if re.match(r"^-?\d+(?:\.\d+)?\s*[^\d.\s]+$", s):
+            continue
         business_vals += 1
 
     # 超过一半的枚举值是数字/日期/编码 → 整列视为非实体

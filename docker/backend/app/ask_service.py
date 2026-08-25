@@ -226,9 +226,12 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                     store.update(task_id, stage="generating_sql")
                     spec = rag_pipeline.locate_spec(candidates, task_id, minio_cfg, schema=schema)
                     tables = rag_pipeline.filter_tables_for_schema(candidates, schema)
+                    table_columns = rag_pipeline.load_table_columns(
+                        schema, minio_cfg, settings.assets_dir)
                     sql = rag_pipeline.generate_sql(question, spec, task_id, llm_cfg,
                                                     schema=schema, tables=tables,
-                                                    answer_sql=best.get("answer_sql"))
+                                                    answer_sql=best.get("answer_sql"),
+                                                    table_columns=table_columns)
                     store.update(task_id, stage="executing_sql")
                     cols, rows = rag_pipeline.execute_query(sql, task_id, pg_params,
                                                            tables=tables, schema=schema,
@@ -244,7 +247,8 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                             sql2 = rag_pipeline.regenerate_sql_with_values(
                                 rewritten, spec, sql, evidence, task_id, llm_cfg,
                                 schema=schema, tables=tables,
-                                retry_model=settings.retry_llm_model or None)
+                                retry_model=settings.retry_llm_model or None,
+                                table_columns=table_columns)
                             if sql2:
                                 retried = True
                                 cols2, rows2 = rag_pipeline.execute_query(
@@ -298,7 +302,10 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                 schema = dataset
                 best = _fetch_dataset_meta(schema, pg_params)
                 all_tables = _tables_from_schema_json(schema)
-                logger.info("直连 dataset=%s tables=%s", schema, len(all_tables))
+                table_columns = rag_pipeline.load_table_columns(
+                    schema, minio_cfg, settings.assets_dir)
+                logger.info("直连 dataset=%s tables=%s cols_map=%s",
+                            schema, len(all_tables), bool(table_columns))
             else:
                 # 单数据集：原有逻辑
                 best = rag_pipeline.rerank_top1(candidates, rewritten, task_id, rerank_cfg)
@@ -312,13 +319,16 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                                 best.get("topic"))
                 all_tables = rag_pipeline.filter_tables_for_schema(candidates, schema)
             spec = rag_pipeline.locate_spec(candidates, task_id, minio_cfg, schema=schema)
+            table_columns = rag_pipeline.load_table_columns(
+                schema, minio_cfg, settings.assets_dir)
             store.update(task_id, stage="generating_sql")
-            logger.debug("SQL 生成入参: schema=%s tables=%d answer_sql=%s spec_len=%d",
+            logger.debug("SQL 生成入参: schema=%s tables=%d answer_sql=%s spec_len=%d cols_map=%s",
                          schema, len(all_tables), bool(best.get("answer_sql")),
-                         len(spec or ""))
+                         len(spec or ""), bool(table_columns))
             sql = rag_pipeline.generate_sql(question, spec, task_id, llm_cfg,
                                             schema=schema, tables=all_tables,
-                                            answer_sql=best.get("answer_sql"))
+                                            answer_sql=best.get("answer_sql"),
+                                            table_columns=table_columns)
             logger.info("SQL 生成: %s", sql[:300].replace("\n", " "))
             try:
                 store.update(task_id, stage="executing_sql")
@@ -335,7 +345,8 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                     sql2 = rag_pipeline.regenerate_sql_with_error(
                         rewritten, spec, sql, str(exc), task_id, llm_cfg,
                         schema=schema, tables=all_tables,
-                        retry_model=settings.retry_llm_model or None)
+                        retry_model=settings.retry_llm_model or None,
+                        table_columns=table_columns)
                     if sql2:
                         retried = True
                         columns, rows = rag_pipeline.execute_query(
@@ -378,7 +389,8 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                     sql2 = rag_pipeline.regenerate_sql_with_values(
                         rewritten, spec, sql, evidence, task_id, llm_cfg,
                         schema=schema, tables=all_tables,
-                        retry_model=settings.retry_llm_model or None)
+                        retry_model=settings.retry_llm_model or None,
+                        table_columns=table_columns)
                     if sql2:
                         retried = True
                         columns, rows = rag_pipeline.execute_query(

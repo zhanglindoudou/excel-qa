@@ -728,7 +728,7 @@ SQL_SYSTEM_PROMPT = (
     "生成一条只读 SELECT 查询语句。\n"
     "规则：\n"
     "1. 只输出一条 SELECT 语句，不要任何解释或 Markdown 格式\n"
-    "2. 表名和列名必须与说明书完全一致（区分大小写时用双引号包裹）\n"
+    "2. 表名和列名必须与说明书完全一致（区分大小写时用双引号包裹）；**JOIN 关联键必须使用说明书「表关系」章节标注的关联键（格式：表A.列X = 表B.列Y），禁止改用其他列猜测关联；说明书未标注关联键时才按列名语义推断**\n"
     "3. 使用 COALESCE/SUM/AVG/COUNT 等聚合函数时写好 GROUP BY\n"
     "4. 必要时用 LIMIT 控制返回行数\n"
     "5. 不得包含 DROP/INSERT/UPDATE/DELETE/ALTER/TRUNCATE/CREATE 等写操作\n"
@@ -900,6 +900,204 @@ def extract_table_names(sql: str) -> list[str]:
     return names
 
 
+# ── P0-2：列级存在性校验 ─────────────────────────────────────────
+# 生成 SQL 的列引用必须存在于已引用表的真实列（来自 database_schema.json），
+# 把「错列名/错 join 键」从执行期报错提前到生成期校验，带原因重生成一次。
+
+_SQL_RESERVED = frozenset(
+    """
+    SELECT FROM WHERE GROUP BY ORDER HAVING JOIN LEFT RIGHT INNER OUTER FULL CROSS ON
+    AND OR NOT IN IS NULL LIKE ILIKE BETWEEN EXISTS CASE WHEN THEN ELSE END DISTINCT
+    LIMIT OFFSET ASC DESC UNION ALL INTERSECT EXCEPT WITH RECURSIVE
+    SUM AVG COUNT MAX MIN ROUND COALESCE NULLIF CAST REGEXP_REPLACE REPLACE
+    SUBSTRING LENGTH LOWER UPPER TRIM ABS EXTRACT OVER PARTITION RANK DENSE_RANK
+    ROW_NUMBER FIRST_VALUE LAST_VALUE LAG LEAD
+    INTEGER INT NUMERIC DECIMAL VARCHAR TEXT BOOLEAN DATE DATETIME TIMESTAMP REAL
+    FLOAT DOUBLE BIGINT SMALLINT YEAR MONTH DAY HOUR MINUTE SECOND EPOCH AS
+    """.split()
+)
+
+# 标识符：双引号（表/列名）| 中文+字母数字混合标识符（词条id）| ASCII 标识符
+_SQL_IDENT_RE = re.compile(
+    r'"(?:[^"]+)"'
+    r'|[\u4e00-\u9fff]+[A-Za-z0-9_]*'
+    r'|[A-Za-z_][A-Za-z0-9_]*'
+)
+
+
+def _mask_string_literals(sql):
+    """单引号字符串字面量遮蔽（含 '' 转义）为空串，防内容被误当标识符。"""
+    return re.sub(r"'(?:[^']|'')*'", "''", sql)
+
+
+def _extract_table_aliases(sql):
+    """提取 FROM/JOIN 表别名映射 {别名: 表名}（含 CTE 名）。"""
+    aliases = {}
+    for m in re.finditer(
+        r"\b(?:FROM|JOIN)\s+"
+        r"(?:(?:\"[^\"]+\"|[A-Za-z0-9_]+)\s*\.\s*)?"
+        r"(?:\"[^\"]+\"|[A-Za-z0-9_]+|[\u4e00-\u9fff]+)"
+        r"(?:\s+AS\s+|\s+)(?P<alias>\"[^\"]+\"|[A-Za-z_][A-Za-z0-9_]*|[\u4e00-\u9fff]+)",
+        sql, re.IGNORECASE,
+    ):
+        alias = m.group("alias").strip('"')
+        if alias.upper() in _SQL_RESERVED:
+            continue
+        tm = _TABLE_REF_RE.search(sql[m.start():m.end()])
+        if not tm:
+            continue
+        if tm.group("qualified"):
+            _, table = _split_qualified(tm.group("qualified"))
+        else:
+            table = tm.group("bare").strip('"')
+        aliases[alias] = table
+    # CTE 名视为别名（WITH cte AS (...)）
+    for m in re.finditer(
+        r"\bWITH\s+([A-Za-z_][A-Za-z0-9_]*|[\u4e00-\u9fff]+)\s+AS\s*\(",
+        sql, re.IGNORECASE,
+    ):
+        aliases[m.group(1)] = m.group(1)
+    return aliases
+
+
+def _extract_select_aliases(sql):
+    """提取 SELECT 列表中的 AS 别名（含无 AS 的尾标识符），校验时跳过。"""
+    aliases = set()
+    m = re.search(r"\bSELECT\s+(.*?)\s+FROM", sql, re.IGNORECASE | re.DOTALL)
+    if not m:
+        return aliases
+    for item in re.split(r",(?![^()]*\))", m.group(1)):
+        am = re.search(
+            r"\bAS\s+(\"[^\"]+\"|[A-Za-z_][A-Za-z0-9_]*|[\u4e00-\u9fff]+)\s*$",
+            item.strip(), re.IGNORECASE)
+        if am:
+            aliases.add(am.group(1).strip('"'))
+            continue
+        tm = re.search(
+            r"(\"[^\"]+\"|[A-Za-z_][A-Za-z0-9_]*|[\u4e00-\u9fff]+)\s*$",
+            item.strip())
+        # 仅当前面还有表达式时尾标识符才是别名（裸列引用不是别名）
+        if tm and tm.start() > 0:
+            aliases.add(tm.group(1).strip('"'))
+    return aliases
+
+
+def validate_sql_columns(sql, table_columns):
+    """列级存在性校验（P0-2）：SQL 引用的列必须存在于已引用表的真实列。
+
+    Args:
+        sql: 生成的 SELECT 语句
+        table_columns: {表名: [列名...]}（来自 database_schema.json）；None/空跳过
+
+    Returns:
+        tuple[bool, str]: (是否通过, 未通过原因；通过时原因为空)
+    """
+    if not sql or not table_columns:
+        return True, ""
+    masked = _mask_string_literals(sql)
+    tables_used = extract_table_names(sql)
+    if not tables_used:
+        return True, ""
+    union = set()
+    for t in tables_used:
+        union.update(table_columns.get(t, []))
+    if not union:
+        return True, ""  # 无列信息，降级跳过
+
+    aliases = _extract_table_aliases(masked)
+    select_aliases = _extract_select_aliases(masked)
+    # 充当限定符（alias. 或 table.）的标识符 → 别名/表名，不是列
+    qualifiers = {m.group(1) for m in re.finditer(
+        r"([A-Za-z_][A-Za-z0-9_]*|[\u4e00-\u9fff]+[A-Za-z0-9_]*)\s*\.\s*[\"A-Za-z0-9_\u4e00-\u9fff]",
+        masked)}
+    table_lower = {t.lower() for t in tables_used}
+
+    problems = []
+    for m in _SQL_IDENT_RE.finditer(masked):
+        tok = m.group(0)
+        col = tok.strip('"')
+        if col.upper() in _SQL_RESERVED:
+            continue
+        after = masked[m.end():].lstrip()
+        if after.startswith("(") or after.startswith("."):
+            continue  # 函数名 / 限定符
+        before = masked[:m.start()]
+        if before.rstrip().endswith("."):
+            # 限定引用 alias.col / table.col：取紧邻 '.' 的限定符，按限定符解析目标表
+            _qm = re.search(
+                r'([A-Za-z_][A-Za-z0-9_]*|[\u4e00-\u9fff]+[A-Za-z0-9_]*|"[^"]+")\s*\.\s*$',
+                before.rstrip())
+            qual = _qm.group(1).strip('"') if _qm else ""
+            target = aliases.get(qual) or (qual if qual.lower() in table_lower else None)
+            if target is not None:
+                if col not in table_columns.get(target, []):
+                    problems.append(
+                        f"列「{col}」不存在于表「{target}」（可用列："
+                        f"{'、'.join(table_columns.get(target, [])) or '无'}）")
+                continue
+            # 限定符无法解析（如 schema 名）→ 按 union 检查
+        if col in select_aliases or col in aliases or col in qualifiers:
+            continue
+        if col.lower() in table_lower:
+            continue
+        if before.rstrip().endswith(")"):
+            continue  # 子查询别名（) t / ) AS t）
+        if col not in union:
+            shown = "、".join(sorted(union)[:30])
+            problems.append(
+                f"列「{col}」不存在于任何已引用表（可用列：{shown}{'…' if len(union) > 30 else ''}）")
+    if problems:
+        return False, "SQL 引用了不存在的列：" + "；".join(dict.fromkeys(problems))
+    return True, ""
+
+
+def load_table_columns(schema, minio_cfg=None, assets_dir=None):
+    """读取 database_schema.json 的 {表名: [字段名...]} 映射（P0-2）。
+
+    读取顺序：MinIO {bucket}/{schema}/database_schema.json → assets_dir
+    （容器内 /assets）→ skill 本地 data/{schema}/database_schema.json。
+    读取失败/文件缺失返回 None（调用方跳过列校验，不阻断流程）。
+    """
+    content = None
+    if minio_cfg and schema:
+        try:
+            from minio import Minio
+
+            mc = Minio(minio_cfg["endpoint"], access_key=minio_cfg["access_key"],
+                       secret_key=minio_cfg["secret_key"], secure=False)
+            resp = mc.get_object(minio_cfg["bucket"], f"{schema}/database_schema.json")
+            try:
+                content = resp.read().decode("utf-8")
+            finally:
+                resp.close()
+                resp.release_conn()
+        except Exception:
+            content = None
+    if content is None and assets_dir and schema:
+        try:
+            with open(_os.path.join(assets_dir, schema, "database_schema.json"),
+                      encoding="utf-8") as f:
+                content = f.read()
+        except (OSError, FileNotFoundError):
+            content = None
+    if content is None and schema:
+        _skill_root = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+        try:
+            with open(_os.path.join(_skill_root, "data", schema, "database_schema.json"),
+                      encoding="utf-8") as f:
+                content = f.read()
+        except (OSError, FileNotFoundError):
+            content = None
+    if not content:
+        return None
+    try:
+        data = json.loads(content)
+        return {t.get("表名"): [c.get("字段名") for c in t.get("columns", [])]
+                for t in data.get("tables", []) if t.get("表名")}
+    except Exception:
+        return None
+
+
 def validate_sql_semantics(sql, question):
     """SQL 语义校验：禁 CROSS JOIN + 引号闭合检查。
 
@@ -947,7 +1145,7 @@ def _strip_sql_fence(sql: str) -> str:
 
 
 def generate_sql(question, spec_content, task_id, llm_cfg, schema=None,
-                 tables=None, answer_sql=None):
+                 tables=None, answer_sql=None, table_columns=None):
     """阶段 5：LLM + 说明书生成 SQL（Design Doc §5.3 + §6 降级）。
 
     Args:
@@ -1028,10 +1226,12 @@ def generate_sql(question, spec_content, task_id, llm_cfg, schema=None,
         update_task(task_id, stage="failed", meta__error=f"SQL 校验不通过: {sql[:200]}")
         raise RuntimeError(f"SQL 安全校验不通过。生成的 SQL 被拒绝: {sql[:200]}")
 
-    # 语义校验（口径一致 + 禁 CROSS JOIN + 表名存在性）：不通过则带原因重生成一次
+    # 语义校验（口径一致 + 禁 CROSS JOIN + 表名存在性 + 列存在性）：不通过则带原因重生成一次
     ok, reason = validate_sql_semantics(sql, question)
     if ok:
         ok, reason = validate_sql_tables(sql, tables or [], schema)
+    if ok and table_columns:
+        ok, reason = validate_sql_columns(sql, table_columns)
     if not ok:
         ok2 = False
         retry_prompt = (
@@ -1056,6 +1256,8 @@ def generate_sql(question, spec_content, task_id, llm_cfg, schema=None,
                 ok2, reason2 = validate_sql_semantics(sql2, question)
                 if ok2:
                     ok2, reason2 = validate_sql_tables(sql2, tables or [], schema)
+                if ok2 and table_columns:
+                    ok2, reason2 = validate_sql_columns(sql2, table_columns)
                 if ok2:
                     sql = sql2
                     update_task(task_id, meta__sql_retried=True)
@@ -1163,7 +1365,7 @@ def execute_query(sql, task_id, pg_params, tables=None, schema=None, max_rows=50
 
 def regenerate_sql_with_values(question, spec_content, sql, evidence, task_id,
                                llm_cfg, schema=None, tables=None,
-                               retry_model=None):
+                               retry_model=None, table_columns=None):
     """空结果证据闸门触发后的 LLM 重试: 注入真实取值,强制只放宽文本匹配。
 
     返回通过校验的新 SQL;校验失败/LLM 异常返回 None(调用方回退「未找到」)。
@@ -1199,6 +1401,8 @@ def regenerate_sql_with_values(question, spec_content, sql, evidence, task_id,
     if not sql2 or not validate_select_sql(sql2):
         return None
     ok, _ = validate_sql_tables(sql2, tables or [], schema)
+    if ok and table_columns:
+        ok, _ = validate_sql_columns(sql2, table_columns)
     if not ok:
         return None
     return sql2
@@ -1206,7 +1410,7 @@ def regenerate_sql_with_values(question, spec_content, sql, evidence, task_id,
 
 def regenerate_sql_with_error(question, spec_content, sql, error, task_id,
                               llm_cfg, schema=None, tables=None,
-                              retry_model=None):
+                              retry_model=None, table_columns=None):
     """SQL 执行失败后的 LLM 重试：注入 PG 错误信息，修复语法后重新生成。
 
     针对实际故障：模型偶发生成畸形 SQL（如引号未闭合），执行失败后
@@ -1246,6 +1450,8 @@ def regenerate_sql_with_error(question, spec_content, sql, error, task_id,
     if not sql2 or not validate_select_sql(sql2):
         return None
     ok, _ = validate_sql_tables(sql2, tables or [], schema)
+    if ok and table_columns:
+        ok, _ = validate_sql_columns(sql2, table_columns)
     if not ok:
         return None
     update_task(task_id, artifacts__sql=sql2, meta__sql_retried=True)

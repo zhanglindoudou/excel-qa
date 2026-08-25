@@ -16,6 +16,7 @@ import argparse
 import os
 import re
 import sys
+from collections import Counter
 from datetime import date, datetime
 
 import openpyxl
@@ -120,6 +121,36 @@ def _infer_type(values):
         if counts[t] == nonempty:
             return t
     return "mixed"
+
+
+_UNIT_VALUE_RE = re.compile(r"^-?\d+(?:\.\d+)?\s*([^\d.\s]+)$")
+
+
+def _detect_unit_suffix(values):
+    """带单位数值列识别（P0-3）：文本值形如 '30天'/'18.21%'/'500米'。
+
+    规则（宁严勿松，防误判自由文本/编码列）：
+    1. 至少 2 个非空值
+    2. ≥90% 非空值匹配「数值+单位后缀」形态（^数字[单位]$，如 L485M(X52M)
+       以字母开头不匹配）
+    3. 后缀一致性：单一后缀覆盖 ≥80% 的匹配值
+    返回统一后缀（如 '天'/'%'），不满足返回 None。
+    """
+    nonempty = [str(v).strip() for v in values if not _is_empty(v)]
+    nonempty = [v for v in nonempty if v]
+    if len(nonempty) < 2:
+        return None
+    matched = []
+    for v in nonempty:
+        m = _UNIT_VALUE_RE.match(v)
+        if m:
+            matched.append(m.group(1))
+    if not matched or len(matched) / len(nonempty) < 0.9:
+        return None
+    suffix, n = Counter(matched).most_common(1)[0]
+    if n / len(matched) >= 0.8:
+        return suffix
+    return None
 
 
 def _judge_enum(field_type, unique_count):
@@ -245,6 +276,8 @@ def _build_sheet(name, matrix, merged_ranges):
         field_type = _infer_type(values)
         unique_count = len(unique_vals)
         judgement = _judge_enum(field_type, unique_count)
+        # P0-3：带单位数值列识别（'30天'/'18.21%'），供说明书标注与 SQL 生成 CAST
+        unit_suffix = _detect_unit_suffix(nonempty_values) if field_type == "text" else None
         # 枚举值按判定输出: enum 完整注入(≤100 不触发 200 截断);
         # free_text 排序后取前 50 示例; skip 清空(数字/日期等不再注入截断枚举)
         if judgement == "enum":
@@ -263,6 +296,7 @@ def _build_sheet(name, matrix, merged_ranges):
             "min": min(numeric_values) if numeric_values else None,
             "max": max(numeric_values) if numeric_values else None,
             "枚举判定": judgement,
+            "数值单位": unit_suffix,
             "含空值": any(_is_empty(v) for v in values),
             "枚举值": enum_values,
             # 无效值识别（仅状态类枚举字段有意义）：状态列的否定语义值，

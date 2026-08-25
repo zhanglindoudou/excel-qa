@@ -110,6 +110,63 @@ def test_table_relation_closure():
     assert any("不存在的表" in m and "表" in m for m in _msgs(errors))
 
 
+def test_relation_join_key_local_field_unknown():
+    """表关系关联键本表侧字段不存在 → 报错（P0-1）。"""
+    a = _analysis()
+    a["候选逻辑模型"] = [
+        {
+            "表名": "比赛记录", "表说明": "x", "粒度": "x",
+            "字段": [{"字段名": "球员id", "来源列": "球员id", "字段类型": "VARCHAR", "字段说明": "x", "单位": None, "主键": False}],
+            "表关系": [{"关联表": "篮球运动员", "关联方式": "多对一", "说明": "x", "关联字段": "幽灵键 = 词条id"}],
+        },
+        {
+            "表名": "篮球运动员", "表说明": "x", "粒度": "x",
+            "字段": [{"字段名": "词条id", "来源列": "词条id", "字段类型": "VARCHAR", "字段说明": "x", "单位": None, "主键": True}],
+            "表关系": [],
+        },
+    ]
+    errors = _errors(analysis=a)
+    assert any("幽灵键" in m and "关联键" in m for m in _msgs(errors))
+
+
+def test_relation_join_key_rel_field_unknown():
+    """表关系关联键关联表侧字段不存在 → 报错（P0-1）。"""
+    a = _analysis()
+    a["候选逻辑模型"] = [
+        {
+            "表名": "比赛记录", "表说明": "x", "粒度": "x",
+            "字段": [{"字段名": "球员id", "来源列": "球员id", "字段类型": "VARCHAR", "字段说明": "x", "单位": None, "主键": False}],
+            "表关系": [{"关联表": "篮球运动员", "关联方式": "多对一", "说明": "x", "关联字段": "球员id = 幽灵键"}],
+        },
+        {
+            "表名": "篮球运动员", "表说明": "x", "粒度": "x",
+            "字段": [{"字段名": "词条id", "来源列": "词条id", "字段类型": "VARCHAR", "字段说明": "x", "单位": None, "主键": True}],
+            "表关系": [],
+        },
+    ]
+    errors = _errors(analysis=a)
+    assert any("幽灵键" in m and "关联键" in m for m in _msgs(errors))
+
+
+def test_relation_join_key_valid_ok():
+    """关联键两侧字段都存在 → 不报错（P0-1）。"""
+    a = _analysis()
+    a["候选逻辑模型"] = [
+        {
+            "表名": "比赛记录", "表说明": "x", "粒度": "x",
+            "字段": [{"字段名": "球员id", "来源列": "球员id", "字段类型": "VARCHAR", "字段说明": "x", "单位": None, "主键": False}],
+            "表关系": [{"关联表": "篮球运动员", "关联方式": "多对一", "说明": "x", "关联字段": "球员id = 词条id"}],
+        },
+        {
+            "表名": "篮球运动员", "表说明": "x", "粒度": "x",
+            "字段": [{"字段名": "词条id", "来源列": "词条id", "字段类型": "VARCHAR", "字段说明": "x", "单位": None, "主键": True}],
+            "表关系": [],
+        },
+    ]
+    errors = _errors(analysis=a)
+    assert not any("关联键" in m for m in _msgs(errors))
+
+
 def test_cleaning_rule_not_in_whitelist():
     a = _analysis()
     a["数据处理方案"] = [{"规则名称": "drop_duplicate", "参数": {"字段": "地区", "说明": "x"}, "目标字段": "地区"}]
