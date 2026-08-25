@@ -154,6 +154,65 @@ def test_render_processing_report(tmp_path):
     assert "t.xlsx" in report
 
 
+def _analysis2_degraded():
+    """降级产物：深拷贝 _analysis2() 后移除 schema 键（步骤C失败跳过的形态）。"""
+    a2 = copy.deepcopy(_analysis2())
+    a2.pop("数据库schema与入库材料")
+    return a2
+
+
+def _render_degraded(tmp_path):
+    out = tmp_path / "output"
+    meta = render_assets.render(_structure(), _analysis1(), _analysis2_degraded(), str(out), "数据集A")
+    return out, meta
+
+
+def test_render_degraded_skips_schema_asset(tmp_path):
+    out, _ = _render_degraded(tmp_path)
+    ds_dir = out / "数据集A"
+    assert not (ds_dir / "database_schema.json").exists(), "降级模式不应产出 database_schema.json"
+    # 其余资产照常
+    for fname in ["database-spec.md", "database_metadata.json", "assets-index.json",
+                  "处理报告.md", "校验报告.md"]:
+        assert (ds_dir / fname).exists(), f"降级模式缺失资产: {fname}"
+    assert (ds_dir / "chunks" / "运量概览" / "chunk.json").exists()
+    assert "运量表" in (ds_dir / "database-spec.md").read_text(encoding="utf-8")
+
+
+def test_render_degraded_index_without_schema_entry(tmp_path):
+    out, _ = _render_degraded(tmp_path)
+    index = json.loads((out / "数据集A" / "assets-index.json").read_text(encoding="utf-8"))
+    assert "schema" not in index, "降级模式 assets-index.json 不应含 schema 条目"
+    assert "降级模式" in index["说明"]
+
+
+def test_render_degraded_processing_report_marks(tmp_path):
+    out, _ = _render_degraded(tmp_path)
+    report = (out / "数据集A" / "处理报告.md").read_text(encoding="utf-8")
+    assert "降级模式" in report
+    assert "database_schema.json" in report and "未生成" in report
+    # 非降级对照不含降级字样
+    out2, _ = _render(tmp_path / "normal")
+    normal = (out2 / "数据集A" / "处理报告.md").read_text(encoding="utf-8")
+    assert "降级模式" not in normal
+
+
+def test_render_degraded_report_refreshes_after_recovery(tmp_path):
+    """处理报告 marker 对比刷新：降级→全量（恢复）与全量→降级均覆盖写。"""
+    out, _ = _render_degraded(tmp_path)
+    pr = out / "数据集A" / "处理报告.md"
+    assert "降级模式" in pr.read_text(encoding="utf-8")
+    # 恢复：全量重渲染（同一目录），报告应刷新掉降级字样
+    render_assets.render(_structure(), _analysis1(), _analysis2(), str(out), "数据集A")
+    recovered = pr.read_text(encoding="utf-8")
+    assert "降级模式" not in recovered
+    assert "database_schema.json（建表定义 + 入库材料）" in recovered
+    assert (out / "数据集A" / "database_schema.json").exists()
+    # 反向：再降级渲染，报告应重新标注
+    render_assets.render(_structure(), _analysis1(), _analysis2_degraded(), str(out), "数据集A")
+    assert "降级模式" in pr.read_text(encoding="utf-8")
+
+
 def test_render_overwrite_on_rerun(tmp_path, capsys):
     """二次渲染应覆盖写入（无跳过消息），输出确定一致；并清理孤儿 chunk topic。"""
     out, _ = _render(tmp_path)

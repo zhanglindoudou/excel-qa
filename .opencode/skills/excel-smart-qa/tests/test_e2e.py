@@ -161,7 +161,9 @@ def _analysis2_for_wide():
                 {"表名": "运量明细", "字段名": "备注", "字段说明": "补充说明", "用户说法": ["备注"], "单位": None},
             ],
             "表关系": [],
-            "指标计算规则": [{"指标名": "总运量", "计算规则": "SUM(运量)", "涉及字段": ["运量"]}],
+            "指标计算规则": [{"指标名": "总运量", "计算规则": "SUM(运量)",
+                             "说明": "统计周期：月度；统计范围：全部地区；单位：万吨",
+                             "涉及字段": ["运量"]}],
             "字段分类": [
                 {"字段名": "地区", "分类": "维度"}, {"字段名": "运量", "分类": "度量"},
                 {"字段名": "月份", "分类": "时间"}, {"字段名": "备注", "分类": "其他"},
@@ -204,6 +206,30 @@ def _analysis2_for_wide():
         },
         "处理说明": "端到端测试样例",
     }
+
+
+def test_e2e_degraded_pipeline(tmp_path):
+    """降级模式端到端：analysis2 无 schema 键（步骤C失败跳过）→ 不产出
+    database_schema.json，其余资产齐全，处理报告/索引标注降级。"""
+    xlsx = tmp_path / "宽表.xlsx"
+    _make_wide_sample(xlsx)
+    a2 = _analysis2_for_wide()
+    a2.pop("数据库schema与入库材料")
+    out_root = _run_pipeline(str(xlsx), str(tmp_path / "work"), str(tmp_path / "output"),
+                             "宽表样例", _analysis1_for_wide(), a2)
+    files = os.listdir(out_root)
+    assert "database_schema.json" not in files, "降级模式不应产出 database_schema.json"
+    for f in ["database-spec.md", "database_metadata.json", "assets-index.json",
+              "校验报告.md", "处理报告.md", "chunks"]:
+        assert f in files, f"降级模式缺失资产: {f}"
+    index = json.load(open(os.path.join(out_root, "assets-index.json"), encoding="utf-8"))
+    assert "schema" not in index, "降级模式索引不应含 schema 条目"
+    assert "降级模式" in index["说明"]
+    report = open(os.path.join(out_root, "处理报告.md"), encoding="utf-8").read()
+    assert "降级模式" in report and "database_schema.json" in report
+    assert os.path.exists(os.path.join(out_root, "chunks", "运量概览", "chunk.json"))
+    spec_md = open(os.path.join(out_root, "database-spec.md"), encoding="utf-8").read()
+    assert "运量" in spec_md
 
 
 def test_e2e_full_pipeline(tmp_path):

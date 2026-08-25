@@ -349,9 +349,13 @@ def _validate_statistical_clarity(structure, analysis2, errors):
 
 def validate(structure, analysis1, analysis2, chunks=None):
     errors = []
+    degraded = common.is_analysis2_degraded(analysis2)
     _validate_spec_fields(structure, analysis1, analysis2, errors)
     _validate_metrics(analysis2, analysis1, errors, structure=structure)
-    _validate_relations(structure, analysis1, analysis2, errors)
+    if not degraded:
+        # 降级模式（步骤C失败跳过，无 schema 键）：表关系与层级表结构一致性
+        # 校验无可校验对象，跳过（draft_errors 对空 tables 会误报 HIER_* 错误）
+        _validate_relations(structure, analysis1, analysis2, errors)
     _validate_chunks(analysis2, chunks, errors)
     _validate_chunk_purity(analysis2, errors)
     _validate_column_constraints(analysis2, errors)
@@ -359,8 +363,9 @@ def validate(structure, analysis1, analysis2, chunks=None):
     _validate_statistical_clarity(structure, analysis2, errors)
     # 层级表结构一致性（spec §5.2 强制校验：表集合必须与程序草案一致）
     # M7：draft_errors 内部已遍历全部 sheet——单次调用，多层级 sheet 不重复报错
-    hier_errors = draft_errors(structure, analysis2.get("数据库schema与入库材料", {}).get("tables", []))
-    errors.extend(hier_errors)
+    if not degraded:
+        hier_errors = draft_errors(structure, analysis2["数据库schema与入库材料"].get("tables", []))
+        errors.extend(hier_errors)
     return errors
 
 
@@ -375,6 +380,12 @@ def render_final_report(structure, analysis2, errors, rounds=0):
         f"- 警告数: {sum(1 for e in errors if e['severity'] == 'warning')}",
         "",
     ]
+    if common.is_analysis2_degraded(analysis2):
+        # 降级说明作 header 行（不混入 error/warning 清单，避免被修正循环误消费）
+        lines.append("- 降级模式：数据库schema与入库材料缺失（步骤C未通过），"
+                     "表关系/schema 相关校验已跳过；缺 database_schema.json，"
+                     "入库/落地/向量化不可用。")
+        lines.append("")
     if not errors:
         lines.append("知识资产一致性校验通过，全部内容与确认逻辑模型一致。")
     else:
