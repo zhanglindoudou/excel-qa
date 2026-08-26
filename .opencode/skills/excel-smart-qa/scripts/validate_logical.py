@@ -144,16 +144,27 @@ def _split_join_key(join_key):
     """拆分关联键表达式「本表字段 = 关联表字段」为两侧字段列表（P0-1）。
 
     复合键用逗号/顿号分隔（如「年份, 地区 = 年份, 地区」）；无 '=' 时整段视为
-    本表侧字段（容忍 LLM 漏写右侧）。去掉引号/反引号包裹。
+    本表侧字段（容忍 LLM 漏写右侧）。去掉引号/反引号包裹；带「表名.字段名」
+    前缀的 token 剥离表名前缀（LLM 常把关联表字段写成 enterprise.enterprise_id，
+    与字段名比对时需先剥前缀，否则误报 REL_FIELD_UNKNOWN 假阳性，P1-7）。
     """
     if not isinstance(join_key, str):
         return [], []
     _bq = chr(96)
-    parts = [p.strip().strip('"').strip(_bq) for p in join_key.split("=", 1)]
+
+    def _clean(tok):
+        tok = tok.strip().strip('"').strip(_bq)
+        # 剥离「表名.字段名」前缀（表名不含点，字段名保留；形如 表.字段 / "表"."字段"）
+        m = re.match(r'^[^.\s]+\s*\.\s*(.+)$', tok)
+        if m:
+            tok = m.group(1).strip().strip('"').strip(_bq)
+        return tok
+
+    parts = [_clean(p) for p in join_key.split("=", 1)]
     if len(parts) != 2:
         return ([parts[0]] if parts and parts[0] else []), []
-    lhs = [p.strip().strip('"').strip(_bq) for p in re.split(r"[,，、]", parts[0]) if p.strip()]
-    rhs = [p.strip().strip('"').strip(_bq) for p in re.split(r"[,，、]", parts[1]) if p.strip()]
+    lhs = [_clean(p) for p in re.split(r"[,，、]", parts[0]) if _clean(p)]
+    rhs = [_clean(p) for p in re.split(r"[,，、]", parts[1]) if _clean(p)]
     return lhs, rhs
 
 

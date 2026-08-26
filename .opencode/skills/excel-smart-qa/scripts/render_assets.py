@@ -322,7 +322,10 @@ def _render_database_spec_md(analysis2, enum_map=None, totals=None, annotations=
     lines.append("")
     if spec["指标计算规则"]:
         for m in spec["指标计算规则"]:
-            lines.append(f"- {m['指标名']}：{m['计算规则']}（涉及字段：{'、'.join(m['涉及字段'])}）")
+            # P1-6：指标「单位」字段（结构化）写入说明书，供 SQL 生成与答案格式化消费
+            unit = m.get("单位")
+            unit_part = f"，单位：{unit}" if unit else ""
+            lines.append(f"- {m['指标名']}：{m['计算规则']}（涉及字段：{'、'.join(m['涉及字段'])}）{unit_part}")
     else:
         lines.append("无。")
     lines.append("")

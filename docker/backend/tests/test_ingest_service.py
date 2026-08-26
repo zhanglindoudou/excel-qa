@@ -18,6 +18,7 @@ from app.ingest_service import (
     _ANALYSIS2_TABLE_RULES,
     _PRESERVE_INSTRUCTION,
     _is_business_entity_column,
+    _repair_stat_units,
 )
 
 
@@ -896,3 +897,20 @@ def test_repair_truncated_json_escaped_quote_not_counted():
     repaired = _repair_truncated_json(bad)
     assert repaired is not None
     assert json.loads(repaired) == {"a": 'say "hi'}
+
+
+def test_repair_stat_units_writes_structured_unit(tmp_path):
+    """_repair_stat_units 为缺单位指标写入结构化「单位」字段（P1-6）。"""
+    a1 = {"字段语义": [{"列": "运量", "单位": "万吨"}]}
+    a2 = {"数据库说明书": {"指标计算规则": [{"指标名": "总运量", "计算规则": "SUM(运量)", "涉及字段": ["运量"]}]}}
+    a1_path = tmp_path / "a1.json"
+    a2_path = tmp_path / "a2.json"
+    struct_path = tmp_path / "struct.json"
+    a1_path.write_text(json.dumps(a1, ensure_ascii=False), encoding="utf-8")
+    a2_path.write_text(json.dumps(a2, ensure_ascii=False), encoding="utf-8")
+    struct_path.write_text(json.dumps({"sheets": []}), encoding="utf-8")
+    changed = _repair_stat_units(str(a2_path), str(a1_path), str(struct_path))
+    assert changed
+    out = json.loads(a2_path.read_text(encoding="utf-8"))
+    m = out["数据库说明书"]["指标计算规则"][0]
+    assert m.get("单位") == "万吨"

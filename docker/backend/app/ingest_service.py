@@ -435,10 +435,12 @@ def _repair_stat_units(a2_path: str, a1_path: str, structure_path: str) -> bool:
                         unit_found = col_units[fname]
                         break
 
-            if unit_found:
-                m["说明"] = (description + f"（计量单位：{unit_found}）").strip()
-            else:
-                m["说明"] = (description + "（计量单位待确认）").strip()
+            # P1-6：写入结构化「单位」字段（schema_analysis2 已支持），并保留说明文案
+            # 兜底产物必须对下游可见——render_assets 渲染指标规则时输出 m["单位"]，
+            # 若只写「说明」会被渲染丢弃（单位信息对 SQL 生成零收益）
+            unit_val = unit_found or "待确认"
+            m["单位"] = unit_val
+            m["说明"] = (description + f"（计量单位：{unit_val}）").strip()
             changed = True
 
     if changed:

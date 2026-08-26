@@ -2302,3 +2302,46 @@ def test_entity_gate_full_chain_from_created_task(monkeypatch):
                             {"url": "http://x", "model": "m"})
     ds = {c["dataset_id"] for c in cands}
     assert ds == {"net_ds"}, f"实体闸门应剔除酒店候选，实际: {ds}"
+
+# ============================================================
+# P1-8 执行错误分类与重试 prompt 路由
+# ============================================================
+
+def test_classify_syntax_error():
+    """语法类错误信息 → syntax。"""
+    assert rag_pipeline._classify_exec_error("syntax error at or near \"FROM\"") == "syntax"
+    assert rag_pipeline._classify_exec_error("unterminated quoted identifier") == "syntax"
+    assert rag_pipeline._classify_exec_error("trailing junk after numeric literal") == "syntax"
+
+
+def test_classify_type_error():
+    """类型/单位类错误信息 → type。"""
+    assert rag_pipeline._classify_exec_error("operator does not exist: numeric / character varying") == "type"
+    assert rag_pipeline._classify_exec_error("cannot be cast automatically to type integer") == "type"
+    assert rag_pipeline._classify_exec_error("invalid input syntax for type numeric") == "type"
+
+
+def test_classify_other_error():
+    """其余错误（如列不存在/权限）→ other。"""
+    assert rag_pipeline._classify_exec_error("column \"foo\" does not exist") == "other"
+
+
+def test_build_retry_prompt_syntax_focuses_syntax():
+    """语法类 prompt 聚焦语法修复。"""
+    p = rag_pipeline._build_error_retry_prompt("问题", "syntax error", "SELECT 1", "syntax")
+    assert "语法" in p
+    assert "CAST" not in p
+
+
+def test_build_retry_prompt_type_focuses_cast():
+    """类型类 prompt 含单位剥离 cast 指引。"""
+    p = rag_pipeline._build_error_retry_prompt("问题", "cannot be cast", "SELECT 1", "type")
+    assert "CAST" in p
+    assert "REGEXP_REPLACE" in p
+
+
+def test_build_retry_prompt_other_has_both_hints():
+    """other 类 prompt 同时给语法与类型提示（保持原行为）。"""
+    p = rag_pipeline._build_error_retry_prompt("问题", "column x does not exist", "SELECT 1", "other")
+    assert "语法" in p
+    assert "CAST" in p

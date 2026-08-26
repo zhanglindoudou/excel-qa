@@ -62,7 +62,8 @@
               "指标名": { "type": "string" },
               "计算规则": { "type": "string" },
               "涉及字段": { "type": "array", "items": { "type": "string" } },
-              "可加性": { "enum": ["可直接SUM", "不可直接SUM（需重算）"], "description": "指标是否可直接 SUM 聚合" }
+              "可加性": { "enum": ["可直接SUM", "不可直接SUM（需重算）"], "description": "指标是否可直接 SUM 聚合" },
+              "单位": { "type": "string", "description": "指标计量单位（如 万元/元/吨/%；可选，写入说明书供 SQL 生成与答案格式化消费）" }
             }
           }
         },

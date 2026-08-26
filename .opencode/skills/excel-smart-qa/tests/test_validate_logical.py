@@ -301,3 +301,41 @@ def test_type_mismatch_exempt_for_hierarchy_seq_col():
                 "候选逻辑模型": []}
     errors = validate_logical.validate(structure, analysis)
     assert not [e for e in errors if e["code"] == "TYPE_MISMATCH"], errors
+
+
+def test_relation_join_key_with_table_prefix_ok():
+    """关联键一侧带表名前缀（球员id = 篮球运动员.词条id）→ 前缀剥离后字段存在，不报错（P1-7）。"""
+    a = _analysis()
+    a["候选逻辑模型"] = [
+        {
+            "表名": "比赛记录", "表说明": "x", "粒度": "x",
+            "字段": [{"字段名": "球员id", "来源列": "球员id", "字段类型": "VARCHAR", "字段说明": "x", "单位": None, "主键": False}],
+            "表关系": [{"关联表": "篮球运动员", "关联方式": "多对一", "说明": "x", "关联字段": "球员id = 篮球运动员.词条id"}],
+        },
+        {
+            "表名": "篮球运动员", "表说明": "x", "粒度": "x",
+            "字段": [{"字段名": "词条id", "来源列": "词条id", "字段类型": "VARCHAR", "字段说明": "x", "单位": None, "主键": True}],
+            "表关系": [],
+        },
+    ]
+    errors = _errors(analysis=a)
+    assert not any("关联键" in m for m in _msgs(errors))
+
+
+def test_relation_join_key_prefix_on_both_sides_ok():
+    """关联键两侧都带表名前缀（比赛记录.球员id = 篮球运动员.词条id）→ 均可剥离，不报错（P1-7）。"""
+    a = _analysis()
+    a["候选逻辑模型"] = [
+        {
+            "表名": "比赛记录", "表说明": "x", "粒度": "x",
+            "字段": [{"字段名": "球员id", "来源列": "球员id", "字段类型": "VARCHAR", "字段说明": "x", "单位": None, "主键": False}],
+            "表关系": [{"关联表": "篮球运动员", "关联方式": "多对一", "说明": "x", "关联字段": "比赛记录.球员id = 篮球运动员.词条id"}],
+        },
+        {
+            "表名": "篮球运动员", "表说明": "x", "粒度": "x",
+            "字段": [{"字段名": "词条id", "来源列": "词条id", "字段类型": "VARCHAR", "字段说明": "x", "单位": None, "主键": True}],
+            "表关系": [],
+        },
+    ]
+    errors = _errors(analysis=a)
+    assert not any("关联键" in m for m in _msgs(errors))

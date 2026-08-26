@@ -12,6 +12,7 @@ import sys
 
 from scripts import common
 from scripts.hierarchy import draft_errors
+from scripts.validate_logical import _split_join_key
 
 MAX_ASSET_CORRECTION_ROUNDS = 3
 
@@ -128,6 +129,35 @@ def _validate_relations(structure, analysis1, analysis2, errors):
                 f"表关系关联键不一致: 说明书「{tname}→{rel_table}」为「{spec_key}」，schema 为「{schema_key}」",
                 f"说明书.表关系[{tname}]",
             ))
+
+    # P1-7：schema 表关系关联键两侧字段必须真实存在于最终 schema 列
+    # （analysis1 的 REL_FIELD_UNKNOWN 只覆盖逻辑模型；此处是物理列的最后一道闸门，
+    #  防止编造/带前缀的关联键流入说明书误导 SQL JOIN 生成）
+    schema_cols: dict = {}
+    for t in analysis2["数据库schema与入库材料"]["tables"]:
+        schema_cols[t["表名"]] = {c.get("字段名") for c in t.get("columns", [])}
+    for t in analysis2["数据库schema与入库材料"]["tables"]:
+        for r in t.get("表关系", []):
+            key = r.get("关联字段")
+            if not key:
+                continue
+            lhs, rhs = _split_join_key(key)
+            local_cols = schema_cols.get(t["表名"], set())
+            rel_cols = schema_cols.get(r.get("关联表"), set())
+            for f in lhs:
+                if f and f not in local_cols:
+                    errors.append(_error(
+                        "REL_KEY_COLUMN_UNKNOWN",
+                        f"表关系关联键「{key}」本表侧字段在 schema 中不存在: {f}",
+                        f"schema.tables[{t['表名']}].表关系",
+                    ))
+            for f in rhs:
+                if f and f not in rel_cols:
+                    errors.append(_error(
+                        "REL_KEY_COLUMN_UNKNOWN",
+                        f"表关系关联键「{key}」关联表「{r.get('关联表')}」侧字段在 schema 中不存在: {f}",
+                        f"schema.tables[{t['表名']}].表关系",
+                    ))
 
 
 def _validate_chunks(analysis2, chunks, errors):

@@ -872,3 +872,15 @@ def test_render_spec_relation_join_key(tmp_path):
     render_assets.render(_structure(), _analysis1(), a2, str(out), "数据集A")
     md = (out / "数据集A" / "database-spec.md").read_text(encoding="utf-8")
     assert "关联键：地区 = 目标地区" in md
+
+
+def test_render_metric_unit_in_spec(tmp_path):
+    """指标计算规则含「单位」字段 → 说明书指标规则行包含单位（P1-6）。"""
+    a2 = _analysis2()
+    a2["数据库说明书"]["指标计算规则"] = [
+        {"指标名": "总运量", "计算规则": "SUM(运量)", "涉及字段": ["运量"], "单位": "万吨"}
+    ]
+    out = tmp_path / "output"
+    render_assets.render(_structure(), _analysis1(), a2, str(out), "数据集A")
+    md = (out / "数据集A" / "database-spec.md").read_text(encoding="utf-8")
+    assert "单位：万吨" in md

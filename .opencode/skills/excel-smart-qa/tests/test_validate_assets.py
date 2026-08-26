@@ -272,3 +272,22 @@ def test_hierarchy_errors_not_duplicated_per_sheet():
     msgs = [e["message"] for e in hier]
     assert msgs.count("层级表 S1_groups（groups）缺失") == 1
     assert msgs.count("层级表 S2（detail）缺失") == 1
+
+def test_relation_join_key_column_unknown():
+    """schema 表关系关联键引用不存在的列 → 报错（P1-7）。"""
+    a2 = _analysis2()
+    a2["数据库schema与入库材料"]["tables"][0]["表关系"] = [
+        {"表名": "运量表", "关联表": "运量表", "关联方式": "多对一", "说明": "x", "关联字段": "地区 = 幽灵列"}
+    ]
+    errors = _errors(analysis2=a2)
+    assert any("幽灵列" in m and "关联键" in m for m in _msgs(errors))
+
+
+def test_relation_join_key_column_with_table_prefix_ok():
+    """关联键带表名前缀但字段实际存在 → 不报错（P1-7）。"""
+    a2 = _analysis2()
+    a2["数据库schema与入库材料"]["tables"][0]["表关系"] = [
+        {"表名": "运量表", "关联表": "运量表", "关联方式": "多对一", "说明": "x", "关联字段": "地区 = 运量表.地区"}
+    ]
+    errors = _errors(analysis2=a2)
+    assert not any("关联键" in m for m in _msgs(errors))

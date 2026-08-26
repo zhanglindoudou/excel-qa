@@ -1408,6 +1408,67 @@ def regenerate_sql_with_values(question, spec_content, sql, evidence, task_id,
     return sql2
 
 
+# ── P1-8：执行失败按错误类型路由 ────────────────────────────
+# 语法类（引号/关键字缺失）→ 只修语法；类型/单位类（varchar 上聚合、
+# 带单位列未 cast）→ 追加类型重写与单位剥离指引；其余 → 两者都给。
+
+_EXEC_ERROR_SYNTAX_MARKS = (
+    "syntax error", "unterminated", "trailing junk", "at or near",
+    "missing from-clause", "zero-length delimited", "end of input", "unexpected",
+)
+_EXEC_ERROR_TYPE_MARKS = (
+    "operator does not exist", "cannot be cast", "invalid input syntax for type",
+    "character varying", "numeric", "integer", "bigint", "double precision",
+    "real", "text", "boolean", "date", "time",
+)
+
+
+def _classify_exec_error(error):
+    """执行错误分类：syntax（语法）/ type（类型与单位剥离）/ other（其余）。"""
+    err = (error or "").lower()
+    if any(m in err for m in _EXEC_ERROR_SYNTAX_MARKS):
+        return "syntax"
+    if any(m in err for m in _EXEC_ERROR_TYPE_MARKS):
+        return "type"
+    return "other"
+
+
+def _build_error_retry_prompt(question, error, sql, kind):
+    """按错误类型构建执行失败重试 prompt（P1-8）。
+
+    syntax：只修语法、保持意图；type：追加单位剥离 cast 与列类型重写指引；
+    other：语法与类型提示都给（保持原行为）。
+    """
+    base = (
+        f"用户问题：{question}\n\n"
+        f"上次生成的 SQL 执行失败，PostgreSQL 错误信息：\n{(error or '')[:500]}\n\n"
+        f"出错的 SQL：\n{sql}\n\n"
+    )
+    if kind == "syntax":
+        return base + (
+            "请修复 SQL 的语法问题（如引号未闭合、标识符拼写、数字字面量、"
+            "关键字缺失等），保持查询意图完全不变，重新生成。只输出 SQL。"
+        )
+    if kind == "type":
+        return base + (
+            "SQL 执行失败是类型/单位问题。请检查：\n"
+            "1. 是否存在「带单位文本列」（值如 30度/10万/500米）未剥离单位就做数值比较或聚合——"
+            "需改为 CAST(REGEXP_REPLACE(列名, '[^0-9.\\-]', '', 'g') AS NUMERIC) 后再比较/聚合"
+            "（用正则剥全部非数字字符，容忍单位变体，勿用 REPLACE 只剥单个单位名）\n"
+            "2. 聚合函数作用在错误的列类型上（如 varchar 列上 AVG/SUM）——按说明书字段类型"
+            "重写聚合或先 CAST 为数值\n"
+            "3. 需要时允许调整涉及的列，但保持查询意图与过滤条件不变。只输出 SQL。"
+        )
+    return base + (
+        "请修复 SQL 的语法问题（如引号未闭合、标识符拼写、数字字面量、"
+        "关键字缺失等），保持查询意图完全不变，重新生成。只输出 SQL。\n"
+        "若错误信息含类型相关提示（如 operator does not exist / character varying / "
+        "cannot be cast），优先检查：是否存在「带单位文本列」（值如 30度/10万）"
+        "未剥离单位就被数值比较或聚合——需改为 "
+        "CAST(REGEXP_REPLACE(列名, '[^0-9.\\-]', '', 'g') AS NUMERIC) 后再比较/聚合"
+        "（用正则剥全部非数字字符，容忍单位变体，勿用 REPLACE 只剥单个单位名）。"
+    )
+
 def regenerate_sql_with_error(question, spec_content, sql, error, task_id,
                               llm_cfg, schema=None, tables=None,
                               retry_model=None, table_columns=None):
@@ -1420,18 +1481,9 @@ def regenerate_sql_with_error(question, spec_content, sql, error, task_id,
     返回通过校验的新 SQL；校验失败/LLM 异常返回 None（调用方回退原错误信息）。
     """
     update_task(task_id, stage="generating_sql")
-    retry_prompt = (
-        f"用户问题：{question}\n\n"
-        f"上次生成的 SQL 执行失败，PostgreSQL 错误信息：\n{(error or '')[:500]}\n\n"
-        f"出错的 SQL：\n{sql}\n\n"
-        f"请修复 SQL 的语法问题（如引号未闭合、标识符拼写、数字字面量、"
-        f"关键字缺失等），保持查询意图完全不变，重新生成。只输出 SQL。\n"
-        f"若错误信息含类型相关提示（如 operator does not exist / character varying / "
-        f"cannot be cast），优先检查：是否存在「带单位文本列」（值如 '30度'/'10万'）"
-        f"未剥离单位就被数值比较或聚合——需改为 "
-        f"CAST(REGEXP_REPLACE(列名, '[^0-9.\\-]', '', 'g') AS NUMERIC) 后再比较/聚合"
-        f"（用正则剥全部非数字字符，容忍单位变体，勿用 REPLACE 只剥单个单位名）。"
-    )
+    # P1-8：按错误类型路由重试策略（语法类只修语法；类型/单位类追加 cast 指引）
+    kind = _classify_exec_error(error)
+    retry_prompt = _build_error_retry_prompt(question, error, sql, kind)
     logger.debug("执行失败重试 prompt（节选）: %s...", retry_prompt[:500])
     try:
         sql2 = db_utils.call_chat(
