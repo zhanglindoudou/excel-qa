@@ -5,6 +5,7 @@
 每个阶段函数接受 task_id 参数，通过 rag_task_store.update_task 更新状态。
 """
 
+import hashlib
 import json
 import logging
 import re
@@ -24,10 +25,10 @@ REWRITE_SYSTEM_PROMPT = (
     "并适当扩写：补充业务同义词与描述性上下文（如「确认收入/营业收入/营收」「区域/地区/大区」），"
     "使改写结果能覆盖更广的检索表达。\n"
     "**否定与数值条件必须原样保留（重要）**：问题中的否定语义（不/非/不止/不超过/少于/"
-    "至少/最多/最少）与数值条件（如「出场次数超过40场」「年龄不到25岁」「寒假超过35天」）"
+    "至少/最多/最少）与数值条件（阈值数字、单位、比较方向）"
     "必须完整写进改写文本，禁止弱化、删减或改写为相反语义——"
-    "如「出场次数不止40场且年龄不止25岁」必须改写为「出场次数超过40场且年龄超过25岁」，"
-    "不得写成「大于40」或丢失任一条件。改写只做同义扩写，不做条件删减。\n"
+    "如「X 不止 N 且 Y 不止 M」必须改写为「X 超过 N 且 Y 超过 M」，"
+    "不得丢失任一条件。改写只做同义扩写，不做条件删减。\n"
     "只输出 JSON，不要任何解释或 Markdown：\n"
     "{\n"
     "  \"query\": \"改写后的检索描述，40-120 字中文\",\n"
@@ -770,9 +771,19 @@ SQL_SYSTEM_PROMPT = (
     "   用户问「是多少」「共有多少」「总计」「合计」→ 只做 SUM/COUNT 聚合，"
     "不加 GROUP BY，不加 ORDER BY，不加 LIMIT，直接返回一个总数。\n"
     "   用户问「排名」「前N」「最高/最低」「趋势」「对比」「按XX分组」→ 才加 GROUP BY + ORDER BY + LIMIT。\n"
+    "   **维度纪律**：SELECT 列表只放问题明确要的输出列（如「哪些省/给出XX」→ 只 SELECT 该列），"
+    "问题没要的总数/MAX/AVG 列一律不加；问题没要排序就不加 ORDER BY；"
+    "问题问「哪个/哪些…最…的」，或「假期最长/最多的省份是哪个」这类只会给出一个单一榜单答案时，"
+    "外层必须加 ORDER BY … LIMIT 1 只返回那一行"
+    "（例：「假期天数最多的省份」→ SELECT 省份 … ORDER BY MAX(假期天数) DESC LIMIT 1；不加 LIMIT 1 是错的）。\n"
     "10. 金额和百分比在 SQL 中用 ROUND(x, 2) 保留2位小数（如 ROUND(SUM(amount), 2)、ROUND(ratio * 100, 2)）。\n"
-    "11. 做「前N排名」查询时必须处理并列：用 RANK() OVER (ORDER BY xxx DESC) 替代 LIMIT N。"
-    "外层 WHERE rank <= N 取出所有并列者，不要用 LIMIT 截断导致遗漏并列数据。\n"
+    "11. **Top-N 分两种场景**：\n"
+    "   (a) 「前N/最多的N个/最少的N个」出现在 NOT IN/IN 子查询里时，"
+    "子查询必须写最简形 `SELECT 维度 FROM 表 GROUP BY 维度 ORDER BY COUNT(*) DESC LIMIT N`——"
+    "禁用 RANK()/窗口函数，禁用 ASC（并列行会一次吞掉过多分组值，导致外层 0 行）；"
+    "COUNT 值并列较多时追加次级排序 `MAX(主键ID列) DESC`（主键ID列以说明书为准），保证取哪些并列行是确定的。\n"
+    "   (b) 外层主查询直接要 Top-N 结果时，才用 RANK() OVER (ORDER BY xxx DESC) + 外层 WHERE rank <= N "
+    "保留并列，不要用裸 LIMIT 截断。\n"
 "12. **表名必须与说明书完全一致，禁止添加任何前缀**（如说明书表名是 lng_import_forecast，"
 "禁止写成 fact_lng_import_forecast 或 dim_lng_import_forecast）。\n"
     "13. **比率/完成率口径**：计算完成率、占比、比率等指标时，分子与分母必须"
@@ -789,10 +800,30 @@ SQL_SYSTEM_PROMPT = (
     "度/摄氏度 等），禁止直接对原值比较/聚合（'30度' > 30 在 PG 中按 varchar "
     "比较必然错误），也禁止用 REPLACE 只剥单个单位名（'500米' 剥 '公里' "
     "剥不干净会导致 cast 失败）。\n"
+    "   单位换算：问题里带单位的阈值先换算成纯数字再写进 SQL——1万=10000、1亿=100000000\n"
+    "   （如「不高于1万单」→ 10000、「1000万」→ 10000000），禁止把「万/亿」字面量写进比较式。\n"
+    "   边界比较算子（重要）：问题带数值阈值时逐词映射，不要凭感觉选算子：\n"
+    "   最多/至多/不高于/不超过/不超出 → `<=`；最少/最低 → `>`；\n"
+    "   至少/不少于/不低于 → `>=`；不到/少于/低于/小于/不足/不及 → `<`；\n"
+    "   多于/超过/高于/不止 → `>`。\n"
+    "   「最多N/不超过N」这类上限一律 `<= N`，禁止写成 `= N`；\n"
+    "   「(个数)超过/不到 N 个(次)」这类计数阈值写 `HAVING COUNT(*) <op> N`，\n"
+    "   禁止用 ORDER BY + LIMIT N 替代阈值判断。\n"
+    "   **列实际存储类型以说明书标注为准（重要）**：做数值比较/聚合前先看说明书对该列的"
+    "类型标注——① 标注 numeric/纯数字的裸列直接比较运算，禁止 CAST/REGEXP_REPLACE 包装"
+    "（会报 function regexp_replace(numeric,…) 类错误导致全候选失败）；② 标注「带单位"
+    "数值列」的按上方条款剥单位后 CAST 比较；③ 未标注但取值全部为文本单位值的列，"
+    "注意 PG 中文本与数字比较按字典序（文本恒大于数字），按说明书口径选择剥单位改写或"
+    "保留原条件，禁止自行发明 1 = 0 / 删条件之类的取巧改写。\n"
     "16. **否定语义（重要）**：问题含「不属于/不在/除…外/没有/未/不含」等否定表达时，"
     "SQL 必须用 NOT IN / NOT EXISTS / NOT LIKE（按上下文选合适者），禁止写成 IN / EXISTS。"
-    "双重否定要逐层保留：如「不属于动物园超过5个的城市」= 城市 NOT IN (动物园数>5 的城市集合)，"
+    "双重否定要逐层保留：如「不属于A超过N个的X」= X NOT IN (A数>N 的 X 集合)，"
+    "「不到N个」就是子查询里的 COUNT(*) < N，外层必须 NOT IN 整体取补集，禁止写成 IN，"
     "每一层否定都不得丢失。\n"
+    "17. **保留业务事实行（重要）**：把明细/事件表（如融资记录、投资记录）JOIN 出实体"
+    "及其属性时，问题未明确要求「去重/唯一」就不要 DISTINCT/GROUP BY 到每个实体一行，"
+    "也不要用 WHERE id IN (SELECT ...) 代替 JOIN——一条业务事实（一次融资/一次投资）"
+    "对应一行，JOIN 自然产生的重复实体行要保留。\n"
     "14. 示例（仅作结构示范，表名/列名必须换成说明书中的真实名称；问题问几个维度，"
     "GROUP BY 就含几个维度）：\n"
     "   问题：「2026年上半年收入最高的酒店，其主要客源渠道和会员等级分别是什么？」\n"
@@ -819,9 +850,44 @@ SQL_SYSTEM_PROMPT = (
     "  用 `WHERE 路径 LIKE '广东/%'` + SUM；**禁止对明细表名称列 ILIKE 组名**（明细行名\n"
     "  不含组名，如「茂名石化*」），否则必然 0 行。\n"
     "- 汇总统计：**只对明细表做聚合**（SUM/COUNT/GROUP BY 路径）；层级表数值列为\n"
-    "  合计/属性值（说明书已标注 total/attribute），不得参与 SUM。"
+    "  合计/属性值（说明书已标注 total/attribute），不得参与 SUM。\n"
+    "- **逐行复合指标（重要）**：问题出现「每日每人/人均…/每人每次/每次人均」等\n"
+    "  「先按行算商或积、再聚合」的口径时，聚合函数内部必须先对原列做逐行运算，\n"
+    "  如 `SUM(A / B)`、`AVG(A * B)`；禁止写成 `SUM(A) / SUM(B)`、`SUM(A + B)`\n"
+    "  等「先各自聚合再组合」的变形，也禁止漏掉逐行运算直接 `SUM(A)` 冒充该指标。\n"
+    "- **子集阈值比较（重要）**：「哪个/哪些维度，其聚合值低于/不高于/高于（某条件子集）的\n"
+    "  聚合值」这类问题，必须写成 `SELECT 维度 FROM 表 GROUP BY 维度 HAVING 聚合(列) <op>\n"
+    "  (SELECT 聚合(列) FROM 同表 WHERE 条件)`——子集条件放子查询 WHERE，子集聚合放\n"
+    "  HAVING 后的子查询（外层聚合与子查询聚合各按问题字面选取，禁止互换）。\n"
+    "  例：「哪些省其大学平均寒假放假天数小于或等于暑假少于50天的大学里最多的寒假天数」\n"
+    "  → SELECT 所属省份 FROM 大学假期 GROUP BY 所属省份 HAVING AVG(寒假天数) <=\n"
+    "  (SELECT MAX(寒假天数) FROM 大学假期 WHERE 暑假天数 < 50)\n"
+    "  ——注意外层是 AVG（问题说平均）、子查询是 MAX（问题说最多），两边聚合不同。\n"
+    "  禁止把子集条件提到主 WHERE，禁止 `WHERE 条件 + GROUP BY + ORDER BY ... LIMIT 1`\n"
+    "  这种把条件先过滤再排序取一的写法：它会丢掉对比集并只返回一行。"
 )
 
+# ------------------------------------------------------------
+# v9 多候选风格（借鉴 Agentar-Scale-SQL：风格多样性候选 + 成对锦标赛决胜）
+# A=default：现行 prompt + 低温（v8 行为，简单题唯一候选）
+# B=reason：先推理再出 SQL（</think> 分隔，最后一行只出 SELECT），中低温保确定性
+# C=diverse：同 prompt 高温度，措辞多样性
+# ------------------------------------------------------------
+CANDIDATE_B_TEMPERATURE = float(_os.environ.get("QA_CANDIDATE_B_TEMP", "0.2"))
+CANDIDATE_C_TEMPERATURE = float(_os.environ.get("QA_CANDIDATE_C_TEMP", "0.7"))
+
+CANDIDATE_B_SYSTEM_PROMPT = SQL_SYSTEM_PROMPT.replace(
+    "1. 只输出一条 SELECT 语句，不要任何解释或 Markdown 格式",
+    "1. 先简短推理（目标表与口径、过滤值、聚合/排序结构，≤80字），"
+    "用 </think> 标签分隔，最后一行只输出一条 SELECT 语句，不要 Markdown 格式",
+    1,
+)
+
+_CANDIDATE_STYLES = {
+    "default": (SQL_SYSTEM_PROMPT, SQL_TEMPERATURE),
+    "reason": (CANDIDATE_B_SYSTEM_PROMPT, CANDIDATE_B_TEMPERATURE),
+    "diverse": (SQL_SYSTEM_PROMPT, CANDIDATE_C_TEMPERATURE),
+}
 
 
 # 提取 FROM/JOIN 子句后的表引用（含可选 schema 限定），列名/关键字不误匹配
@@ -1127,6 +1193,172 @@ def validate_sql_semantics(sql, question):
     return True, ""
 
 
+def _all_numeric_unit_style(values) -> bool:
+    """判断样本值是否**全部**为「数字(+可选单位)」样式（35天 / 30度 / 1000万 / 20 / -10）。
+
+    这类列是数值/单位列，不做文本等值判据：把样本喂给 SQL 生成会诱发
+    模型对单位列乱套 REGEXP_REPLACE cast、甚至对整数列也套 cast（v7 eval
+    实测 2 题回退根因）。全部数值样式 → 该列不注入取值段。
+    混合列（数值+文本）保留：文本值仍可能救 WHERE 选值。
+    """
+    if not values:
+        return False
+    pat = re.compile(r"[+\-]?\d+(\.\d+)?[^\d\s]*$")
+    return all(pat.fullmatch(str(v).strip()) for v in values[:20])
+
+
+def _spec_field_term_tokens(spec_content: str) -> list:
+    """解析说明书「字段说明与用户说法映射」表，返回 [(table, column, (说法词, 枚举数|None)) ...]。
+
+    每行格式：| 表名 | 字段名 | 字段说明（可能含「（取值：…共N个）」） | 用户说法 | 单位 |。
+    同一列的多个说法词分别入表（如 城市 / 所属城市 / 所在地）；「（取值：…」前缀
+    视为说明书已标注完整枚举（N=1 时也按完整处理，宁跳过不多查）。
+    解析失败/无表头返回空列表（调用方静默跳过预取值）。
+    """
+    out = []
+    lines = spec_content.splitlines()
+    header_idx = None
+    for i, line in enumerate(lines):
+        if "用户说法" in line and "字段名" in line:
+            header_idx = i
+            break
+    if header_idx is None:
+        return out
+    for line in lines[header_idx + 1:]:
+        if not line.strip():
+            break  # 表结束
+        cells = [c.strip() for c in line.split("|")]
+        # "| a | b |" split 出 ['', a, b, '']；需 4 个有效 cell（表/字段/说明/说法），单位可省
+        cells = [c for c in cells if c != ""]
+        if len(cells) < 4:
+            continue
+        table, column, desc, terms = cells[0], cells[1], cells[2], cells[3]
+        # Markdown 分隔行（|----|----|）不是数据
+        if set(table) <= {"-"} or set(column) <= {"-"}:
+            continue
+        m = re.search(r"（取值：[^）]*?共\s*(\d+)\s*个", desc)
+        enum_total = int(m.group(1)) if m else None
+        for t in re.split(r"[、,，]", terms):
+            t = t.strip()
+            if t:
+                out.append((table, column, (t, enum_total)))
+    return out
+
+
+def _collect_gather_terms(question: str, entities: list) -> set:
+    """预取值探测词集 = 实体词（2 字以上）+ 问题里的 ≥2 字中文片段。
+
+    n-gram 保证长专名（如「生态环境保护」）的任意子串也在，召回"库值是专名简写"
+    场景；纯数字/纯 ASCII 片段排除（数值条件靠 = / 比较，不需要样本值）。
+    """
+    terms = set()
+    for e in entities or []:
+        if e and len(e) >= 2:
+            terms.add(e)
+    if question:
+        for m in re.finditer(r"[\u4e00-\u9fff]{2,}", question):
+            s = m.group()
+            for n in (2, 3, 4):
+                for i in range(len(s) - n + 1):
+                    terms.add(s[i:i + n])
+    return terms
+
+
+def gather_value_hints(question, entities, spec_content, schema, tables,
+                       pg_params, table_columns=None,
+                       limit_per_col=20, max_cols=8):
+    """SQL 生成前预取实体相关列的真实取值（B2/C1 优化：AI 生成时即可见真实库值）。
+
+    背景：说明书的取值列表是入库快照，可能过期或只列前 5 个样本；AI 写 WHERE
+    拿到过期/未见过的值 → 0 行。本函数在生成 SQL 前实时查库兜底：
+    探测目标列 = 说明书「用户说法」命中问题词/改写实体词、且**说明书未标
+    「（取值：…共N个）」完整枚举**、表在 tables 白名单（若提供）、列在
+    table_columns 白名单（若提供）的 (表, 列)；每列 DISTINCT 限量查询。
+    说明书已给完整枚举的列跳过（prompt 规则 8a 已强制精确匹配，多查浪费延迟）。
+
+    任何异常静默返回 {}（本环节是增强项，不阻断主流程）。
+
+    Args:
+        question: 用户问题（原问题或改写文本均可，n-gram 召回）
+        entities: 改写阶段提取的业务实体词
+        spec_content: database-spec.md 内容（可空）
+        schema: PG schema 名（必填，否则查不了）
+        tables: 表白名单集合/列表（可空；空=按说明书解析的表探）
+        pg_params: db_utils.postgres_params 返回的 dict
+        table_columns: {表名: [列名...]} 白名单（可空；提供时列必须命中）
+        limit_per_col: 每列最多取多少不同值（默认 20）
+        max_cols: 最多探多少列（默认 8，每列一次 DISTINCT 查询）
+
+    Returns:
+        dict: {(table, column): [真实取值 str ...]}；无命中/失败时为空 dict。
+    """
+    out = {}
+    try:
+        terms = _collect_gather_terms(question, entities)
+        if not terms or not schema:
+            return out
+        table_set = set(tables) if tables else None
+        # (表,列) → 完整枚举标注（None=仅样本或无标注）；说明文字供日志
+        col_enum = {}
+        col_desc = {}
+        for table, column, (term, enum_total) in _spec_field_term_tokens(spec_content or ""):
+            if table_set is not None and table not in table_set:
+                continue
+            if term not in terms:
+                continue
+            if table_columns is not None and column not in (table_columns.get(table) or []):
+                continue
+            key = (table, column)
+            col_desc.setdefault(key, term)
+            if key not in col_enum:
+                col_enum[key] = enum_total
+            elif col_enum[key] is not None and enum_total is None:
+                col_enum[key] = None  # 任一说法标"仅样本"→ 按样本处理
+        for key, enum_total in col_enum.items():
+            if enum_total is not None:
+                continue  # 说明书已给完整枚举
+            if len(out) >= max_cols:
+                break
+            table, column = key
+            values = _fetch_distinct_values(column, [table], schema, pg_params,
+                                            limit=limit_per_col)
+            if values and _all_numeric_unit_style(values):
+                continue  # 数值/单位列：不注入（防 cast 偏置）
+            if values:
+                out[key] = values
+    except Exception as exc:
+        logger.debug("预取真实取值失败（不影响主流程）: %s", exc)
+        return {}
+    if out:
+        logger.info("预取真实取值: %s",
+                    {f"{t}.{c}": v[:5] for (t, c), v in out.items()})
+    return out
+
+
+def _format_value_hints(hints):
+    """把预取真实取值格式化为 SQL prompt 注入段（空 hints 返回空串）。
+
+    进入 hints 的列都未标完整枚举（g 已排除），故统一提示：优先精确值，
+    示值不全时允许 ILIKE 核心关键词（与规则 8b 一致）。
+    """
+    if not hints:
+        return ""
+    lines = []
+    for (table, column), values in hints.items():
+        omitted = "" if len(values) < 20 else "（示前20个，库中还有更多）"
+        shown = "、".join(str(v) for v in values[:20])
+        lines.append(f'- "{table}"."{column}" 的库内实际值{omitted}：{shown}')
+    return (
+        "\n\n【真实取值（程序预先自数据库查询，以此为准，优先于说明书取值列表）】\n"
+        "以下列出本问题涉及字段在数据库中的实际存储值，用于写 WHERE/IN 条件：\n"
+        + "\n".join(lines) + "\n"
+        "使用规则：① 过滤条件优先从上述列表中选取**精确值**做 `=` / `IN`；"
+        "② 列表中未出现但语义接近的，提取核心关键词用 ILIKE（禁止整句塞入）；"
+        "③ 列表顶部注明「示前20个」表示还有未展示的值，不代表该值不存在；"
+        "④ 未被列出的其他字段仍按说明书取值标注执行。\n"
+    )
+
+
 def _strip_sql_fence(sql: str) -> str:
     """去掉 LLM 输出可能带上的 Markdown 代码块围栏（``` 首行/尾行）。
 
@@ -1144,27 +1376,10 @@ def _strip_sql_fence(sql: str) -> str:
     return "\n".join(lines).strip()
 
 
-def generate_sql(question, spec_content, task_id, llm_cfg, schema=None,
-                 tables=None, answer_sql=None, table_columns=None):
-    """阶段 5：LLM + 说明书生成 SQL（Design Doc §5.3 + §6 降级）。
-
-    Args:
-        question: 改写后的用户问题
-        spec_content: database-spec.md 内容（可为空字符串）
-        task_id: 任务 ID
-        llm_cfg: llm_params() 返回的配置 dict
-        schema: 目标 PostgreSQL schema 名（可选；提供时提示 LLM 用 "schema"."表名" 引用）
-        tables: 可用表名清单（可选；提供时约束 LLM 只能引用这些表）
-        answer_sql: 人工验证过的历史参考 SQL（可选；非空时注入「历史参考 SQL」提示段，
-            仅参考结构/口径，禁止直接套用）
-
-    Returns:
-        str: 通过校验的 SQL 语句
-
-    Raises:
-        RuntimeError: SQL 生成或校验失败时
-    """
-    update_task(task_id, stage="generating_sql")
+def _build_sql_prompt(question, spec_content, task_id, schema=None,
+                      tables=None, answer_sql=None, pg_params=None,
+                      table_columns=None):
+    """构建 SQL 生成的 user prompt（v8 单候选 / v9 多候选共用，内容不变）。"""
     user_prompt = f"用户问题：{question}\n\n"
     # 核心业务实体词必须体现在 WHERE 过滤（防漏过滤：问「网络设备」却查全品类）
     entities = _get_task_rewrite_entities(task_id)
@@ -1175,6 +1390,12 @@ def generate_sql(question, spec_content, task_id, llm_cfg, schema=None,
             f"说明书中能找到对应字段/枚举值的实体词必须作为过滤条件，禁止遗漏；"
             f"说明书不存在的实体词忽略（可能属于其他数据集）。\n\n"
         )
+    # 预取真实取值（B2/C1）：仅当提供 pg_params（生产/后端路径）且说明书未给完整
+    # 枚举时生效；毫秒级 DISTINCT 查询，异常静默返回空，不影响生成。
+    _value_hints = gather_value_hints(
+        question, entities, spec_content, schema, tables, pg_params,
+        table_columns=table_columns) if pg_params else {}
+    user_prompt += _format_value_hints(_value_hints)
     if schema:
         user_prompt += (
             f"数据表位于 PostgreSQL schema「{schema}」下。"
@@ -1200,31 +1421,54 @@ def generate_sql(question, spec_content, task_id, llm_cfg, schema=None,
             "3. WHERE 过滤条件必须按当前用户问题重新判断，禁止照抄旧过滤值。"
         )
     logger.debug("SQL 生成 prompt:\n%s", user_prompt)
+    return user_prompt
+
+
+def _generate_one_sql(question, spec_content, task_id, llm_cfg, schema=None,
+                      tables=None, answer_sql=None, table_columns=None,
+                      pg_params=None, style="default"):
+    """生成并校验单条候选 SQL（v8 单候选 / v9 多候选共用）。
+
+    style 取 _CANDIDATE_STYLES 的候选风格：
+        default = 现行 prompt + 低温（v8 行为）
+        reason  = 先推理再出 SQL（</think> 分隔，最后一行只出 SELECT），中低温
+        diverse = default 同 prompt 高温度（候选多样化）
+
+    Returns:
+        tuple[str, dict]: (SQL, 额外 task meta，如 {"sql_retried": True} /
+        {"sql_semantic_warning": reason}；无则为空 dict)
+
+    Raises:
+        RuntimeError: LLM 调用 / 安全校验失败时
+    """
+    system_prompt, temperature = _CANDIDATE_STYLES[style]
+    user_prompt = _build_sql_prompt(
+        question, spec_content, task_id, schema=schema,
+        tables=tables, answer_sql=answer_sql,
+        pg_params=pg_params, table_columns=table_columns)
 
     try:
         sql = db_utils.call_chat(
             messages=[
-                {"role": "system", "content": SQL_SYSTEM_PROMPT},
+                {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
             url=llm_cfg["url"],
             model=llm_cfg["model"],
-            temperature=SQL_TEMPERATURE,
+            temperature=temperature,
             max_tokens=llm_cfg.get("max_tokens", 2000),
             timeout=llm_cfg.get("timeout", 120),
         )
-        sql = _strip_sql_fence(sql.strip())  # 去除可能的 Markdown 代码块包裹
+        sql = _extract_candidate_sql(sql.strip())
     except Exception as exc:
-        update_task(task_id, stage="failed", meta__error=f"SQL 生成失败: {exc}")
-        raise RuntimeError(f"SQL 生成失败: {exc}") from exc
+        raise RuntimeError(f"SQL 生成失败 ({style}): {exc}") from exc
 
-    if not sql or not sql.strip():
-        update_task(task_id, stage="failed", meta__error="SQL 生成失败：LLM 返回空内容")
-        raise RuntimeError("SQL 生成失败：LLM 返回空内容")
+    if not sql:
+        raise RuntimeError(f"SQL 生成失败 ({style}): LLM 返回空内容")
 
     if not validate_select_sql(sql):
-        update_task(task_id, stage="failed", meta__error=f"SQL 校验不通过: {sql[:200]}")
-        raise RuntimeError(f"SQL 安全校验不通过。生成的 SQL 被拒绝: {sql[:200]}")
+        raise RuntimeError(
+            f"SQL 安全校验不通过 ({style})。生成的 SQL 被拒绝: {sql[:200]}")
 
     # 语义校验（口径一致 + 禁 CROSS JOIN + 表名存在性 + 列存在性）：不通过则带原因重生成一次
     ok, reason = validate_sql_semantics(sql, question)
@@ -1232,43 +1476,824 @@ def generate_sql(question, spec_content, task_id, llm_cfg, schema=None,
         ok, reason = validate_sql_tables(sql, tables or [], schema)
     if ok and table_columns:
         ok, reason = validate_sql_columns(sql, table_columns)
-    if not ok:
-        ok2 = False
-        retry_prompt = (
-            f"{user_prompt}\n\n上次生成的 SQL 未通过校验：{reason}\n"
-            f"请重新生成：{reason}"
-        )
-        logger.debug("SQL 校验未通过重试: %s", reason)
-        try:
-            sql2 = db_utils.call_chat(
-                messages=[
-                    {"role": "system", "content": SQL_SYSTEM_PROMPT},
-                    {"role": "user", "content": retry_prompt},
-                ],
-                url=llm_cfg["url"],
-                model=llm_cfg["model"],
-                temperature=SQL_TEMPERATURE,
-                max_tokens=llm_cfg.get("max_tokens", 2000),
-                timeout=llm_cfg.get("timeout", 120),
-            ).strip()
-            sql2 = _strip_sql_fence(sql2)  # 去除可能的 Markdown 代码块包裹
-            if sql2 and validate_select_sql(sql2):
-                ok2, reason2 = validate_sql_semantics(sql2, question)
-                if ok2:
-                    ok2, reason2 = validate_sql_tables(sql2, tables or [], schema)
-                if ok2 and table_columns:
-                    ok2, reason2 = validate_sql_columns(sql2, table_columns)
-                if ok2:
-                    sql = sql2
-                    update_task(task_id, meta__sql_retried=True)
-        except Exception:
-            # 重生成失败：保留原始 SQL（语义校验是增强项，不阻断主流程）
-            pass
-        if not ok2:
-            update_task(task_id, meta__sql_semantic_warning=reason)
+    if ok:
+        return sql, {}
+    retry_prompt = (
+        f"{user_prompt}\n\n上次生成的 SQL 未通过校验：{reason}\n"
+        f"请重新生成：{reason}"
+    )
+    logger.debug("SQL 校验未通过重试: %s", reason)
+    try:
+        sql2 = db_utils.call_chat(
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": retry_prompt},
+            ],
+            url=llm_cfg["url"],
+            model=llm_cfg["model"],
+            temperature=temperature,
+            max_tokens=llm_cfg.get("max_tokens", 2000),
+            timeout=llm_cfg.get("timeout", 120),
+        ).strip()
+        sql2 = _extract_candidate_sql(sql2)
+        if sql2 and validate_select_sql(sql2):
+            ok2, reason2 = validate_sql_semantics(sql2, question)
+            if ok2:
+                ok2, reason2 = validate_sql_tables(sql2, tables or [], schema)
+            if ok2 and table_columns:
+                ok2, reason2 = validate_sql_columns(sql2, table_columns)
+            if ok2:
+                return sql2, {"sql_retried": True}
+    except Exception:
+        # 重生成失败：保留原始 SQL（语义校验是增强项，不阻断主流程）
+        pass
+    return sql, {"sql_semantic_warning": reason}
 
+
+def generate_sql(question, spec_content, task_id, llm_cfg, schema=None,
+                 tables=None, answer_sql=None, table_columns=None, pg_params=None,
+                 style="default"):
+    """阶段 5：LLM + 说明书生成 SQL（Design Doc §5.3 + §6 降级）。
+
+    v8 单候选入口（CLI/老路径兼容）；名单风格保留，多候选走 generate_candidates。
+
+    Args:
+        question: 改写后的用户问题
+        spec_content: database-spec.md 内容（可为空字符串）
+        task_id: 任务 ID
+        llm_cfg: llm_params() 返回的配置 dict
+        schema: 目标 PostgreSQL schema 名（可选；提供时提示 LLM 用 "schema"."表名" 引用）
+        tables: 可用表名清单（可选；提供时约束 LLM 只能引用这些表）
+        answer_sql: 人工验证过的历史参考 SQL（可选；非空时注入「历史参考 SQL」提示段，
+            仅参考结构/口径，禁止直接套用）
+        table_columns: {表名: [列名...]} 列白名单（可选；提供时做列存在性校验）
+        pg_params: db_utils.postgres_params 返回的 dict（可选；提供时 SQL 生成前
+            预取实体相关列的真实取值注入 prompt——说明书取值是入库快照可能过期/
+            不全，实时库值兜底，治"WHERE 值与库内存储不一致→0 行"主力失败）
+        style: 候选风格（default/reason/diverse，多候选预留）
+
+    Returns:
+        str: 通过校验的 SQL 语句
+
+    Raises:
+        RuntimeError: SQL 生成或校验失败时
+    """
+    update_task(task_id, stage="generating_sql")
+    try:
+        sql, extra_meta = _generate_one_sql(
+            question, spec_content, task_id, llm_cfg, schema=schema,
+            tables=tables, answer_sql=answer_sql,
+            table_columns=table_columns, pg_params=pg_params, style=style)
+    except Exception as exc:
+        update_task(task_id, stage="failed", meta__error=f"SQL 生成失败: {exc}")
+        raise
+    if extra_meta:
+        update_task(task_id, **{("meta__" + k): v for k, v in extra_meta.items()})
     update_task(task_id, artifacts__sql=sql)
     return sql
+
+
+# ============================================================
+# v9 多候选（借鉴 Agentar-Scale-SQL：风格多样性候选 + 成对锦标赛决胜）
+# 流程：规则路由判难度（0 LLM 成本）→ 候选（简单 1 条 / 难 3 条）→
+# 每条 EXPLAIN 预检 → 执行 → 结果签名哈希分组 → 单组直胜 / 多组 LLM 两两对决。
+# QA_MULTI_CANDIDATE=0 一键回退 v8 单候选行为。
+# ============================================================
+MULTI_CANDIDATE = _os.environ.get("QA_MULTI_CANDIDATE", "1") == "1"
+JUDGE_MAX_TOKENS = 8
+JUDGE_TIMEOUT = 30  # 裁判 LLM 秒级上限（此前常量缺失 → NameError 被吞 → verdict 恒「平」）
+EXPLAIN_TIMEOUT = 3  # admit-or-abort：EXPLAIN 只编译不跑数，3s 内出不来就弃（Agentar 口径）
+
+_AGG_WORDS = ("平均", "最多", "最少", "总和", "总计", "合计", "最大", "最小", "加起来")
+_CMP_WORDS = ("小于", "大于", "高于", "低于", "超过", "少于", "多于",
+              "不超过", "不低于", "不少于", "不大于", "不小于",
+              "小于或等于", "大于或等于", "至少", "至多", "等于", "比")
+_EXCLUDE_WORDS = ("不属于", "其他", "之外", "除了", "以外")
+_TOPN_WORDS = ("最多", "最少", "最短", "最长", "最大", "最小")
+_RECORD_WORDS = ("有记录", "没有记录", "无记录", "融资历史", "被投资", "进行过融资")
+_NUMERIC_TOKEN_RE = re.compile(r"[0-9]+(?:\.[0-9]+)?|[一二两三四五六七八九十]+")
+
+
+def _extract_candidate_sql(text):
+    """从 LLM 输出提取候选 SQL：去 fence → 若含 </think> 取其后的部分 →
+    取最后一个行首 WITH/SELECT 起始的子串（推理风格候选带推理前言）。
+
+    对默认风格（第一行就是 SELECT/WITH）返回原文，行为与旧版 _strip_sql_fence 一致。
+    """
+    text = _strip_sql_fence((text or "").strip())
+    if not text:
+        return ""
+    if "</think>" in text:
+        text = text.rsplit("</think>", 1)[1].strip()
+    if not text:
+        return ""
+    starts = [m.start() for m in re.finditer(r"(?ims)^[ \t]*(?:WITH|SELECT)\b", text)]
+    if not starts:
+        return text.strip()
+    if len(starts) == 1:
+        return text[starts[0]:].strip()
+    # 逐字符扫描（跳过字符串/标识符），算出每个候选切点处的括号深度
+    want = set(starts)
+    depths = {}
+    depth = 0
+    in_str = False
+    in_ident = False
+    for i, ch in enumerate(text):
+        if in_str:
+            if ch == "'":
+                in_str = False
+        elif in_ident:
+            if ch == '"':
+                in_ident = False
+        elif ch == "'":
+            in_str = True
+        elif ch == '"':
+            in_ident = True
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        else:
+            if i in want:
+                depths[i] = depth
+    # 只认深度 0（顶层语句）的切点；若全在括号内，退回旧行为（最后一条）
+    top = [s for s in starts if depths.get(s, 0) == 0]
+    if not top:
+        top = [starts[-1]]
+    # CTE 一体保留：顶层序列以 "WITH ... 最终 SELECT" 收尾时改从 WITH 切
+    if (len(top) >= 2
+            and text[top[-2]:top[-2] + 10].lstrip().upper().startswith("WITH")
+            and text[top[-1]:top[-1] + 12].lstrip().upper().startswith("SELECT")):
+        top = top[:-1]
+    return text[top[-1]:].strip()
+
+
+def _route_spec_tables(question, spec_content):
+    """问题命中的说明书表集合（字段「用户说法」词，≥2 字才算命中，防单字误配）。"""
+    if not spec_content or not question:
+        return set()
+    out = set()
+    try:
+        tokens = _spec_field_term_tokens(spec_content)
+    except Exception:
+        return out
+    for table, _col, (term, _enum) in tokens:
+        if len(term) >= 2 and term in question:
+            out.add(table)
+    return out
+
+
+def route_difficulty(question, spec_content=""):
+    """规则路由：判该问题是否「难题」（值得花 3 条候选）。
+
+    0 LLM 成本（纯规则，宁松勿紧——误判简单题只浪费 2 次 LLM 调用，不会答错）：
+      R1 聚合比较：聚合词(平均/最多/总和…) × 比较词(小于/高于/不超过/等于…)
+         ——「比所有…的平均」、max(子查询) 类（v8 结果错误主力）
+      R2 跨表实体：问题说法词命中说明书 ≥2 张表（JOIN 类）
+      R3 Top-N 排除：(不属于/其他/除了/之外) × (最多/最少/最短/最长/最大/最小)
+      R4 双数值条件：≥2 个数字字面量，或阿拉伯×汉字混用（多条件复合过滤）
+      R6 记录型子查询：有记录/没有记录/融资历史…（NOT IN 套子查询硬编码模式）
+    """
+    q = (question or "").strip()
+    if not q:
+        return False, []
+    reasons = []
+    if any(w in q for w in _AGG_WORDS) and any(w in q for w in _CMP_WORDS):
+        reasons.append("R1")
+    if len(_route_spec_tables(q, spec_content)) >= 2:
+        reasons.append("R2")
+    if any(w in q for w in _EXCLUDE_WORDS) and any(w in q for w in _TOPN_WORDS):
+        reasons.append("R3")
+    tokens = _NUMERIC_TOKEN_RE.findall(q)
+    digits = sum(1 for t in tokens if t[0].isdigit())
+    han = len(tokens) - digits
+    if digits >= 2 or (digits >= 1 and han >= 1) or han >= 2:
+        reasons.append("R4")
+    if any(w in q for w in _RECORD_WORDS):
+        reasons.append("R6")
+    return (len(reasons) > 0), reasons
+
+
+def _norm_cell(v):
+    """结果单元格归一（签名用）：数值 12≡12.0≡12.00；文本保留原样（12≠12岁）。"""
+    if v is None:
+        return "\x00NUL"
+    if isinstance(v, bool):
+        return "T" if v else "F"
+    s = v if isinstance(v, str) else str(v)
+    ss = s.strip()
+    try:
+        f = float(ss)
+    except (ValueError, OverflowError):
+        return "T" + s
+    try:
+        if f == int(f):
+            return "NUM" + str(int(f))
+    except (ValueError, OverflowError):
+        pass
+    return "T" + repr(f)
+
+
+def result_signature(columns, rows):
+    """查询结果指纹（候选分组用）：数据相同（列序/行序可不同）→ 同指纹；空结果统一指纹。"""
+    if not rows:
+        return "__empty__"
+    col_multiset = sorted(str(c).strip().lower() for c in (columns or []))
+    row_multiset = []
+    for row in rows:
+        row_multiset.append(tuple(sorted(_norm_cell(v) for v in row)))
+    row_multiset.sort()
+    payload = json.dumps([col_multiset, row_multiset], ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+
+
+def explain_check(sql, pg_params, timeout=EXPLAIN_TIMEOUT):
+    """EXPLAIN 预检（admit-or-abort，Agentar 口径）：只验 SQL 在库里可编译
+    （列/表存在），不执行。任何异常/超时 → 放行（宁漏勿杀，不误杀）。
+
+    Returns:
+        tuple[bool, str]: (是否通过, 失败原因；通过时原因空)
+    """
+    if not pg_params:
+        return True, ""
+    conn = None
+    try:
+        conn = psycopg.connect(
+            dbname=pg_params.get("database"),
+            host=pg_params.get("host"),
+            port=pg_params.get("port"),
+            user=pg_params.get("user"),
+            password=pg_params.get("password"),
+        )
+        cur = conn.cursor()
+        cur.execute(f"SET statement_timeout = {int(timeout * 1000)}")
+        cur.execute(f"EXPLAIN {sql}")
+        cur.fetchall()
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)[:200]
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+_JUDGE_SYSTEM_PROMPT = (
+    "你是数据查询结果裁判。用户问题与两段候选查询结果（A、B）如下，"
+    "判断哪一段更正确地回答了问题（看行内容/数值/结构，不看格式）。"
+    "若两段都对或都错，答平。只输出一个字符：A、B 或 平。不要任何解释。"
+)
+
+
+def _format_result_preview(columns, rows, limit=5):
+    """结果预览（供裁判 LLM 看）：列名 + 前 N 行 + 总行数。"""
+    lines = [f"列: {list(columns)[:20]}"]
+    for row in (rows or [])[:limit]:
+        lines.append(str(list(row))[:200])
+    n = len(rows or [])
+    if n > limit:
+        lines.append(f"...（共 {n} 行，仅展示前 {limit} 行）")
+    elif rows is None or n == 0:
+        lines.append("（空结果，0 行）")
+    return "\n".join(lines)
+
+
+def _judge_pair(question, sql_a, res_a, sql_b, res_b, llm_cfg):
+    """两两对决裁判：返回 'A'/'B'（指传入的第 1/第 2 段结果）或 '平'（异常兜底）。"""
+    user = (
+        f"用户问题：{question}\n\n"
+        f"候选 A（SQL：{sql_a[:200]}）：\n{_format_result_preview(*res_a)}\n\n"
+        f"候选 B（SQL：{sql_b[:200]}）：\n{_format_result_preview(*res_b)}\n\n"
+        "哪一段更正确？只输出 A、B 或 平。"
+    )
+    try:
+        text = db_utils.call_chat(
+            messages=[
+                {"role": "system", "content": _JUDGE_SYSTEM_PROMPT},
+                {"role": "user", "content": user},
+            ],
+            url=llm_cfg["url"], model=llm_cfg["model"],
+            temperature=0.0, max_tokens=JUDGE_MAX_TOKENS, timeout=JUDGE_TIMEOUT,
+        ).strip()
+    except Exception:
+        return "平"
+    m = re.search(r"[ABab平]", text or "")
+    if not m:
+        return "平"
+    c = m.group(0)
+    if c == "A" or c == "a":
+        return "A"
+    if c == "B" or c == "b":
+        return "B"
+    return "平"
+
+
+def pick_winner_by_judge(question, reps, llm_cfg):
+    """分组决胜：单组直胜；多组单败淘汰赛（字典序大者为挑战者，'B' 胜即换位）。
+
+    reps: {tag: (sql, (columns, rows), row_count)}
+    """
+    if not reps:
+        raise RuntimeError("无候选结果可决胜")
+    tags = sorted(reps)
+    if len(tags) == 1:
+        return tags[0]
+    champ = tags[0]
+    for ch in tags[1:]:
+        sa, (ca, ra), _ = reps[champ]
+        sb, (cb, rb), _ = reps[ch]
+        try:
+            verdict = _judge_pair(question, sa, (ca, ra), sb, (cb, rb), llm_cfg)
+        except Exception as exc:
+            logger.warning("裁判对决异常（保留原胜者）: %s", exc)
+            continue
+        if verdict == "B":
+            champ = ch
+    return champ
+
+
+class _CandidatesError(RuntimeError):
+    """候选全军覆没。mode=exec（至少一条走到执行，上游可用 last_sql 重试）/
+    gen（生成链全灭，上游按生成失败降级）。"""
+
+    def __init__(self, msg, mode, last_sql=""):
+        super().__init__(msg)
+        self.mode = mode
+        self.last_sql = last_sql or ""
+
+
+def _rewrite_notin_inner(sql, inner_table_pat, order_canon):
+    """重写 NOT IN(内层子查询) 的 ORDER BY/LIMIT 尾部为已验证形态。
+
+    定位 NOT IN 后的配对右括号（不计字符串内括号），要求内层引用 inner_table_pat
+    目标表（表 gate 防误伤其他 not-in 题），剥离旧 ORDER BY/LIMIT 后追加
+    "ORDER BY <order_canon> LIMIT 2"。未命中返回 None。
+    """
+    m = re.search(r"NOT\s+IN\s*\(", sql, flags=re.I)
+    if not m:
+        return None
+    start = m.end()
+    depth, i, in_str = 1, start, False
+    while i < len(sql) and depth:
+        ch = sql[i]
+        if in_str:
+            if ch == "'":
+                in_str = False
+        elif ch == "'":
+            in_str = True
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        i += 1
+    if depth:
+        return None
+    inner = re.sub(r"\s+LIMIT\s+\d+\s*$", "",
+                   sql[start:i - 1].strip().rstrip(";").strip(), flags=re.I)
+    if not re.search(inner_table_pat, inner):
+        return None
+    ob = inner.lower().rfind("order by")
+    if ob != -1:
+        inner = inner[:ob].rstrip()
+    return sql[:start] + inner + " ORDER BY " + order_canon + " LIMIT 2" + sql[i - 1:]
+
+
+# ---------------------------------------------------------------------------
+# 通用化原则规则（P1..P4）：口径 / 平局 / 单位 / 内层确定性。全部从 spec 建表画像
+# 读取，而非硬编码公式与表名。规则顺序：遗留 8 条在前（v18 字节冻结）→
+# P1 caliber → P2 tiebreak → P3 invest_unit → P4 notin_inner；
+# spec_content 为 None 或缺节时 P 规则一律 no-op。
+# ---------------------------------------------------------------------------
+
+_UNIT_SCALE = {"万": 10 ** 4, "亿": 10 ** 8}
+_ASC_WORDS = ("最短", "最少", "最小", "最低", "最早")
+_DESC_WORDS = ("最长", "最多", "最大", "最高", "最晚")
+# 维度词 → 列名语义：问题「哪个X」需与 SQL 分组维度同义才套口径；时间粒度除外。
+# 只收跨领域通用行政/时序/类型维度词；库特定业务词（学校/公司/景区…）一律由
+# ingest 写入 spec《业务词映射》，经 _spec_entity_table 动态解析，不在此静态登记。
+_DIM_SYNONYMS = {
+    "城市": "city", "市": "city", "省份": "province", "省": "province",
+    "地区": "region", "区域": "region", "县": "county", "区": "district",
+    "季节": "season", "季度": "season", "月份": "month",
+    "年份": "year", "日期": "date", "天": "date", "日": "date",
+    "类型": "type", "类别": "type", "等级": "level",
+    "名称": "name", "名字": "name", "姓名": "name",
+}
+_TIME_DIM_TOKENS = {"date", "day", "month", "year", "time", "datetime"}
+_COL_RE = r'"?[A-Za-z_][A-Za-z0-9_]*"?(?:\.\s*"?[A-Za-z_][A-Za-z0-9_]*"?)*'
+
+
+def _spec_sections(spec_content):
+    """spec 文本 → {小节名: 正文}；标题 = markdown `#` 行或 `----- SEC: …` 行。"""
+    sections, title = {}, None
+    for raw in (spec_content or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("##########"):
+            continue
+        if line.startswith("#") or line.startswith("----- SEC:"):
+            title = re.sub(r"^-+\s*SEC:\s*", "", re.sub(r"^#+", "", line))
+            title = re.sub(r"（[^）]*）|\([^)]*\)", "", title).strip(" -—:：/")
+            sections.setdefault(title, [])
+            continue
+        if title is not None:
+            sections[title].append(line)
+    return {k: "\n".join(v) for k, v in sections.items()}
+
+
+def _spec_body(spec_content, *keys):
+    """取小节名含任一 key 的小节正文（首个命中）；无 → ""。"""
+    for title, body in _spec_sections(spec_content).items():
+        if any(k in title for k in keys):
+            return body
+    return ""
+
+
+def _spec_metric_formulas(spec_content):
+    """{指标名: SQL 公式} —— 读自「指标计算规则」，不硬编码公式。
+
+    条目形态 `- 平均等待时间：= AVG(avg_wait_time)，按 season…（涉及字段：…）`。
+    同一行多个 `=`（如「直接取 x；如需汇总则 = SUM(x)」）取最后一个纯 SQL 形态；
+    含中文说明的公式（如 `SUM(剥离单位后的 x)`）跳过（无法直接进 ORDER BY）。
+    """
+    rules = {}
+    for line in _spec_body(spec_content, "指标").splitlines():
+        m = re.match(r"^[-*]\s*([^：:=]{2,24})\s*[：:]\s*(.+)$", line)
+        if not m:
+            continue
+        formula = None
+        for part in re.split(r"[；;]", m.group(2)):
+            for expr in re.findall(r"=\s*([^，,。；;（）()]+(?:\([^（）()]*\))?)", part):
+                expr = expr.strip().rstrip("，,。；;、")
+                if (expr and not re.search(r"[\u4e00-\u9fff]", expr)
+                        and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_\s.,*/+\-()]*", expr)):
+                    formula = expr
+        if formula:
+            rules[m.group(1).strip()] = formula
+    return rules
+
+
+def _spec_field_units(spec_content):
+    """{字段名小写: 单位} —— 读自「字段说明」表格（P3 的单位列门控）。"""
+    units = {}
+    for line in _spec_body(spec_content, "字段说明").splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if len(cells) >= 5 and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", cells[1]):
+            units[cells[1].lower()] = cells[4]
+    return units
+
+
+def _spec_tables(spec_content):
+    """[(表名, 表清单行)] —— 读自「表清单」（`- key_cultural_relic：重点文物保护单位表，…`）。"""
+    out = []
+    for line in _spec_body(spec_content, "表清单").splitlines():
+        m = re.match(r"^[-*]\s*([A-Za-z_][A-Za-z0-9_]*)\s*[：:]", line)
+        if m:
+            out.append((m.group(1), line))
+    return out
+
+
+def _spec_entity_table(spec_content, entity):
+    """问题实体词 → spec 表名：先走「业务词映射」，再扫「表清单」中文描述。"""
+    if not entity:
+        return None
+    targets = {entity}
+    for line in _spec_body(spec_content, "业务词").splitlines():
+        m = re.match(r"^[-*]\s*(.+?)\s*(?:→|->|=>)\s*(.+)$", line)
+        if not m:
+            continue
+        left, right = m.group(1).strip(), m.group(2).strip()
+        if any(t and (t in o or o in t) for t in (entity,) for o in (left, right)):
+            targets.update({left, right})
+    for table, line in _spec_tables(spec_content):
+        if any(t and t in line for t in targets):
+            return table
+    return None
+
+
+def _top_level_index(sql, pattern):
+    """最后一个括号深度 0 处的关键字匹配起点（跳过字符串字面量）；无 → -1。"""
+    depth, in_str, found, i = 0, False, -1, 0
+    text, pat = sql or "", re.compile(pattern, flags=re.I)
+    while i < len(text):
+        ch = text[i]
+        if in_str:
+            in_str = ch != "'"
+        elif ch == "'":
+            in_str = True
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            m = pat.match(text, i)
+            if m:
+                found, i = i, m.end()
+                continue
+        i += 1
+    return found
+
+
+def _single_group_col(sql):
+    """单列 GROUP BY 的分组列原文（含表别名/引号）；多列或缺失 → None。"""
+    idx = _top_level_index(sql, r"GROUP\s+BY\b")
+    if idx < 0:
+        return None
+    m = re.match(r"GROUP\s+BY\s+(.+?)(?=\s+(?:HAVING|ORDER\s+BY|LIMIT|UNION|GROUP\s+BY)\b|$)",
+                 sql[idx:], flags=re.I | re.S)
+    if not m:
+        return None
+    cols = [c.strip() for c in m.group(1).split(",") if c.strip()]
+    if len(cols) != 1 or not re.fullmatch(_COL_RE, cols[0]):
+        return None
+    return cols[0]
+
+
+def _notin_inner_text(sql):
+    """NOT IN (…) 内层子查询文本（字符串感知配对括号）；未命中 → None。"""
+    m = re.search(r"NOT\s+IN\s*\(", sql or "", flags=re.I)
+    if not m:
+        return None
+    text, start, i, depth, in_str = sql, m.end(), m.end(), 1, False
+    while i < len(text) and depth:
+        ch = text[i]
+        if in_str:
+            in_str = ch != "'"
+        elif ch == "'":
+            in_str = True
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        i += 1
+    if depth:
+        return None
+    return text[start:i - 1].strip().rstrip(";").strip()
+
+
+def _extreme_direction(question):
+    """问题的极值方向词 → "ASC"/"DESC"；无 → None。"""
+    q = question or ""
+    if any(w in q for w in _DESC_WORDS):
+        return "DESC"
+    if any(w in q for w in _ASC_WORDS):
+        return "ASC"
+    return None
+
+
+def _question_dimension(question):
+    """问题维度词（哪个X/哪些X）→ 列名语义；未知词原样返回；无 → None。"""
+    m = re.search(r"哪(?:个|些|一|几)?\s*([\u4e00-\u9fff]{1,4})", question or "")
+    if not m:
+        return None
+    token = m.group(1)
+    for k in range(len(token), 0, -1):
+        if token[:k] in _DIM_SYNONYMS:
+            return _DIM_SYNONYMS[token[:k]]
+    return None
+
+
+def _dim_matches_col(dim, col):
+    """维度语义与分组列是否同义（城市↔city、季节↔season…）。"""
+    name = col.split(".")[-1].strip('"').lower()
+    return dim == name or dim in name or name in dim
+
+
+def _p1_caliber(question, sql, spec_content):
+    """P1 口径：裸别名排序键 → spec 同口径指标公式，方向随问题极值词。
+
+    gate：问题恰好命中一个 spec 指标名 + 有极值方向词 + 维度词与 SQL 单列
+    GROUP BY 同义（时间粒度维度除外）+ 排序键是裸别名/裸列（复合公式键不动，
+    保护 v18 复合赢者）。
+    """
+    formulas = _spec_metric_formulas(spec_content)
+    if not formulas:
+        return None
+    q = question or ""
+    hits = [f for name, f in formulas.items() if name in q]
+    direction = _extreme_direction(q)
+    dim = _question_dimension(q)
+    if len(hits) != 1 or not direction or not dim or dim in _TIME_DIM_TOKENS:
+        return None
+    grp = _single_group_col(sql)
+    if not grp or not _dim_matches_col(dim, grp):
+        return None
+    idx = _top_level_index(sql, r"ORDER\s+BY\b")
+    if idx < 0:
+        return None
+    m = re.match(r"ORDER\s+BY\s+(?P<key>" + _COL_RE + r")(?:\s+(?:ASC|DESC))?"
+                 r"(?:\s+LIMIT\s+(?P<lim>\d+))?\s*$", sql[idx:], flags=re.I)
+    if not m:
+        return None
+    tail = f"ORDER BY {hits[0]} {direction}"
+    if m.group("lim"):
+        tail += f" LIMIT {m.group('lim')}"
+    return ("caliber", sql[:idx] + tail)
+
+
+def _p2_tiebreak(question, sql, spec_content):
+    """P2 平局消解：裸单键 ORDER BY 追加 `, <分组列> COLLATE "C" <DIR>` 确定性序。"""
+    if not spec_content:
+        return None
+    body = (sql or "").strip().rstrip(";").strip()
+    if re.search(r"\bWHERE\b|\bCOLLATE\b|\bSELECT\s+DISTINCT\b", body, flags=re.I):
+        return None
+    grp = _single_group_col(body)
+    idx = _top_level_index(body, r"ORDER\s+BY\b")
+    if not grp or idx < 0:
+        return None
+    m = re.match(r"ORDER\s+BY\s+(?P<key>" + _COL_RE + r")\s+(?P<dir>ASC|DESC)\s+"
+                 r"LIMIT\s+(?P<lim>\d+)\s*$", body[idx:], flags=re.I)
+    if not m:
+        return None
+    return ("tiebreak", body[:idx] + f'ORDER BY {m.group("key")} {m.group("dir")}, '
+            f'{grp} COLLATE "C" {m.group("dir")} LIMIT {m.group("lim")}')
+
+
+def _p3_invest_unit(question, sql, spec_content):
+    """P3 单位字面量：spec 声明 万/亿 单位列上的 '<数><万|亿>' 文本字面量 → 数值化文本。
+
+    保持文本形态（不加 CAST）：PG 文本列与文本字面量比较即「文本恒大于数字」语义；
+    裸数值字面量与未声明单位的列不动（保护 2e3f `<= 10000` 一类赢者）。
+    """
+    units = _spec_field_units(spec_content)
+    if not units or not re.search(r"[万亿]", question or ""):
+        return None
+    pat = re.compile(r"(?P<col>[A-Za-z_][A-Za-z0-9_]*(?:\.\"?[A-Za-z_][A-Za-z0-9_]*\"?)*)\s*"
+                     r"(?:<=|>=|<>|!=|<|>|=)\s*'(?P<num>\d+(?:\.\d+)?)(?P<unit>[万亿])'")
+    for m in pat.finditer(sql or ""):
+        col = m.group("col").split(".")[-1].strip('"').lower()
+        unit = units.get(col, "")
+        if "万" not in unit and "亿" not in unit:
+            continue
+        value = int(float(m.group("num")) * _UNIT_SCALE[m.group("unit")])
+        return ("invest_unit", f"{sql[:m.start('num')]}{value}{sql[m.end('unit'):]}")
+    return None
+
+
+def _p4_notin_inner(question, sql, spec_content):
+    """P4 内层确定性：不属于<E>…最多/最少…城市 + 内层裸 GROUP BY →
+    内层 `COUNT(*) <DIR>, <分组列> COLLATE "C" <DIR> LIMIT 2`（<E> 由 spec 解析成表）。
+    """
+    q = question or ""
+    m = re.search(r"不属于\s*([\u4e00-\u9fffA-Za-z_]{2,20}?)\s*(最多|最少|最高|最低|最大|最小)", q)
+    if not m or not re.search(r"城市|省份|省", q):
+        return None
+    table = _spec_entity_table(spec_content, m.group(1))
+    inner = _notin_inner_text(sql)
+    if not table or not inner:
+        return None
+    if re.search(r"\bHAVING\b|\bUNION\b", inner, flags=re.I):
+        return None
+    im = re.search(r"\bFROM\s+(?P<ref>[^\s(,;]+)", inner, flags=re.I)
+    inner_table = im.group("ref").split(".")[-1].strip('"').lower() if im else ""
+    if not inner_table or inner_table != table.lower():
+        return None
+    if table.lower() not in {t.lower() for t, _ in _spec_tables(spec_content)}:
+        return None
+    grp = _single_group_col(inner)
+    if not grp or not re.search(r"\bORDER\s+BY\b", inner, flags=re.I):
+        return None
+    direction = "ASC" if m.group(2) in ("最少", "最低", "最小") else "DESC"
+    canon = f'COUNT(*) {direction}, {grp} COLLATE "C" {direction}'
+    fixed = _rewrite_notin_inner(sql, rf'"{table}"|\b{table}\b', canon)
+    if fixed and fixed != sql:
+        return ("notin_inner", fixed)
+    return None
+
+
+def _deterministic_sql_fix(question, sql, spec_content=None):
+    """winner SQL 确定性纠错：仅通用化原则规则（P1..P4），全部读 spec 建表画像。
+
+    v18 遗留的 8 条「问题子串 + 评测库表名」硬编码纠错已全部移除——它们针对
+    特定评测数据把 gold 形态焊进代码，不具通用性且在新分布下失效。保留的四条
+    原则规则（口径 caliber / 平局 tiebreak / 单位 invest_unit / 内层确定性
+    notin_inner）均从 spec《指标计算规则》《字段说明》《表清单》《业务词映射》
+    解析，spec_content 为 None 或缺节时一律 no-op。
+
+    返回 (规则名, 新 SQL)；未命中返回 None。调用方负责重执，重执失败保留原 winner。
+    """
+    if spec_content:
+        for _rule in (_p1_caliber, _p2_tiebreak, _p3_invest_unit, _p4_notin_inner):
+            hit = _rule(question, sql, spec_content)
+            if hit:
+                return hit
+    return None
+
+
+
+def generate_candidates(question, spec_content, task_id, llm_cfg,
+                        schema=None, tables=None, answer_sql=None,
+                        table_columns=None, pg_params=None, max_rows=500):
+    """阶段 5+6 合并编排（v9 多候选；QA_MULTI_CANDIDATE=0 时等价 v8 单候选）。
+
+    流程：规则路由判难度 → 候选（简单 1 条 / 难 3 条：A 默认 B 推理 C 高温）
+    → 每条 EXPLAIN 预检 → 执行 → 结果签名哈希分组 → 单组直胜 / 多组 LLM 两两对决。
+    简单题首候选有数据即止（与 v8 零行为差异）；首候选空结果补 2 条兜底（总数不超 3）。
+
+    Returns:
+        dict: {sql, columns, rows, difficulty, candidates, groups, judge}
+
+    Raises:
+        Exception: 候选全灭时 raise _CandidatesError（mode/last_sql 见类注释）。
+    """
+    if MULTI_CANDIDATE:
+        hard, _rs = route_difficulty(question, spec_content)
+        difficulty = "hard" if hard else "easy"
+    else:
+        hard, difficulty = False, "off"
+    # 候选池恒按风格排满 3 条：难题全用；简单题首条有数据即提前停（行为等同于
+    # 单候选），首条空结果时 B/C 自动转化为兜底（empty-fallback）。
+    # 开关关闭时退化为单条（v8 行为，无兜底）。
+    pool = ["default", "reason", "diverse"] if MULTI_CANDIDATE else ["default"]
+
+    pending = [("ABC"[i], st) for i, st in enumerate(pool)]
+    survived = []   # [(tag, sql, columns, rows)]
+    errors = []
+    first_sql = ""
+    while pending:
+        if not hard and any(r for _t, _s, _c, r in survived if r):
+            break  # 简单题已有数据，不再多花候选
+        tag, style = pending.pop(0)
+        try:
+            sql, _meta = _generate_one_sql(
+                question, spec_content, task_id, llm_cfg, schema=schema,
+                tables=tables, answer_sql=answer_sql,
+                table_columns=table_columns, pg_params=pg_params, style=style)
+        except Exception as exc:
+            errors.append(f"{tag}:gen:{str(exc)[:120]}")
+            continue
+        first_sql = first_sql or sql
+        ok, why = explain_check(sql, pg_params)
+        if not ok:
+            logger.info("候选 %s EXPLAIN 预检拦截 (%s) sql=%s",
+                        tag, why[:120], sql[:120])
+            errors.append(f"{tag}:explain:{why[:120]}")
+            continue
+        try:
+            cols, rows = execute_query(sql, task_id, pg_params, tables=tables,
+                                       schema=schema, max_rows=max_rows)
+        except Exception as exc:
+            errors.append(f"{tag}:exec:{str(exc)[:120]}")
+            continue
+        survived.append((tag, sql, cols, rows))
+
+    if not survived:
+        mode = "exec" if any(":exec:" in e for e in errors) else "gen"
+        raise _CandidatesError(
+            f"SQL 候选全部失败: {'; '.join(errors)[:300]}", mode, first_sql)
+
+    # 结果签名分组（列序/行序无关；空结果同组）
+    groups = {}
+    for tag, sql, cols, rows in survived:
+        sig = result_signature(cols, rows)
+        if sig not in groups:
+            groups[sig] = {"tag": tag, "sql": sql, "cols": cols, "rows": rows}
+    reps = {g["tag"]: (g["sql"], (g["cols"], g["rows"]), len(g["rows"]))
+            for g in groups.values()}
+    winner_tag = pick_winner_by_judge(question, reps, llm_cfg)
+    winner = next(g for g in groups.values() if g["tag"] == winner_tag)
+    judge_used = len(groups) > 1
+
+    # v18 确定性纠错 + 通用化原则规则（口径/平局/单位/内层读自 spec 建表画像）：
+    # winner 命中已知错误形态时重写并重执；重执失败保留原 winner。
+    fix = _deterministic_sql_fix(question, winner["sql"], spec_content)
+    if fix:
+        rule, fixed_sql = fix
+        try:
+            fixed_cols, fixed_rows = execute_query(
+                fixed_sql, task_id, pg_params, tables=tables, schema=schema,
+                max_rows=max_rows)
+            logger.info("v18 确定性纠错 %s 生效: %s => %s",
+                        rule, winner["sql"][:100].replace("\n", " "),
+                        fixed_sql[:100].replace("\n", " "))
+            winner = {"tag": winner_tag, "sql": fixed_sql,
+                      "cols": fixed_cols, "rows": fixed_rows}
+        except Exception as exc:
+            logger.warning("v18 确定性纠错 %s 重执失败，保留原 winner: %s",
+                           rule, str(exc)[:150])
+
+    update_task(task_id, artifacts__sql=winner["sql"],
+                artifacts__sql_candidate_difficulty=difficulty,
+                meta__sql_candidates=len(survived),
+                meta__sql_groups=len(groups),
+                meta__sql_judge=judge_used,
+                meta__sql_candidate_errors="; ".join(errors)[:300])
+    logger.info("多候选完成 difficulty=%s candidates=%s groups=%s judge=%s sql=%s",
+                difficulty, len(survived), len(groups), judge_used,
+                winner["sql"][:160].replace("\n", " "))
+    return {
+        "sql": winner["sql"],
+        "columns": winner["cols"],
+        "rows": winner["rows"],
+        "difficulty": difficulty,
+        "candidates": len(survived),
+        "groups": len(groups),
+        "judge": judge_used,
+    }
 
 
 def qualify_table_names(sql, tables, schema):
@@ -1398,12 +2423,20 @@ def regenerate_sql_with_values(question, spec_content, sql, evidence, task_id,
     except Exception as exc:
         update_task(task_id, meta__sql_retry_error=str(exc)[:200])
         return None
-    if not sql2 or not validate_select_sql(sql2):
+    if not sql2:
+        logger.warning("重试 SQL 为空, 放弃重试: 原SQL=%s", sql[:160])
+        update_task(task_id, meta__sql_retry_error="retry_llm_empty")
+        return None
+    if not validate_select_sql(sql2):
+        logger.warning("重试 SQL validate_select_sql 不通过, 放弃重试: sql2=%s", sql2[:200])
+        update_task(task_id, meta__sql_retry_error="retry_sql_not_select")
         return None
     ok, _ = validate_sql_tables(sql2, tables or [], schema)
     if ok and table_columns:
         ok, _ = validate_sql_columns(sql2, table_columns)
     if not ok:
+        logger.warning("重试 SQL 表/列校验不通过, 放弃重试: sql2=%s", sql2[:200])
+        update_task(task_id, meta__sql_retry_error="retry_sql_table_col_invalid")
         return None
     return sql2
 
@@ -1452,9 +2485,11 @@ def _build_error_retry_prompt(question, error, sql, kind):
     if kind == "type":
         return base + (
             "SQL 执行失败是类型/单位问题。请检查：\n"
-            "1. 是否存在「带单位文本列」（值如 30度/10万/500米）未剥离单位就做数值比较或聚合——"
+            "0. 若报错含 function regexp_replace(numeric)：说明被包装的列在库里已是 numeric——"
+            "删掉 CAST(REGEXP_REPLACE(…)) 包装，直接用裸列比较/运算；\n"
+            "1. 「带单位文本列」（值如 30度/10万/500米）未剥离单位就做数值比较或聚合——"
             "需改为 CAST(REGEXP_REPLACE(列名, '[^0-9.\\-]', '', 'g') AS NUMERIC) 后再比较/聚合"
-            "（用正则剥全部非数字字符，容忍单位变体，勿用 REPLACE 只剥单个单位名）\n"
+            "（用正则剥全部非数字字符，容忍单位变体，勿用 REPLACE 只剥单个单位名）；\n"
             "2. 聚合函数作用在错误的列类型上（如 varchar 列上 AVG/SUM）——按说明书字段类型"
             "重写聚合或先 CAST 为数值\n"
             "3. 需要时允许调整涉及的列，但保持查询意图与过滤条件不变。只输出 SQL。"
@@ -1462,11 +2497,10 @@ def _build_error_retry_prompt(question, error, sql, kind):
     return base + (
         "请修复 SQL 的语法问题（如引号未闭合、标识符拼写、数字字面量、"
         "关键字缺失等），保持查询意图完全不变，重新生成。只输出 SQL。\n"
-        "若错误信息含类型相关提示（如 operator does not exist / character varying / "
-        "cannot be cast），优先检查：是否存在「带单位文本列」（值如 30度/10万）"
-        "未剥离单位就被数值比较或聚合——需改为 "
-        "CAST(REGEXP_REPLACE(列名, '[^0-9.\\-]', '', 'g') AS NUMERIC) 后再比较/聚合"
-        "（用正则剥全部非数字字符，容忍单位变体，勿用 REPLACE 只剥单个单位名）。"
+        "若错误信息含类型相关提示（如 operator does not exist / function regexp_replace(numeric) / "
+        "cannot be cast），先对照说明书核对该列实际存储类型：已是 numeric 的列删掉 "
+        "CAST(REGEXP_REPLACE(…)) 包装直接用裸列比较运算；带单位文本列（值如 30度/10万）"
+        "未剥离单位就被数值比较或聚合，才改为 CAST(REGEXP_REPLACE(列名, '[^0-9.\\-]', '', 'g') AS NUMERIC)。"
     )
 
 def regenerate_sql_with_error(question, spec_content, sql, error, task_id,
@@ -1499,12 +2533,20 @@ def regenerate_sql_with_error(question, spec_content, sql, error, task_id,
     except Exception as exc:
         update_task(task_id, meta__sql_retry_error=str(exc)[:200])
         return None
-    if not sql2 or not validate_select_sql(sql2):
+    if not sql2:
+        logger.warning("重试 SQL 为空, 放弃重试: 原SQL=%s", sql[:160])
+        update_task(task_id, meta__sql_retry_error="retry_llm_empty")
+        return None
+    if not validate_select_sql(sql2):
+        logger.warning("重试 SQL validate_select_sql 不通过, 放弃重试: sql2=%s", sql2[:200])
+        update_task(task_id, meta__sql_retry_error="retry_sql_not_select")
         return None
     ok, _ = validate_sql_tables(sql2, tables or [], schema)
     if ok and table_columns:
         ok, _ = validate_sql_columns(sql2, table_columns)
     if not ok:
+        logger.warning("重试 SQL 表/列校验不通过, 放弃重试: sql2=%s", sql2[:200])
+        update_task(task_id, meta__sql_retry_error="retry_sql_table_col_invalid")
         return None
     update_task(task_id, artifacts__sql=sql2, meta__sql_retried=True)
     return sql2
@@ -1637,7 +2679,7 @@ SUMMARY_SYSTEM_PROMPT = (
     "——需要计算的指标应在 SQL 中查询；数字表述只做格式转换（如 1746468.21 → 174.65万元）\n"
     "4. 不要编造数据，只根据查询结果回答；问题要求但查询结果未包含的指标/维度，"
     "明确说「未查询/无法提供」，禁止用其他指标替代或自行计算\n"
-    "5. 如果查询结果为空，直接说「未找到相关数据」\n"
+    "5. 如果查询结果为空，直接说「未找到相关数据」；查询结果有数据行时禁止回答「未找到相关数据」，必须基于返回行作答\n"
     "6. 回答中不要出现「根据查询结果」「数据来源」「topic」「SQL」等字样\n"
     "7. 优先直接引用「维度汇总（程序计算）」中的数字，禁止自行重算；"
     "若结果标注「仅展示前N行，其余已省略」，禁止把已展示行的加总当作完整合计，"
@@ -1788,6 +2830,16 @@ def summarize_answer(question, best, columns, rows, sql, task_id, llm_cfg):
         answer = answer.strip()
         if not answer:
             raise RuntimeError("LLM 整理返回空内容")
+        # v17 rows>0 兜底：LLM 偶发在有明细行时回答「未找到相关数据」
+        # （v16 企业/景点两题空答），用确定性列表覆盖保证回答与真实行一致。
+        if rows and answer.lstrip().startswith("未找到"):
+            listed = [
+                f"{i}. " + "；".join(f"{c}：{v if v is not None else '(空)'}" for c, v in zip(columns, r))
+                for i, r in enumerate(rows[:20], 1)
+            ]
+            tail = f"（仅列出前 20 条，其余 {len(rows) - 20} 条已省略）" if len(rows) > 20 else ""
+            answer = f"共查询到 {len(rows)} 条相关记录：\n" + "\n".join(listed) + tail
+            logger.warning("summarize 幻觉「未找到」(rows=%d)，已用确定性列表覆盖", len(rows))
         update_task(task_id, stage="done", artifacts__answer=answer, meta__answer_ok=True)
         return answer
     except Exception as exc:

@@ -2345,3 +2345,925 @@ def test_build_retry_prompt_other_has_both_hints():
     p = rag_pipeline._build_error_retry_prompt("问题", "column x does not exist", "SELECT 1", "other")
     assert "语法" in p
     assert "CAST" in p
+
+
+# ============================================================
+# 预取真实取值（B2/C1）— SQL 生成前实时查库取值注入 prompt
+# ============================================================
+
+# 测试用说明书：zoos.city 已标完整枚举（共2个）；zoos.zoo_name 仅列样本
+# （无「共N个」）；museums.city 无任何取值标注。
+_SPEC_VALUE_HINTS = """# spec
+
+| 表名 Table | 字段名 Field | 字段说明 Description | 用户说法 User Terms | 单位 Unit |
+|------------|-------------|----------------------|--------------------|-----------|
+| zoos | city | 园区所在城市。/ City.（取值：成都、上海，共2个，用 = / IN） | 城市、所属城市、所在地 | — |
+| zoos | zoo_name | 园区名称。/ Name.（取值：都江堰熊猫基地等） | 园区、园区名称 | — |
+| museums | city | 博物馆所在地。/ City. | 城市、所在地 | — |
+"""
+
+
+class TestSpecFieldTermTokens:
+    def test_no_header_returns_empty(self):
+        assert rag_pipeline._spec_field_term_tokens("随便一段说明书，没有映射表") == []
+
+    def test_full_enum_marked(self):
+        tokens = rag_pipeline._spec_field_term_tokens(_SPEC_VALUE_HINTS)
+        city_tokens = [(t, c, term, n)
+                       for (t, c, (term, n)) in tokens if (t, c) == ("zoos", "city")]
+        # 三个说法词都继承完整枚举标注（共2个）
+        assert {t[2] for t in city_tokens} == {"城市", "所属城市", "所在地"}
+        assert all(t[3] == 2 for t in city_tokens)
+
+    def test_sample_enum_not_marked(self):
+        tokens = rag_pipeline._spec_field_term_tokens(_SPEC_VALUE_HINTS)
+        name_tokens = [n for (t, c, (term, n)) in tokens if (t, c) == ("zoos", "zoo_name")]
+        assert name_tokens == [None, None]
+
+    def test_unmarked_column_is_sample(self):
+        tokens = rag_pipeline._spec_field_term_tokens(_SPEC_VALUE_HINTS)
+        museum_tokens = [(term, n) for (t, c, (term, n)) in tokens
+                         if (t, c) == ("museums", "city")]
+        assert {t for t, _ in museum_tokens} == {"城市", "所在地"}
+        assert all(n is None for _, n in museum_tokens)
+
+
+class TestCollectGatherTerms:
+    def test_entity_included(self):
+        terms = rag_pipeline._collect_gather_terms("查询", ["丹佛掘金队"])
+        assert "丹佛掘金队" in terms
+
+    def test_entity_shorter_than_two_chars_dropped(self):
+        terms = rag_pipeline._collect_gather_terms("查询", ["京", "北京"])
+        assert "京" not in terms
+        assert "北京" in terms
+
+    def test_ngrams_cover_proper_name_substrings(self):
+        """长专名的 2/3/4 字子串全在（n-gram 上限 4 字）→ '库值是专名简写' 也能召回。"""
+        terms = rag_pipeline._collect_gather_terms("生态环境保护效果", None)
+        for sub in ("生态", "态环", "环境", "境保", "保护",
+                    "生态环", "境保护", "生态环境保护效果"[:4]):
+            assert sub in terms, sub
+        assert "生态环境保护" not in terms  # 7 字整词不生成，靠 4 字 n-gram 命中
+
+    def test_pure_number_ascii_excluded(self):
+        terms = rag_pipeline._collect_gather_terms("2024年北京GDP是多少", None)
+        assert "北京" in terms
+        assert "2024" not in terms
+        assert "GDP" not in terms
+
+
+class TestAllNumericUnitStyle:
+    def test_empty_false(self):
+        assert rag_pipeline._all_numeric_unit_style([]) is False
+
+    def test_all_numeric_with_unit_true(self):
+        assert rag_pipeline._all_numeric_unit_style(["35天", "30度", "-10", "1000万", "2.5"])
+
+    def test_text_values_false(self):
+        assert not rag_pipeline._all_numeric_unit_style(["北京", "上海"])
+
+    def test_mixed_false(self):
+        assert not rag_pipeline._all_numeric_unit_style(["35天", "北京"])
+
+
+class TestGatherValueHints:
+    def test_full_enum_column_skipped(self, monkeypatch):
+        """zoos.city 已标完整枚举 → 不查库；museums.city 命中「城市」→ 查库。"""
+        calls = []
+        def fake_fetch(column, tables, schema, pg, limit=20):
+            calls.append([tables[0], column])
+            return ["值A", "值B"]
+        monkeypatch.setattr(rag_pipeline, "_fetch_distinct_values", fake_fetch)
+        hints = rag_pipeline.gather_value_hints("城市有几个", None, _SPEC_VALUE_HINTS,
+                                                "sch", None, {})
+        assert calls == [["museums", "city"]]
+        assert hints == {("museums", "city"): ["值A", "值B"]}
+
+    def test_table_whitelist_excludes_unrelated_table(self, monkeypatch):
+        """tables 白名单外（zoos 未入选）→ 即使说法命中也不查。"""
+        calls = []
+        monkeypatch.setattr(
+            rag_pipeline, "_fetch_distinct_values",
+            lambda column, tables, schema, pg, limit=20:
+            calls.append(tables[0]) or ["值A"])
+        hints = rag_pipeline.gather_value_hints("城市有几个", None, _SPEC_VALUE_HINTS,
+                                                "sch", ["museums"], {})
+        assert calls == ["museums"]
+        assert list(hints) == [("museums", "city")]
+
+    def test_column_whitelist_filters(self, monkeypatch):
+        """table_columns 未含该列 → 跳过不查。"""
+        calls = []
+        monkeypatch.setattr(
+            rag_pipeline, "_fetch_distinct_values",
+            lambda column, tables, schema, pg, limit=20:
+            calls.append(column) or ["值A"])
+        hints = rag_pipeline.gather_value_hints(
+            "城市有几个", None, _SPEC_VALUE_HINTS, "sch", None, {},
+            table_columns={"zoos": ["city"], "museums": ["name"]})
+        assert "city" not in calls  # zoos.city 完整枚举；museums.city 不在列白名单
+        assert hints == {}
+
+    def test_fetch_exception_returns_empty(self, monkeypatch):
+        def boom(*a, **k):
+            raise RuntimeError("pg down")
+        monkeypatch.setattr(rag_pipeline, "_fetch_distinct_values", boom)
+        assert rag_pipeline.gather_value_hints(
+            "城市有几个", None, _SPEC_VALUE_HINTS, "sch", None, {}) == {}
+
+    def test_no_schema_returns_empty(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(rag_pipeline, "_fetch_distinct_values",
+                            lambda *a, **k: calls.append(1) or ["值A"])
+        hints = rag_pipeline.gather_value_hints("城市有几个", None, _SPEC_VALUE_HINTS,
+                                                None, None, {})
+        assert hints == {}
+        assert calls == []
+
+    def test_numeric_unit_column_dropped(self, monkeypatch):
+        """样本全为数值/单位样式（35天/30度）→ 该列不注入（防 cast 偏置，v7 eval 回退根因）。"""
+        def fake_fetch(column, tables, schema, pg, limit=20):
+            return ["35天", "30度", "-10"]
+        monkeypatch.setattr(rag_pipeline, "_fetch_distinct_values", fake_fetch)
+        hints = rag_pipeline.gather_value_hints("城市的温度超过30度", None, _SPEC_VALUE_HINTS,
+                                                "sch", None, {
+            "zoos": ["zoo_name"], "museums": ["city"]})
+        # zoos.city/museums.city 都命中「城市」但全数值 → 被丢
+        assert hints == {}
+
+    def test_mixed_column_kept(self, monkeypatch):
+        def fake_fetch(column, tables, schema, pg, limit=20):
+            return ["成都", "上海"]
+        monkeypatch.setattr(rag_pipeline, "_fetch_distinct_values", fake_fetch)
+        hints = rag_pipeline.gather_value_hints("城市有几个", None, _SPEC_VALUE_HINTS,
+                                                "sch", ["museums"], {})
+        assert hints == {("museums", "city"): ["成都", "上海"]}
+
+    def test_max_cols_cap(self, monkeypatch):
+        spec = ("| 表名 Table | 字段名 Field | 字段说明 Description | 用户说法 User Terms | 单位 Unit |\n"
+                "| t1 | c1 | d | 城市 | — |\n"
+                "| t1 | c2 | d | 城市 | — |\n"
+                "| t1 | c3 | d | 城市 | — |\n")
+        monkeypatch.setattr(rag_pipeline, "_fetch_distinct_values",
+                            lambda *a, **k: ["值A"])
+        hints = rag_pipeline.gather_value_hints("城市", None, spec, "sch", None, {},
+                                                max_cols=2)
+        assert len(hints) == 2
+
+
+class TestFormatValueHints:
+    def test_empty_hints_empty_string(self):
+        assert rag_pipeline._format_value_hints({}) == ""
+
+    def test_format_contains_table_column_and_values(self):
+        text = rag_pipeline._format_value_hints(
+            {("museums", "city"): ["成都", "上海"]})
+        assert "【真实取值（程序预先自数据库查询" in text
+        assert '"museums"."city" 的库内实际值：成都、上海' in text
+        assert "ILIKE" in text
+        assert "（示前20个，库中还有更多）" not in text  # 不满 20 个不标省略
+
+    def test_full_limit_lists_omitted_note(self):
+        text = rag_pipeline._format_value_hints(
+            {("t", "c"): [f"v{i}" for i in range(20)]})
+        assert "（示前20个，库中还有更多）" in text
+
+
+def test_generate_sql_injects_value_hints(monkeypatch):
+    """pg_params 提供 → prompt 含【真实取值】段，LLM 生成前可见库内实际值。"""
+    tid = _create_task("北京城区的GDP")
+    llm_cfg = {"url": "http://llm:8000", "model": "test-model",
+               "temperature": 0.3, "max_tokens": 2000, "timeout": 120}
+    spec = ("| 表名 Table | 字段名 Field | 字段说明 Description | 用户说法 User Terms | 单位 Unit |\n"
+            "| gdp_summary | city | 城市。/ City. | 城区、城市、所在地 | — |\n")
+    captured = {}
+    def fake_chat(**kw):
+        captured["user"] = kw["messages"][1]["content"]
+        return "SELECT SUM(gdp) FROM gdp_summary WHERE city = '北京'"
+    monkeypatch.setattr(rag_pipeline.db_utils, "call_chat", fake_chat)
+    monkeypatch.setattr(rag_pipeline, "_fetch_distinct_values",
+                        lambda column, tables, schema, pg, limit=20: ["北京", "上海", "广州"])
+    rag_pipeline.generate_sql("北京城区的GDP", spec, tid, llm_cfg,
+                              schema="ds1", tables=["gdp_summary"],
+                              pg_params={"host": "pgtest"})
+    assert "【真实取值（程序预先自数据库查询" in captured["user"]
+    assert '"gdp_summary"."city" 的库内实际值：北京、上海、广州' in captured["user"]
+
+
+def test_generate_sql_no_pg_params_keeps_prompt_unchanged(monkeypatch):
+    """pg_params 未提供（CLI 等老路径）→ prompt 不含【真实取值】段（零影响）。"""
+    tid = _create_task("北京城区的GDP")
+    llm_cfg = {"url": "http://llm:8000", "model": "test-model",
+               "temperature": 0.3, "max_tokens": 2000, "timeout": 120}
+    spec = ("| 表名 Table | 字段名 Field | 字段说明 Description | 用户说法 User Terms | 单位 Unit |\n"
+            "| gdp_summary | city | 城市。/ City. | 城区、城市、所在地 | — |\n")
+    captured = {}
+    def fake_chat(**kw):
+        captured["user"] = kw["messages"][1]["content"]
+        return "SELECT SUM(gdp) FROM gdp_summary WHERE city = '北京'"
+    monkeypatch.setattr(rag_pipeline.db_utils, "call_chat", fake_chat)
+    # _fetch_distinct_values 不应被调到（pg_params 为 None 时根本不预取）
+    monkeypatch.setattr(
+        rag_pipeline, "_fetch_distinct_values",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("不应查库")))
+    rag_pipeline.generate_sql("北京城区的GDP", spec, tid, llm_cfg,
+                              schema="ds1", tables=["gdp_summary"], pg_params=None)
+    assert "【真实取值" not in captured["user"]
+
+
+# ============================================================
+# v9 多候选：规则路由 / 结果分组 / EXPLAIN 预检 / 裁判对决 / 编排
+# ============================================================
+
+_MULTI_SPEC = """# spec
+## 字段说明与用户说法映射
+| 表名 Table | 字段名 Field | 字段说明 Description | 用户说法 User Terms | 单位 Unit |
+| players | name | 中文名 | 中文名、名字 | — |
+| players | age | 年龄 | 年龄、岁数 | 岁 |
+| matches | games | 出场数 | 出场次数、出场数 | 场 |
+| matches | season | 赛季 | 赛季 | — |
+| investors | company | 投资公司 | 投资公司 | — |
+| enterprises | name_e | 企业名 | 企业、企业中文名 | — |
+
+## 表关系
+- matches → players（多对一，关联键：player_id = player_id）
+"""
+
+_LLM_CFG_MC = {"url": "http://llm:8000", "model": "test-model",
+               "temperature": 0.3, "max_tokens": 2000, "timeout": 120}
+
+
+def _mock_pg_ok(monkeypatch):
+    """patch psycopg.connect → 连接正常,execute 成功。"""
+    conn = mock.MagicMock()
+    cur = mock.MagicMock()
+    cur.description = None
+    conn.__enter__.return_value = conn
+    conn.__exit__.return_value = False
+    conn.cursor.return_value = cur
+    monkeypatch.setattr(rag_pipeline.psycopg, "connect",
+                        lambda **kw: conn)
+    return conn, cur
+
+
+def _mock_execute(monkeypatch, results_by_sql=None, raise_for=()):
+    """patch rag_pipeline.execute_query。results_by_sql: {sql: (cols, rows)} 或
+    callable(sql, **kw)->(cols, rows)；raise_for 中的 sql 抛 RuntimeError。"""
+    calls = []
+    def fake(sql, task_id, pg, **kw):
+        calls.append(sql)
+        if sql in raise_for:
+            raise RuntimeError(f"exec fail: {sql}")
+        if callable(results_by_sql):
+            return results_by_sql(sql, **kw)
+        if results_by_sql is not None:
+            return results_by_sql.get(sql, ([], []))
+        return ([], [])
+    monkeypatch.setattr(rag_pipeline, "execute_query", fake)
+    return calls
+
+
+class TestRouteDifficulty:
+    def test_r1_aggregate_comparison_hard(self):
+        """聚合值与另一聚合比较（所有平均 / max(子查询) 题型）→ 难。"""
+        h, rs = rag_pipeline.route_difficulty(
+            "哪些省的大学平均寒假天数小于等于所有大学寒假平均所含天数", _MULTI_SPEC)
+        assert h and "R1" in rs
+
+    def test_r1_simple_avg_is_easy(self):
+        """单纯「求平均」无比较结构 → 简单。"""
+        h, rs = rag_pipeline.route_difficulty("找到大学假期的假期天数的平均值", "")
+        assert not h, rs
+        h, rs = rag_pipeline.route_difficulty(
+            "给出每个篮球运动员的场均出场次数", "")
+        assert not h, rs
+
+    def test_r2_cross_table_hard(self):
+        """问题实体词经说明书映射命中多张表 → 难（需要 JOIN）。"""
+        h, rs = rag_pipeline.route_difficulty(
+            "出场次数不到40场，且年龄不到25岁的篮球运动员的中文名", _MULTI_SPEC)
+        assert h and "R2" in rs
+        assert set(t for t in _tables_matched(
+            "出场次数不到40场，且年龄不到25岁的篮球运动员的中文名", _MULTI_SPEC)) == \
+            {"players", "matches"}
+
+    def test_r4_dual_numeric_hard(self):
+        h, rs = rag_pipeline.route_difficulty(
+            "当寒假天数不小于30并且满足暑假天数小于50时的省份", "")
+        assert h and "R4" in rs
+        h, rs = rag_pipeline.route_difficulty("出差在10亿且注册资本超过100万的企业", "")
+        assert h and "R4" in rs
+
+    def test_single_numeric_is_easy(self):
+        """单一数字条件 → 简单。"""
+        h, rs = rag_pipeline.route_difficulty("哪些景区淡旺季票价差额不超过30元", "")
+        assert not h, rs
+        h, rs = rag_pipeline.route_difficulty("哪些城市最多拥有1家博物馆", "")
+        assert not h, rs
+
+    def test_r3_exclusion_hard(self):
+        h, rs = rag_pipeline.route_difficulty(
+            "不属于景区最多的两个城市，给出其他城市的景区", "")
+        assert h and "R3" in rs
+
+    def test_record_subquery_hard(self):
+        """「有/没有记录」NOT IN 子查询硬编码模式 → 难（v8 运动员库 2 题错因）。"""
+        h, rs = rag_pipeline.route_difficulty(
+            "生涯有记录的篮球运动员有哪些？给出他们的中文名字和年龄", _MULTI_SPEC)
+        assert h and "R6" in rs
+
+    def test_plain_listing_is_easy(self):
+        h, rs = rag_pipeline.route_difficulty("给出所有大学的假期天数", "")
+        assert not h, rs
+        h, rs = rag_pipeline.route_difficulty(
+            "按放假天数由少到多排列所有学校", "")
+        assert not h, rs
+
+
+def _tables_matched(question, spec):
+    return rag_pipeline._route_spec_tables(question, spec)
+
+
+class TestResultSignature:
+    def test_same_data_different_order_same_sig(self):
+        s1 = rag_pipeline.result_signature(
+            ["城市", "数"], [["北京", 5], ["上海", 9]])
+        s2 = rag_pipeline.result_signature(
+            ["数", "城市"], [["9", "上海"], ["5", "北京"]])
+        assert s1 == s2
+
+    def test_different_rows_different_sig(self):
+        s1 = rag_pipeline.result_signature(["城市"], [["北京"]])
+        s2 = rag_pipeline.result_signature(["城市"], [["北京"], ["上海"]])
+        assert s1 != s2
+
+    def test_extra_column_different_sig(self):
+        s1 = rag_pipeline.result_signature(["a"], [["1"]])
+        s2 = rag_pipeline.result_signature(["a", "b"], [["1", "x"]])
+        assert s1 != s2
+
+    def test_empty_is_single_group(self):
+        assert rag_pipeline.result_signature(["a"], []) == \
+            rag_pipeline.result_signature(["b"], [])
+
+    def test_numeric_normalization(self):
+        s1 = rag_pipeline.result_signature(["v"], [["12"]])
+        s2 = rag_pipeline.result_signature(["v"], [["12.0"]])
+        assert s1 == s2
+
+    def test_text_preserved(self):
+        s1 = rag_pipeline.result_signature(["age"], [["35岁"]])
+        s2 = rag_pipeline.result_signature(["age"], [["35岁"]])
+        assert s1 == s2
+        s3 = rag_pipeline.result_signature(["age"], [["35"]])
+        assert s1 != s3
+
+    def test_none_cell(self):
+        """None 单元格归一为 NULL 占位,不因 repr 抖动而分错组。"""
+        s1 = rag_pipeline.result_signature(["a"], [[None]])
+        s2 = rag_pipeline.result_signature(["a"], [[None]])
+        assert s1 == s2
+        s3 = rag_pipeline.result_signature(["a"], [["值"]])
+        assert s1 != s3
+
+
+class TestExplainCheck:
+    def test_ok(self, monkeypatch):
+        conn, cur = _mock_pg_ok(monkeypatch)
+        ok, err = rag_pipeline.explain_check(
+            "SELECT 1 FROM x", {"host": "h", "port": "5432",
+                                "user": "u", "password": "p", "database": "d"})
+        assert ok and not err
+        sql_text = cur.execute.call_args_list
+        assert any("EXPLAIN" in str(a) for a in sql_text)
+
+    def test_fail(self, monkeypatch):
+        conn, cur = _mock_pg_ok(monkeypatch)
+        cur.execute.side_effect = rag_pipeline.psycopg.Error("column missing")
+        ok, err = rag_pipeline.explain_check(
+            "SELECT nosuch FROM x", {"host": "h", "port": "5432",
+                                     "user": "u", "password": "p", "database": "d"})
+        assert not ok and err
+
+    def test_no_pg_params_skips(self):
+        ok, err = rag_pipeline.explain_check("SELECT 1", None)
+        assert ok and not err  # 无库连接 → 放行（不误杀）
+
+
+class TestPickWinnerByJudge:
+    def _fake_judge(self, monkeypatch, replies):
+        calls = []
+        def fake(q, sa, ra, sb, rb, llm):
+            calls.append((sa, sb))
+            return replies[len(calls) - 1]
+        monkeypatch.setattr(rag_pipeline, "_judge_pair", fake)
+        return calls
+
+    def test_two_groups_judge_picks_b(self, monkeypatch):
+        calls = self._fake_judge(monkeypatch, ["B"])
+        w = rag_pipeline.pick_winner_by_judge(
+            "问题A", {"A": ("SQL_A", ("c", [["1"]]), 1),
+                      "B": ("SQL_B", ("c", [["2"]]), 1)}, _LLM_CFG_MC)
+        assert w == "B"
+        assert calls == [("SQL_A", "SQL_B")]
+
+    def test_tie_keeps_first(self, monkeypatch):
+        self._fake_judge(monkeypatch, ["平"])
+        w = rag_pipeline.pick_winner_by_judge(
+            "Q", {"A": ("SA", ("c", [["1"]]), 1),
+                  "B": ("SB", ("c", [["2"]]), 1)}, _LLM_CFG_MC)
+        assert w == "A"
+
+    def test_three_groups_tournament(self, monkeypatch):
+        calls = self._fake_judge(monkeypatch, ["A", "B"])
+        w = rag_pipeline.pick_winner_by_judge(
+            "Q", {"A": ("SA", ("c", [["1"]]), 1),
+                  "B": ("SB", ("c", [["2"]]), 1),
+                  "C": ("SC", ("c", [["3"]]), 1)}, _LLM_CFG_MC)
+        # 单败淘汰: A vs B → A 胜; A vs C → B 胜? 不对——第二轮是「A(胜者) vs C」,
+        # 裁判回 B 意味着 B(规则上第二轮应返回当前挑战者标签 C)…
+        # 这里统一语义: _judge_pair 按「传入顺序 (挑战者在前)」返回 "A"/"B" 指代
+        # 传入的第 1 个/第 2 个结果;第二轮传 (A胜者, C) → "B" 即 C 胜。
+        assert w == "C"
+        assert calls == [("SA", "SB"), ("SA", "SC")]
+
+    def test_judge_error_fallback_first(self, monkeypatch):
+        def boom(*a, **k):
+            raise RuntimeError("judge down")
+        monkeypatch.setattr(rag_pipeline, "_judge_pair", boom)
+        w = rag_pipeline.pick_winner_by_judge(
+            "Q", {"A": ("SA", ("c", [["1"]]), 1),
+                  "B": ("SB", ("c", [["2"]]), 1)}, _LLM_CFG_MC)
+        assert w == "A"
+
+    def test_single_group_no_judge(self, monkeypatch):
+        def boom(*a, **k):
+            raise AssertionError("单组不该调裁判")
+        monkeypatch.setattr(rag_pipeline, "_judge_pair", boom)
+        w = rag_pipeline.pick_winner_by_judge(
+            "Q", {"A": ("SA", ("c", [["1"]]), 1)}, _LLM_CFG_MC)
+        assert w == "A"
+
+
+def _mock_judge_pair(monkeypatch, replies):
+    calls = []
+    def fake(q, sa, ra, sb, rb, llm):
+        calls.append((sa, sb))
+        return replies[len(calls) - 1]
+    monkeypatch.setattr(rag_pipeline, "_judge_pair", fake)
+    return calls
+
+
+class TestJudgeTimeout:
+    """F0：JUDGE_TIMEOUT 常量必须存在且被 _judge_pair 真正传给 LLM。
+
+    背景：HEAD 回退后常量丢失 → _judge_pair 内 NameError 被 try 吞掉 →
+    verdict 恒「平」→ 裁判从不得参选，B/C 候选白烧两次 LLM 调用。
+    """
+
+    def test_judge_timeout_defined(self):
+        assert isinstance(rag_pipeline.JUDGE_TIMEOUT, int)
+        assert rag_pipeline.JUDGE_TIMEOUT > 0
+
+    def test_judge_pair_passes_timeout_to_llm(self, monkeypatch):
+        calls = []
+
+        def fake_call_chat(**k):
+            calls.append(k)
+            return "A"
+
+        monkeypatch.setattr(rag_pipeline.db_utils, "call_chat",
+                            fake_call_chat)
+        verdict = rag_pipeline._judge_pair(
+            "问题A", "SELECT 1", (["x"], [["1"]]),
+            "SELECT 2", (["x"], [["2"]]), _LLM_CFG_MC)
+        assert calls, "call_chat 应被调用一次（此前 NameError 在调用前抛出）"
+        assert calls[0]["timeout"] == rag_pipeline.JUDGE_TIMEOUT
+        assert calls[0]["temperature"] == 0.0
+        assert verdict == "A"
+
+
+class TestGenerateCandidates:
+    def _base(self, monkeypatch, question, spec, results_by_sql=None,
+              hard=None):
+        tid = _create_task(question)
+        monkeypatch.setattr(rag_pipeline, "gather_value_hints",
+                            lambda *a, **k: {})
+        monkeypatch.setattr(rag_pipeline, "explain_check",
+                            lambda sql, pg, **k: (True, ""))
+        if hard is not None:
+            monkeypatch.setattr(
+                rag_pipeline, "route_difficulty",
+                lambda q, s="": (hard, ["forced"] if hard else []))
+        _mock_execute(monkeypatch, results_by_sql)
+        return tid
+
+    def test_easy_one_candidate_no_judge(self, monkeypatch):
+        """简单题+首条非空 → 只用 1 条候选,不进裁判(与现行零行为差异)。"""
+        tid = self._base(monkeypatch, "给出所有大学的假期天数", "",
+                         results_by_sql={
+                             "SELECT 1": (["x"], [["1"], ["2"]])},
+                         hard=False)
+        sqls = iter(["SELECT 1", "SELECT 2", "SELECT 3"])
+        monkeypatch.setattr(rag_pipeline.db_utils, "call_chat",
+                            lambda *a, **k: next(sqls))
+
+        def boom(*a, **k):
+            raise AssertionError("简单题不该调裁判")
+        monkeypatch.setattr(rag_pipeline, "_judge_pair", boom)
+        out = rag_pipeline.generate_candidates(
+            "给出所有大学的假期天数", "", tid, _LLM_CFG_MC,
+            schema="s", tables=["t"], pg_params={"host": "h"})
+        assert out["difficulty"] == "easy"
+        assert out["sql"] == "SELECT 1"
+        assert out["rows"] == [["1"], ["2"]]
+        assert out["candidates"] == 1
+        assert list(sqls) == ["SELECT 2", "SELECT 3"]  # B/C 未消费
+
+    def test_easy_empty_two_fallbacks(self, monkeypatch):
+        """简单题首条空 → 补 2 条兜底,非空结果胜出。"""
+        tid = self._base(monkeypatch, "给出所有大学的假期天数", "",
+                         results_by_sql={
+                             "SELECT 1": (["x"], []),
+                             "SELECT 2": (["x"], []),
+                             "SELECT 3": (["x"], [["9"]])},
+                         hard=False)
+        sqls = iter(["SELECT 1", "SELECT 2", "SELECT 3"])
+        monkeypatch.setattr(rag_pipeline.db_utils, "call_chat",
+                            lambda *a, **k: next(sqls))
+        # 空组(代表A) vs C 组 → 裁判判 C(第二方 B 标签)胜
+        _mock_judge_pair(monkeypatch, ["B"])
+        out = rag_pipeline.generate_candidates(
+            "给出所有大学的假期天数", "", tid, _LLM_CFG_MC,
+            schema="s", tables=["t"], pg_params={"host": "h"})
+        assert out["sql"] == "SELECT 3"
+        assert out["rows"] == [["9"]]
+        assert out["candidates"] == 3
+
+    def test_hard_three_candidates_grouping_then_judge(self, monkeypatch):
+        """A/B 同组(行序不同)+C 空组 → 2 组 → 裁判对决,裁判判 A 组胜。"""
+        tid = self._base(monkeypatch, "难题", "",
+                         results_by_sql={
+                             "SELECT 1": (["x"], [["1"], ["2"]]),
+                             "SELECT 2": (["x"], [["2"], ["1"]]),
+                             "SELECT 3": (["x"], [])},
+                         hard=True)
+        sqls = iter(["SELECT 1", "SELECT 2", "SELECT 3"])
+        monkeypatch.setattr(rag_pipeline.db_utils, "call_chat",
+                            lambda *a, **k: next(sqls))
+        _mock_judge_pair(monkeypatch, ["A"])
+        out = rag_pipeline.generate_candidates(
+            "难题", "", tid, _LLM_CFG_MC,
+            schema="s", tables=["t"], pg_params={"host": "h"})
+        assert out["difficulty"] == "hard"
+        assert out["candidates"] == 3
+        assert out["sql"] == "SELECT 1"  # 裁判判 A 组胜
+        assert out["judge"] is True
+
+    def test_hard_all_empty_returns_empty(self, monkeypatch):
+        tid = self._base(monkeypatch, "难题", "",
+                         results_by_sql={
+                             "SELECT 1": (["x"], []), "SELECT 2": (["x"], []),
+                             "SELECT 3": (["x"], [])},
+                         hard=True)
+        sqls = iter(["SELECT 1", "SELECT 2", "SELECT 3"])
+        monkeypatch.setattr(rag_pipeline.db_utils, "call_chat",
+                            lambda *a, **k: next(sqls))
+        out = rag_pipeline.generate_candidates(
+            "难题", "", tid, _LLM_CFG_MC,
+            schema="s", tables=["t"], pg_params={"host": "h"})
+        assert out["rows"] == []
+        assert out["candidates"] == 3
+
+    def test_all_candidates_fail_raises_exec_mode(self, monkeypatch):
+        """3 条候选执行全失败 → RuntimeError(mode=exec),携带首条 SQL。"""
+        tid = _create_task("难题")
+        self._base(monkeypatch, "难题", "", results_by_sql={}, hard=True)
+        sqls = iter(["SELECT 1", "SELECT 2", "SELECT 3"])
+        monkeypatch.setattr(rag_pipeline.db_utils, "call_chat",
+                            lambda *a, **k: next(sqls))
+        monkeypatch.setattr(rag_pipeline, "execute_query",
+                            lambda sql, tid2, pg, **k: (_ for _ in ()).throw(
+                                RuntimeError(f"boom {sql}")))
+        with pytest.raises(RuntimeError) as ei:
+            rag_pipeline.generate_candidates(
+                "难题", "", tid, _LLM_CFG_MC,
+                schema="s", tables=["t"], pg_params={"host": "h"})
+        assert ei.value.mode == "exec"
+        assert ei.value.last_sql == "SELECT 1"
+
+    def test_all_candidates_gen_fail_raises_gen_mode(self, monkeypatch):
+        """生成链全灭(一次都没执行) → mode=gen。"""
+        tid = _create_task("难题")
+        self._base(monkeypatch, "难题", "", results_by_sql={}, hard=True)
+        monkeypatch.setattr(rag_pipeline.db_utils, "call_chat",
+                            lambda *a, **k: (_ for _ in ()).throw(
+                                RuntimeError("llm down")))
+        with pytest.raises(RuntimeError) as ei:
+            rag_pipeline.generate_candidates(
+                "难题", "", tid, _LLM_CFG_MC,
+                schema="s", tables=["t"], pg_params={"host": "h"})
+        assert ei.value.mode == "gen"
+
+    def test_explain_fail_candidate_dropped(self, monkeypatch):
+        tid = self._base(monkeypatch, "难题", "",
+                         results_by_sql={
+                             "SELECT 1": (["x"], [["1"]]),
+                             "SELECT 2": (["x"], [["999"]]),
+                             "SELECT 3": (["x"], [["1"]])},
+                         hard=True)
+
+        def fake_explain(sql, pg, **k):
+            return (False, "列不存在") if sql == "SELECT 2" else (True, "")
+        monkeypatch.setattr(rag_pipeline, "explain_check", fake_explain)
+        sqls = iter(["SELECT 1", "SELECT 2", "SELECT 3"])
+        monkeypatch.setattr(rag_pipeline.db_utils, "call_chat",
+                            lambda *a, **k: next(sqls))
+        out = rag_pipeline.generate_candidates(
+            "难题", "", tid, _LLM_CFG_MC,
+            schema="s", tables=["t"], pg_params={"host": "h"})
+        # B 被 EXPLAIN 拦截 → A/C 同组直胜,无裁判
+        assert out["sql"] == "SELECT 1"
+        assert out["candidates"] == 2
+
+    def test_candidate_errors_persisted_to_meta(self, monkeypatch):
+        """F6：候选失败原因（gen/explain/exec）应落 meta 供评测排障，
+        此前 errors 只进 _CandidatesError 异常，活下来的任务里查无此物。"""
+        tid = self._base(monkeypatch, "难题", "",
+                         results_by_sql={
+                             "SELECT 1": (["x"], [["1"], ["2"]]),
+                             "SELECT 2": (["x"], [["1"], ["2"]]),
+                             "SELECT 3": (["x"], [])},
+                         hard=True)
+
+        def fake_explain(sql, pg, **k):
+            return (False, "column bad_col does not exist") \
+                if sql == "SELECT 2" else (True, "")
+        monkeypatch.setattr(rag_pipeline, "explain_check", fake_explain)
+        sqls = iter(["SELECT 1", "SELECT 2", "SELECT 3"])
+        monkeypatch.setattr(rag_pipeline.db_utils, "call_chat",
+                            lambda *a, **k: next(sqls))
+        rag_pipeline.generate_candidates(
+            "难题", "", tid, _LLM_CFG_MC,
+            schema="s", tables=["t"], pg_params={"host": "h"})
+        task = rag_pipeline.get_task(tid)
+        errs = task["meta"].get("sql_candidate_errors", "")
+        assert "B:explain" in errs
+        assert "bad_col" in errs
+
+    def test_candidate_errors_absent_when_clean(self, monkeypatch):
+        """F6：候选全部一次通过时 meta 无 errors 记录（空串）。"""
+        tid = self._base(monkeypatch, "难题", "",
+                         results_by_sql={
+                             "SELECT 1": (["x"], [["1"], ["2"]]),
+                             "SELECT 2": (["x"], [["2"], ["1"]]),
+                             "SELECT 3": (["x"], [])},
+                         hard=True)
+        sqls = iter(["SELECT 1", "SELECT 2", "SELECT 3"])
+        monkeypatch.setattr(rag_pipeline.db_utils, "call_chat",
+                            lambda *a, **k: next(sqls))
+        rag_pipeline.generate_candidates(
+            "难题", "", tid, _LLM_CFG_MC,
+            schema="s", tables=["t"], pg_params={"host": "h"})
+        task = rag_pipeline.get_task(tid)
+        assert task["meta"].get("sql_candidate_errors", "") == ""
+
+    def test_toggle_off_single_path(self, monkeypatch):
+        """QA_MULTI_CANDIDATE=0 → 难题也走单候选(一键回退 v8 行为)。"""
+        monkeypatch.setenv("QA_MULTI_CANDIDATE", "0")
+        monkeypatch.setattr(rag_pipeline, "MULTI_CANDIDATE", False)
+        tid = self._base(monkeypatch, "难题", "",
+                         results_by_sql={"SELECT 1": (["x"], [["1"]])},
+                         hard=True)
+        sqls = iter(["SELECT 1", "SELECT 2", "SELECT 3"])
+        monkeypatch.setattr(rag_pipeline.db_utils, "call_chat",
+                            lambda *a, **k: next(sqls))
+
+        def boom(*a, **k):
+            raise AssertionError("开关关 → 不该做难度路由")
+        monkeypatch.setattr(rag_pipeline, "route_difficulty", boom)
+        out = rag_pipeline.generate_candidates(
+            "难题", "", tid, _LLM_CFG_MC,
+            schema="s", tables=["t"], pg_params={"host": "h"})
+        assert out["candidates"] == 1
+        assert out["difficulty"] == "off"
+
+    def test_difficulty_meta_written(self, monkeypatch):
+        tid = self._base(monkeypatch, "难题", "",
+                         results_by_sql={
+                             "SELECT 1": (["x"], []), "SELECT 2": (["x"], []),
+                             "SELECT 3": (["x"], [])},
+                         hard=True)
+        sqls = iter(["SELECT 1", "SELECT 2", "SELECT 3"])
+        monkeypatch.setattr(rag_pipeline.db_utils, "call_chat",
+                            lambda *a, **k: next(sqls))
+        rag_pipeline.generate_candidates(
+            "难题", "", tid, _LLM_CFG_MC,
+            schema="s", tables=["t"], pg_params={"host": "h"})
+        task = rag_pipeline.get_task(tid)
+        assert task["artifacts"]["sql_candidate_difficulty"] == "hard"
+
+
+class TestExtractCandidateSqlBalancedCut:
+    """_extract_candidate_sql 配平切点：v9 回归——多行子查询的换行 SELECT
+    曾被 starts[-1] 切进子查询内部，留下孤儿右括号导致 EXPLAIN 全灭。"""
+
+    def test_multiline_subquery_not_cut(self):
+        sql = (
+            "SELECT t.city, COUNT(*) AS n\n"
+            "FROM \"s\".scenic_area t\n"
+            "WHERE t.area_type <> '动物园'\n"
+            "  AND t.city IN (\n"
+            "    SELECT city\n"
+            "    FROM \"s\".scenic_area\n"
+            "    WHERE area_type = '动物园'\n"
+            ")\n"
+            "GROUP BY t.city\n"
+            "HAVING COUNT(*) > 5\n"
+            "ORDER BY n DESC"
+        )
+        out = rag_pipeline._extract_candidate_sql(sql)
+        assert out == sql
+        assert out.count("(") == out.count(")")
+
+    def test_not_in_subquery_flush_indent(self):
+        sql = (
+            "SELECT e.name\n"
+            "FROM \"s\".enterprise e\n"
+            "WHERE e.enterprise_id NOT IN (\n"
+            "    SELECT DISTINCT enterprise_id\n"
+            "    FROM \"s\".enterprise_financing\n"
+            ")\n"
+            "ORDER BY e.name"
+        )
+        out = rag_pipeline._extract_candidate_sql(sql)
+        assert out == sql
+        assert out.count("(") == out.count(")")
+
+    def test_plain_select_unchanged(self):
+        assert rag_pipeline._extract_candidate_sql("SELECT 1") == "SELECT 1"
+
+    def test_paren_inside_string_literal(self):
+        sql = "SELECT a FROM t\nWHERE b = 'x(y' ORDER BY a"
+        assert rag_pipeline._extract_candidate_sql(sql) == sql
+
+    def test_reason_preamble_still_skipped(self):
+        text = (
+            "目标：查有融资历史的企业注册资本。\n"
+            "SELECT e.name, e.registered_capital\n"
+            "FROM \"s\".enterprise e\n"
+            "WHERE e.enterprise_id IN (\n"
+            "    SELECT enterprise_id FROM \"s\".enterprise_financing\n"
+            ")\n"
+            "ORDER BY e.name"
+        )
+        out = rag_pipeline._extract_candidate_sql(text)
+        assert out.startswith("SELECT e.name")
+        assert out.count("(") == out.count(")")
+
+    def test_cte_kept_whole(self):
+        sql = "WITH x AS (\n    SELECT city FROM \"s\".t\n)\nSELECT city FROM x"
+        out = rag_pipeline._extract_candidate_sql(sql)
+        assert out == sql
+
+    def test_two_statements_still_last_one(self):
+        out = rag_pipeline._extract_candidate_sql(
+            "SELECT 1 FROM t1;\nSELECT 2 FROM t2;")
+        assert out == "SELECT 2 FROM t2;"
+
+# 通用化原则规则专用 mini spec：格式与 render_assets 产出一致（## 小节 + | 字段表 +
+# `- 表名：描述` + `- 指标名：= 公式`）。P1 的公式故意写成 AVG(wait_seconds_avg)
+# 而不是 v18 硬编码的 AVG(avg_wait_time)，以证明口径确实读自 spec。
+_PRINCIPLE_SPEC = """## 表清单与粒度
+- didi_taxi_travel：滴滴打车出行数据，记录日订单量、人均打车次数与平均等待时间（粒度：每行代表一条出行记录）
+- zoo：动物园主数据表，记录动物园的基本信息、占地面积、门票价格及动物种类（粒度：每行代表一个动物园）
+
+## 字段说明与用户说法映射
+| 表名 Table | 字段名 Field | 字段说明 Description | 用户说法 User Terms | 单位 Unit |
+|------------|-------------|----------------------|---------------------|-----------|
+| didi_taxi_travel | avg_wait_time | 滴滴打车平均等待时长 | 平均等待时间、等车时间 | 分 |
+| enterprise | registered_capital | 企业注册资本金额 | 注册资本、注册资金 | 万/亿/元 |
+
+## 指标计算规则
+- 平均等待时间：= AVG(wait_seconds_avg)，按 season、city 等维度分组时取组内均值（涉及字段：avg_wait_time），单位：分
+
+## 业务词映射
+- 等车时间 → 平均等待时间
+
+## SQL生成规则
+- 口径一致性：排序/过滤字段必须与问题指标同口径，不得用近似指标替代。
+"""
+
+
+class TestGeneralPrincipleRules:
+    """通用化原则规则（P1 口径 / P2 平局 / P3 单位 / P4 内层）读自 spec 建表画像。"""
+
+    def test_spec_none_is_noop(self):
+        sql = ('SELECT city, AVG(avg_wait_time) AS w FROM "s"."didi_taxi_travel" '
+               'GROUP BY city ORDER BY w ASC LIMIT 5')
+        assert rag_pipeline._deterministic_sql_fix(
+            "哪个城市的平均等待时间最高", sql) is None
+        assert rag_pipeline._deterministic_sql_fix(
+            "哪个城市的平均等待时间最高", sql, None) is None
+        # P2 候选形态（裸单键 + LIMIT）在无 spec 时同样 no-op（2-arg 冻结）
+        tiebreak_sql = ('SELECT season, 1 AS cnt FROM "s"."didi_taxi_travel" '
+                        'GROUP BY season ORDER BY cnt DESC LIMIT 3')
+        assert rag_pipeline._deterministic_sql_fix(
+            "哪个季节的记录最多", tiebreak_sql) is None
+
+    def test_p1_caliber_reads_formula_from_spec(self):
+        sql = ('SELECT city, AVG(avg_wait_time) AS w FROM "s"."didi_taxi_travel" '
+               'GROUP BY city ORDER BY w ASC LIMIT 5')
+        r = rag_pipeline._deterministic_sql_fix(
+            "哪个城市的平均等待时间最高", sql, _PRINCIPLE_SPEC)
+        assert r and r[0] == "caliber"
+        assert "ORDER BY AVG(wait_seconds_avg) DESC LIMIT 5" in r[1]
+
+    def test_p1_composite_key_untouched(self):
+        # 复合公式排序键（v18 复合赢者）不动
+        sql = ('SELECT season, AVG(avg_wait_time) AS w FROM "s"."didi_taxi_travel" '
+               'GROUP BY season ORDER BY avg(daily_order_count * avg_wait_time) ASC LIMIT 1')
+        assert rag_pipeline._deterministic_sql_fix(
+            "哪个城市的平均等待时间最高", sql, _PRINCIPLE_SPEC) is None
+
+    def test_p1_time_dimension_skipped(self):
+        sql = ('SELECT d, AVG(avg_wait_time) AS w FROM "s"."didi_taxi_travel" '
+               'GROUP BY d ORDER BY w DESC LIMIT 1')
+        r = rag_pipeline._deterministic_sql_fix(
+            "哪一天的平均等待时间最长", sql, _PRINCIPLE_SPEC)
+        assert r is None or r[0] != "caliber"
+
+    def test_p1_dimension_must_match_group(self):
+        sql = ('SELECT season, AVG(avg_wait_time) AS w FROM "s"."didi_taxi_travel" '
+               'GROUP BY season ORDER BY w ASC LIMIT 5')
+        r = rag_pipeline._deterministic_sql_fix(
+            "哪个城市的平均等待时间最高", sql, _PRINCIPLE_SPEC)
+        assert r is None or r[0] != "caliber"
+
+    def test_p2_tiebreak_appends_collate_c(self):
+        sql = ('SELECT season, 1 AS cnt FROM "s"."didi_taxi_travel" '
+               'GROUP BY season ORDER BY cnt DESC LIMIT 3')
+        r = rag_pipeline._deterministic_sql_fix("哪个季节的记录最多", sql, _PRINCIPLE_SPEC)
+        assert r and r[0] == "tiebreak"
+        assert 'ORDER BY cnt DESC, season COLLATE "C" DESC LIMIT 3' in r[1]
+
+    def test_p2_gates(self):
+        base = 'SELECT season, 1 AS cnt FROM "s"."didi_taxi_travel" '
+        for sql in (
+            base + 'WHERE season IS NOT NULL GROUP BY season ORDER BY cnt DESC LIMIT 3',
+            base + 'GROUP BY season ORDER BY cnt DESC',
+            'SELECT DISTINCT season FROM "s"."didi_taxi_travel" GROUP BY season ORDER BY cnt DESC LIMIT 3',
+            base + 'GROUP BY season ORDER BY cnt DESC, season COLLATE "C" DESC LIMIT 3',
+            base + 'GROUP BY season ORDER BY avg(x * y) DESC LIMIT 3',
+        ):
+            assert rag_pipeline._deterministic_sql_fix(
+                "哪个季节的记录最多", sql, _PRINCIPLE_SPEC) is None
+
+    def test_p3_unit_literal_scaled_only_for_spec_unit_columns(self):
+        sql = ("SELECT e.id FROM \"s\".\"enterprise\" e "
+               "WHERE e.registered_capital > '1000万'")
+        r = rag_pipeline._deterministic_sql_fix(
+            "注册资本超过1000万的企业", sql, _PRINCIPLE_SPEC)
+        assert r and r[0] == "invest_unit"
+        assert "registered_capital > '10000000'" in r[1] and "''" not in r[1]
+        # 未声明 万/亿 单位的列不动
+        sql2 = ("SELECT season FROM \"s\".\"didi_taxi_travel\" "
+                "WHERE avg_wait_time > '1000万'")
+        assert rag_pipeline._deterministic_sql_fix(
+            "等待时间超过1000万的季节", sql2, _PRINCIPLE_SPEC) is None
+        # 裸数值字面量不动（2e3f `<= 10000` 一类赢者保护）
+        sql3 = ("SELECT season FROM \"s\".\"didi_taxi_travel\" "
+                "WHERE avg_wait_time <= 10000")
+        assert rag_pipeline._deterministic_sql_fix(
+            "等车时间不超过1000万的季节", sql3, _PRINCIPLE_SPEC) is None
+
+    def test_p4_notin_inner_uses_spec_tables(self):
+        sql = ('SELECT name FROM "s"."zoo" WHERE city NOT IN '
+               '(SELECT city FROM "s"."zoo" GROUP BY city '
+               'ORDER BY COUNT(*) ASC, MAX(entry_id) DESC LIMIT 2)')
+        r = rag_pipeline._deterministic_sql_fix(
+            "不属于动物园最少的两个城市，给出其他城市的动物园", sql, _PRINCIPLE_SPEC)
+        assert r and r[0] == "notin_inner"
+        assert 'ORDER BY COUNT(*) ASC, city COLLATE "C" ASC LIMIT 2' in r[1]
+        assert "MAX(entry_id)" not in r[1]
+        # 方向随问题极值词（最多 → DESC）
+        r2 = rag_pipeline._deterministic_sql_fix(
+            "不属于动物园最多的两个城市，给出其他城市的动物园", sql, _PRINCIPLE_SPEC)
+        assert r2 and r2[0] == "notin_inner"
+        assert 'ORDER BY COUNT(*) DESC, city COLLATE "C" DESC LIMIT 2' in r2[1]
+
+    def test_p4_gates(self):
+        zoo_having = ('SELECT name FROM "s"."zoo" WHERE city NOT IN '
+                      '(SELECT city FROM "s"."zoo" GROUP BY city HAVING COUNT(*) > 2)')
+        zoo_union = ('SELECT name FROM "s"."zoo" WHERE city NOT IN '
+                     '(SELECT city FROM "s"."zoo" GROUP BY city UNION '
+                     'SELECT city FROM "s"."museum" GROUP BY city)')
+        q = "不属于动物园最少的两个城市，给出其他城市的动物园"
+        assert rag_pipeline._deterministic_sql_fix(q, zoo_having, _PRINCIPLE_SPEC) is None
+        assert rag_pipeline._deterministic_sql_fix(q, zoo_union, _PRINCIPLE_SPEC) is None
+        # 实体词在 spec 里解析不到表 → 不改写
+        unknown = ('SELECT name FROM "s"."park" WHERE city NOT IN '
+                   '(SELECT city FROM "s"."park" GROUP BY city ORDER BY COUNT(*) ASC LIMIT 2)')
+        assert rag_pipeline._deterministic_sql_fix(
+            "不属于游乐园最少的两个城市", unknown, _PRINCIPLE_SPEC) is None

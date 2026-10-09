@@ -25,6 +25,10 @@ from scripts import db_utils
 # Excel 真实数据起始行（表头在第 4 行，数据从第 5 行起）
 DATA_START_ROW = 5
 
+# 前导数字提取：'30度'/'10万'/'35天'/'3千米'/'2.5倍' → 30/10/35/3/2.5。
+# 与 gold 无类型 sqlite 语义一致（'X单位' 取前导数字参与比较/运算）。
+_LEADING_NUMBER = re.compile(r"^\s*(-?\d+(?:\.\d+)?)")
+
 
 def _adapt_value(v, field_name, field_type):
     """按库字段类型适配 Excel 单元格值。
@@ -49,7 +53,15 @@ def _adapt_value(v, field_name, field_type):
             if field_type == "INT":
                 return int(float(v))
             return float(v)
-        except ValueError:
+        except (ValueError, TypeError):
+            # 带单位字符串（'30度'/'35天'/'10万'）：提取前导数字，
+            # 与 gold 无类型 sqlite 的隐式转换一致；无前导数字仍 None。
+            m = _LEADING_NUMBER.match(str(v))
+            if m:
+                num = float(m.group(1))
+                if field_type == "INT":
+                    return int(num)
+                return num
             return None
     return v
 

@@ -137,6 +137,10 @@ def _build_field_annotations(structure, analysis2):
     Task 3 数据驱动标注: 按 structure.fields「枚举判定」生成匹配方式标注,
     取代旧的列名黑名单(noise_cols)猜测。旧 structure(fields 无「枚举判定」)
     返回空映射 → 渲染走旧逻辑, 行为不变。
+
+    同时把该列实际入库 DDL 类型以 `_入库类型` 键并入画像，供 _field_annotation
+    判定：数值型 DDL 列（DECIMAL/NUMERIC/INT/FLOAT/DOUBLE）在库里已是纯数字，
+    不得再指导 SQL 生成用 CAST(REGEXP_REPLACE) 剥单位。
     """
     col_fields = {}
     for sheet in structure.get("sheets", []):
@@ -151,7 +155,11 @@ def _build_field_annotations(structure, analysis2):
         for c in t.get("columns", []):
             src = c.get("源列")
             if src in col_fields:
-                field_annotations.setdefault(c.get("字段名"), col_fields[src])
+                fd = dict(col_fields[src])
+                ftype = c.get("字段类型")
+                if isinstance(ftype, str) and ftype:
+                    fd.setdefault("_入库类型", ftype)
+                field_annotations.setdefault(c.get("字段名"), fd)
     return field_annotations
 
 
@@ -184,12 +192,23 @@ def _field_annotation(fd):
     - skip+number: （数值范围：min ~ max）——min/max 缺失省略标注
     - 其余(skip 其他类型等): 不标注
     - 带单位数值列（P0-3）：优先于枚举标注——替换「用 = / IN」误导性标注，
-      提示 SQL 生成对数值比较/聚合前剥离单位
+      提示 SQL 生成对数值比较/聚合前剥离单位；但若该列实际入库 DDL 为数值型
+      （DECIMAL/NUMERIC/INT/FLOAT/DOUBLE），入库时已剥单位存纯数字，说明书不再
+      指导 CAST(REGEXP_REPLACE)（对 numeric 列包装会报函数签名错误），仅标注单位。
     """
     unit = fd.get("数值单位")
     if unit:
+        ddl = str(fd.get("_入库类型") or "").upper()
+        is_numeric_ddl = any(ddl.startswith(p) for p in
+                            ("DECIMAL", "NUMERIC", "INT", "FLOAT", "DOUBLE"))
         vals = [str(v) for v in (fd.get("枚举值") or [])][:5]
         val_txt = "、".join(vals) if vals else f"数字+{unit}"
+        if is_numeric_ddl:
+            return (
+                f"（带单位数值列：源值形如'{val_txt}'，本列在库中已按数值存储"
+                f"（{ddl}），单位已在入库时剥离，数值比较/聚合直接使用裸列，"
+                "禁止 CAST/REGEXP_REPLACE 包装）"
+            )
         return (
             f"（带单位数值列：值形如'{val_txt}'，数值比较/聚合前必须用 "
             "CAST(REGEXP_REPLACE(列名, '[^0-9.\\-]', '', 'g') AS NUMERIC) "

@@ -14,3 +14,9 @@
 - 如果配置或状态无效且没有 `nextCommand`，停止并报告原因；不要猜测另一个 workflow。
 - 不能只因为存在 active change 就把无关任务挂到该 change。Native 的未提交改动由 Native 入口检查，不由探针自动归因。
 </comet-ambient-resume>
+
+<!-- Managed by DSH. Edits inside this block may be replaced by session checkpoint. -->
+
+## Session 入口
+
+处理问答（QA）相关任务（管线逻辑、bug 排查、优化）前，先读 [docs/tech/qa-pipeline.md](docs/tech/qa-pipeline.md)——完整的端到端走查手册（代码地图、各环节函数/常量/温度/降级、重试链、测试与排障配方、已知局限清单），无需通读代码即可上手。入库任务同理读 [docs/tech/ingest-pipeline.md](docs/tech/ingest-pipeline.md)。技术文档索引见 [docs/tech/README.md](docs/tech/README.md)。

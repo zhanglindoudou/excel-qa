@@ -581,3 +581,34 @@ def test_adapt_value_length_suffixed_types():
     assert load_to_db._adapt_value(2026, "year", "VARCHAR(4)") == "2026"
     assert load_to_db._adapt_value("639.9", "len", "DECIMAL(18,2)") == 639.9
     assert load_to_db._adapt_value("   ", "x", "VARCHAR(20)") is None
+
+
+def test_adapt_value_unit_suffixed_numeric():
+    """数值型列（NUMERIC/DECIMAL/INT）遇到 '数字+单位' 串时提取前导数字，不再丢 None。
+
+    v13 回归根因：出行/假期表的 '30度'/'10万'/'35天'/'500米' 等值被
+    float() ValueError 打成 None，PG 聚合列全空，#10/#11-#20 系统性丢分。
+    gold sqlite 无类型（'35天'→35 直接参与比较/运算），提取前导数字与
+    gold 语义一致；无前导数字的串（'L360M'）仍应 None。
+    """
+    # NUMERIC / DECIMAL 列：前导数字转 float
+    assert load_to_db._adapt_value("30度", "t", "NUMERIC") == 30.0
+    assert load_to_db._adapt_value("30度", "t", "NUMERIC(5,2)") == 30.0
+    assert load_to_db._adapt_value("10万", "amt", "DECIMAL(18,2)") == 10.0
+    assert load_to_db._adapt_value("100万", "amt", "DECIMAL(18,2)") == 100.0
+    assert load_to_db._adapt_value("500米", "d", "NUMERIC") == 500.0
+    assert load_to_db._adapt_value("3千米", "d", "NUMERIC") == 3.0
+    assert load_to_db._adapt_value("7级", "w", "NUMERIC") == 7.0
+    # INT 列：前导数字转 int
+    assert load_to_db._adapt_value("35天", "days", "INT") == 35
+    assert load_to_db._adapt_value("3分", "min", "INT") == 3
+    # 小数前导数字（如 '80%' 的 '80' 由 raw '0.8' 直接入 NUMERIC 不经过这里；
+    # '2.5倍' 这类仍应取 2.5）
+    assert load_to_db._adapt_value("2.5倍", "r", "NUMERIC") == 2.5
+    assert load_to_db._adapt_value("-10", "t", "NUMERIC") == -10.0
+    # 无前导数字 → 保持 None（VARCHAR 不受影响的测试在既有用例覆盖）
+    assert load_to_db._adapt_value("L360M", "g", "NUMERIC") is None
+    assert load_to_db._adapt_value("N/A", "g", "DECIMAL(18,2)") is None
+    # 原有行为不破坏：纯数字串/数值走 fast path
+    assert load_to_db._adapt_value("639.9", "len", "NUMERIC") == 639.9
+    assert load_to_db._adapt_value(42, "n", "INT") == 42

@@ -28,6 +28,29 @@ def test_resolve_schema_no_dataset_no_best():
     assert resolve_schema(None, None) is None
 
 
+def _cand_outcome(sql="SELECT 1", columns=None, rows=None):
+    """generate_candidates 的返回结构（v9 多候选，生成+执行合并）。"""
+    return {"sql": sql,
+            "columns": columns if columns is not None else ["col1"],
+            "rows": rows if rows is not None else [("v1",)],
+            "difficulty": "easy", "candidates": 1, "groups": 1, "judge": False}
+
+
+def _cand_patches(sql, columns, rows, execute_error):
+    """generate_candidates 的 patch：
+    execute_error 非空 → 抛 _CandidatesError(mode=exec, last_sql)，触发上游
+    原有的执行失败重试链（regenerate_sql_with_error + execute_query）。"""
+    if execute_error:
+        from scripts import rag_pipeline
+        msg = execute_error if isinstance(execute_error, str) else str(execute_error)
+        err = rag_pipeline._CandidatesError(
+            f"SQL 候选全部失败: A:exec:{msg}", "exec", sql)
+        return [mock.patch("scripts.rag_pipeline.generate_candidates",
+                           side_effect=err)]
+    return [mock.patch("scripts.rag_pipeline.generate_candidates",
+                       return_value=_cand_outcome(sql, columns, rows))]
+
+
 def _patch_all(rewrite="rw", candidates=None, best=None, spec="# spec",
                sql="SELECT 1", columns=None, rows=None, execute_error=None,
                summarize_return="答案是42"):
@@ -39,8 +62,8 @@ def _patch_all(rewrite="rw", candidates=None, best=None, spec="# spec",
         mock.patch("scripts.rag_pipeline.rerank_top1",
                    return_value=best or {"dataset_id": "d", "source_excel": "x.xlsx"}),
         mock.patch("scripts.rag_pipeline.locate_spec", return_value=spec),
-        mock.patch("scripts.rag_pipeline.generate_sql", return_value=sql),
     ]
+    mocks.extend(_cand_patches(sql, columns, rows, execute_error))
     if execute_error:
         mocks.append(mock.patch("scripts.rag_pipeline.execute_query",
                                 side_effect=execute_error))
@@ -125,9 +148,10 @@ def test_run_ask_explicit_dataset_skips_retrieval():
         mock.patch("app.ask_service._tables_from_schema_json",
                    return_value=["orders"]),
         mock.patch("scripts.rag_pipeline.locate_spec", return_value="# spec"),
-        mock.patch("scripts.rag_pipeline.generate_sql", return_value="SELECT 1"),
         mock.patch("scripts.rag_pipeline.execute_query",
                    return_value=(["col"], [("v",)])),
+        mock.patch("scripts.rag_pipeline.generate_candidates",
+                   return_value=_cand_outcome("SELECT 1", ["col"], [("v",)])),
         mock.patch("scripts.rag_pipeline.summarize_answer",
                    return_value="直连回答"),
     ]
@@ -176,12 +200,13 @@ def test_run_ask_empty_rows_with_evidence_retries():
     fake_sql2 = "SELECT 1 WHERE station_name ILIKE '%新天唐山%'"
     rows2 = [("新天唐山LNG接收站", 22.73)]
 
-    patches = _patch_all(rows=[])  # 首次 0 行
+    patches = _patch_all(rows=[])  # 候选首查 0 行
     patches += [
         mock.patch("scripts.rag_pipeline.gate_empty_result", side_effect=fake_gate),
         mock.patch("scripts.rag_pipeline.regenerate_sql_with_values", return_value=fake_sql2),
+        # v9: 候选已内含首查，execute_query 仅剩在剩余试链用（1 次）
         mock.patch("scripts.rag_pipeline.execute_query",
-                   side_effect=[(["col1"], []), (["col1"], rows2)]),
+                   side_effect=[(["col1"], rows2)]),
     ]
     store = TaskStore(os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15"))
     with mock.patch.object(store, "_broadcast", lambda rec: None):
@@ -232,8 +257,9 @@ def test_run_ask_empty_rows_retry_still_empty_keeps_markers():
     patches = _patch_all(rows=[]) + [
         mock.patch("scripts.rag_pipeline.gate_empty_result", side_effect=fake_gate),
         mock.patch("scripts.rag_pipeline.regenerate_sql_with_values", return_value=fake_sql2),
+        # v9: 候选已内含首查（空），execute_query 仅剩在剩余试链用（重试仍空）
         mock.patch("scripts.rag_pipeline.execute_query",
-                   side_effect=[(["col1"], []), (["col1"], [])]),  # 首次与重试都空
+                   return_value=(["col1"], [])),
     ]
     store = TaskStore(os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15"))
     with mock.patch.object(store, "_broadcast", lambda rec: None):
@@ -262,7 +288,8 @@ def _multi_patches(candidates, sql="SELECT 1"):
                        "topic": schema}),
         mock.patch("scripts.rag_pipeline.locate_spec", return_value="# spec"),
         mock.patch("scripts.rag_pipeline.filter_tables_for_schema", return_value=["t"]),
-        mock.patch("scripts.rag_pipeline.generate_sql", return_value=sql),
+        mock.patch("scripts.rag_pipeline.generate_candidates",
+                   return_value=_cand_outcome(sql)),
         mock.patch("scripts.rag_pipeline.summarize_multi", return_value="汇总答案"),
     ]
 
@@ -282,11 +309,18 @@ def test_run_ask_multi_schema_retry_sets_meta():
         return schema == "d1", {"station_name": ["新天唐山LNG接收站"]}
 
     fake_sql2 = "SELECT 1 WHERE station_name ILIKE '%新天唐山%'"
-    patches = _multi_patches(candidates) + [
-        # d1 首查 0 行 → 重试有结果；d2 首查有结果（共 3 次 execute_query）
+    def _fake_gen(question, spec, task_id, llm_cfg, **kw):
+        # d1 首查 0 行（触发闸门重试）；d2 首查有结果
+        rows = [] if kw.get("schema") == "d1" else [("v", 1)]
+        return _cand_outcome("SELECT 1", ["col1"], rows)
+
+    patches = [p for p in _multi_patches(candidates)
+               if p.attribute != "generate_candidates"] + [
+        mock.patch("scripts.rag_pipeline.generate_candidates",
+                   side_effect=_fake_gen),
+        # v9: 候选已内含首查，execute_query 仅剩在剩余试链用（d1 重试 1 次）
         mock.patch("scripts.rag_pipeline.execute_query",
-                   side_effect=[(["col1"], []), (["col1"], [("v", 1)]),
-                                (["col1"], [("v", 1)])]),
+                   return_value=(["col1"], [("v", 1)])),
         mock.patch("scripts.rag_pipeline.gate_empty_result", side_effect=fake_gate),
         mock.patch("scripts.rag_pipeline.regenerate_sql_with_values",
                    return_value=fake_sql2),
@@ -419,10 +453,11 @@ def test_run_ask_generate_sql_uses_original_question():
         mock.patch("app.ask_service._tables_from_schema_json", return_value=["orders"]),
         mock.patch("scripts.rag_pipeline.locate_spec", return_value="# spec"),
     ]
-    def _fake_generate_sql(question, spec, task_id, llm_cfg, **kw):
+    def _fake_generate_candidates(question, spec, task_id, llm_cfg, **kw):
         captured["question"] = question
-        return "SELECT 1"
-    patches.append(mock.patch("scripts.rag_pipeline.generate_sql", side_effect=_fake_generate_sql))
+        return _cand_outcome("SELECT 1", ["c"], [("v",)])
+    patches.append(mock.patch("scripts.rag_pipeline.generate_candidates",
+                              side_effect=_fake_generate_candidates))
     patches.append(mock.patch("scripts.rag_pipeline.execute_query",
                               return_value=(["c"], [("v",)])))
     patches.append(mock.patch("scripts.rag_pipeline.summarize_answer", return_value="答"))
@@ -439,24 +474,24 @@ def test_run_ask_generate_sql_uses_original_question():
 
 
 def test_run_ask_passes_answer_sql_to_generate_sql():
-    """自动路由：best 携带 answer_sql 时必须传给 generate_sql。"""
+    """自动路由：best 携带 answer_sql 时必须传给 generate_candidates。"""
     from app.task_store import TaskStore
     from app import ask_service
 
     captured = {}
-    def fake_generate_sql(question, spec, task_id, llm_cfg, schema=None,
-                          tables=None, answer_sql=None):
+    def fake_generate_candidates(question, spec, task_id, llm_cfg, schema=None,
+                                 tables=None, answer_sql=None, **kw):
         captured["answer_sql"] = answer_sql
-        return "SELECT SUM(gdp) FROM gdp_summary"
+        return _cand_outcome("SELECT SUM(gdp) FROM gdp_summary")
 
     patches = _patch_all(
         candidates=[{"dataset_id": "pipeline_mileage", "tables": ["mileage"]}],
         best={"dataset_id": "pipeline_mileage", "source_excel": "x.xlsx",
               "topic": "管道里程", "answer_sql": "SELECT 1"},
     )
-    patches = [p for p in patches if p.attribute != "generate_sql"]
-    patches.append(mock.patch("scripts.rag_pipeline.generate_sql",
-                              side_effect=fake_generate_sql))
+    patches = [p for p in patches if p.attribute != "generate_candidates"]
+    patches.append(mock.patch("scripts.rag_pipeline.generate_candidates",
+                              side_effect=fake_generate_candidates))
     store = TaskStore(os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15"))
     with mock.patch.object(store, "_broadcast", lambda rec: None):
         tid = store.create("ask")

@@ -12,7 +12,8 @@
 | [backend-api.md](backend-api.md) | 全部 REST API 端点、请求/响应格式、SSE 事件协议、错误语义 | `docker/backend/app/routers/*` |
 | [backend-internals.md](backend-internals.md) | 任务存储（Redis）、SSE 双通道、入库串行队列、僵尸任务清扫、LLM 客户端、配置体系 | `docker/backend/app/*` |
 | [ingest-pipeline.md](ingest-pipeline.md) | 入库 7 阶段流水线、校验错误码全集、修正循环与三级兜底、知识资产格式 | `docker/backend/app/ingest_service.py`、`.opencode/skills/excel-smart-qa/` |
-| [qa-pipeline.md](qa-pipeline.md) | 问答 6 阶段流水线、混合检索/RRF/实体闸门、SQL 三层校验、证据闸门、降级矩阵、无数据规则 | `docker/backend/app/ask_service.py`、`.opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py` |
+| [ingest-full-reference.md](ingest-full-reference.md) | **入库全量参考手册**：逐阶段子进程 CLI/LLM 参数/错误码/常量速查表/目录布局/调试入口，新 session 无需通读代码 | 同上 + `docker/backend/app/{config,task_store,ingest_queue,llm_client}.py` |
+| [qa-pipeline.md](qa-pipeline.md) | **问答全链路完整走查手册**（前端→后端编排→检索/SQL/执行/总结→任务存储→知识沉淀）：代码地图、时序图、各环节函数/常量/温度/降级、P1-8 错误路由重试、空结果证据闸门、测试与排障配方、已知局限清单 | `docker/frontend/src/*`、`docker/backend/app/*`、`.opencode/skills/excel-smart-qa-search/scripts/*` |
 | [data-model.md](data-model.md) | PostgreSQL 表结构、Redis key 布局、MinIO 对象、磁盘目录布局、数据集双字段标识 | 全部 |
 | [frontend.md](frontend.md) | 前端页面/组件/组合式函数/状态流转、设计令牌与样式系统 | `docker/frontend/src/*` |
 | [deployment.md](deployment.md) | Docker 部署、环境变量全表、镜像构建、日志排障、数据清理 | `docker/*` |
@@ -22,6 +23,8 @@
 
 - **想了解整体怎么运转** → 先读 [architecture.md](architecture.md)
 - **要对接/调试接口** → [backend-api.md](backend-api.md)
+- **新 session 了解问答系统** → 先读 [qa-pipeline.md](qa-pipeline.md)（自包含：无需通读代码即掌握全链路）
+- **新 session 了解入库管线 / 做入库优化** → 先读 [ingest-full-reference.md](ingest-full-reference.md)（自包含：CLI/参数/错误码/常量全量，含已讨论未实施的优化清单）
 - **要排查问答/入库问题** → [qa-pipeline.md](qa-pipeline.md) / [ingest-pipeline.md](ingest-pipeline.md) + [deployment.md](deployment.md) 的日志排障
 - **要改前端** → [frontend.md](frontend.md)
 - **要跑测试** → [testing.md](testing.md)

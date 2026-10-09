@@ -847,7 +847,8 @@ def test_render_injects_derived_markers_from_draft(tmp_path):
 
 
 def test_render_spec_unit_column_annotation(tmp_path):
-    """带单位数值列 → 说明书标注「带单位数值列」+ CAST 指引，不再标「用 = / IN」（P0-3）。"""
+    """带单位数值列 + 数值型入库 DDL（DECIMAL）→ 标注「已按数值存储，禁止 CAST」，
+    不再指导 REGEXP_REPLACE（对 numeric 列包装会报函数签名错误）。"""
     st = _structure()
     st["sheets"][0]["fields"]["运量"] = {
         "type": "text", "samples": ["30天", "35天"], "null_rate": 0.0,
@@ -858,8 +859,31 @@ def test_render_spec_unit_column_annotation(tmp_path):
     render_assets.render(st, _analysis1(), _analysis2(), str(out), "数据集A")
     md = (out / "数据集A" / "database-spec.md").read_text(encoding="utf-8")
     assert "带单位数值列" in md
-    assert "REGEXP_REPLACE" in md
+    assert "已按数值存储" in md
+    assert "禁止 CAST/REGEXP_REPLACE" in md
     assert "用 = / IN" not in md
+
+
+def test_render_spec_unit_column_text_ddl_keeps_cast_guidance(tmp_path):
+    """带单位数值列 + VARCHAR 入库 DDL → 仍标注 CAST(REGEXP_REPLACE) 剥单位指引。"""
+    st = _structure()
+    st["sheets"][0]["fields"]["运量"] = {
+        "type": "text", "samples": ["30天", "35天"], "null_rate": 0.0,
+        "unique_count": 2, "min": None, "max": None,
+        "枚举判定": "enum", "枚举值": ["30天", "35天"], "数值单位": "天",
+    }
+    a2 = _analysis2()
+    for t in a2["数据库schema与入库材料"]["tables"]:
+        for c in t.get("columns", []):
+            if c.get("字段名") == "运量":
+                c["字段类型"] = "VARCHAR"
+                c["长度"] = 64
+    out = tmp_path / "output"
+    render_assets.render(st, _analysis1(), a2, str(out), "数据集A")
+    md = (out / "数据集A" / "database-spec.md").read_text(encoding="utf-8")
+    assert "带单位数值列" in md
+    assert "REGEXP_REPLACE" in md
+    assert "已按数值存储" not in md
 
 
 def test_render_spec_relation_join_key(tmp_path):

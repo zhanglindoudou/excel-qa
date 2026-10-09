@@ -228,14 +228,16 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                     tables = rag_pipeline.filter_tables_for_schema(candidates, schema)
                     table_columns = rag_pipeline.load_table_columns(
                         schema, minio_cfg, settings.assets_dir)
-                    sql = rag_pipeline.generate_sql(question, spec, task_id, llm_cfg,
-                                                    schema=schema, tables=tables,
-                                                    answer_sql=best.get("answer_sql"),
-                                                    table_columns=table_columns)
+                    # v9 多候选（与单数据集路径一致；QA_MULTI_CANDIDATE=0 回退 v8 单候选）
+                    cand = rag_pipeline.generate_candidates(
+                        question, spec, task_id, llm_cfg,
+                        schema=schema, tables=tables,
+                        answer_sql=best.get("answer_sql"),
+                        table_columns=table_columns, pg_params=pg_params,
+                        max_rows=settings.max_query_rows)
+                    sql = cand["sql"]
+                    cols, rows = cand["columns"], cand["rows"]
                     store.update(task_id, stage="executing_sql")
-                    cols, rows = rag_pipeline.execute_query(sql, task_id, pg_params,
-                                                           tables=tables, schema=schema,
-                                                           max_rows=settings.max_query_rows)
                     retried = False
                     if not rows:
                         # 证据闸门 + LLM 重试（与单数据集路径一致）
@@ -321,62 +323,85 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
             spec = rag_pipeline.locate_spec(candidates, task_id, minio_cfg, schema=schema)
             table_columns = rag_pipeline.load_table_columns(
                 schema, minio_cfg, settings.assets_dir)
-            store.update(task_id, stage="generating_sql")
+            # v9 多候选：规则路由判难 → 1~3 条候选 → EXPLAIN 预检 → 执行 →
+            # 结果分组 → 单组直胜/多组 LLM 对决（简单题零行为差异，QA_MULTI_CANDIDATE=0 回退 v8）
+            candidate_meta = {}
+            exec_failed = False
+            _exec_err = ""
+            sql = ""
+            columns, rows = [], []
             logger.debug("SQL 生成入参: schema=%s tables=%d answer_sql=%s spec_len=%d cols_map=%s",
                          schema, len(all_tables), bool(best.get("answer_sql")),
                          len(spec or ""), bool(table_columns))
-            sql = rag_pipeline.generate_sql(question, spec, task_id, llm_cfg,
-                                            schema=schema, tables=all_tables,
-                                            answer_sql=best.get("answer_sql"),
-                                            table_columns=table_columns)
-            logger.info("SQL 生成: %s", sql[:300].replace("\n", " "))
             try:
+                cand = rag_pipeline.generate_candidates(
+                    question, spec, task_id, llm_cfg,
+                    schema=schema, tables=all_tables,
+                    answer_sql=best.get("answer_sql"),
+                    table_columns=table_columns, pg_params=pg_params,
+                    max_rows=settings.max_query_rows)
+                sql = cand["sql"]
+                columns, rows = cand["columns"], cand["rows"]
+                candidate_meta = {"sql_candidates": cand["candidates"],
+                                  "difficulty": cand["difficulty"],
+                                  "sql_judge": cand["judge"]}
+                logger.info("SQL 候选完成 difficulty=%s candidates=%s judge=%s sql=%s",
+                            cand["difficulty"], cand["candidates"], cand["judge"],
+                            sql[:300].replace("\n", " "))
                 store.update(task_id, stage="executing_sql")
-                columns, rows = rag_pipeline.execute_query(sql, task_id, pg_params,
-                                                           tables=all_tables, schema=schema,
-                                                           max_rows=settings.max_query_rows)
                 logger.info("SQL 执行成功 rows=%s", len(rows))
             except Exception as exc:
-                logger.warning("SQL 执行失败（无数据规则）: %s", exc)
-                # 执行失败重试一次：注入 PG 错误让 LLM 修复语法，避免
-                # 「未找到相关数据（查询未能执行）」的费解死路（如引号未闭合）
-                retried = False
-                try:
-                    sql2 = rag_pipeline.regenerate_sql_with_error(
-                        rewritten, spec, sql, str(exc), task_id, llm_cfg,
-                        schema=schema, tables=all_tables,
-                        retry_model=settings.retry_llm_model or None,
-                        table_columns=table_columns)
-                    if sql2:
-                        retried = True
-                        columns, rows = rag_pipeline.execute_query(
-                            sql2, task_id, pg_params, tables=all_tables,
-                            schema=schema, max_rows=settings.max_query_rows)
-                        sql = sql2
-                        logger.info("执行失败重试成功 rows=%s", len(rows))
-                        store.update(task_id, stage="summarizing")
-                        answer = rag_pipeline.summarize_answer(
-                            rewritten, best, columns, rows, sql, task_id, llm_cfg)
-                        store.update(task_id, stage="done", status="success",
-                                     meta={"sql_retried_error": True},
-                                     artifacts={"answer": answer, "sql": sql,
-                                                "columns": json_safe(columns),
-                                                "rows": json_safe(rows),
-                                                "source_excel": best.get("source_excel"),
-                                                "topic": best.get("topic"),
-                                                "dataset_id": schema,
-                                                "tables": rag_pipeline.extract_table_names(sql)})
-                        return
-                except Exception as exc2:
-                    logger.warning("执行失败重试仍失败: %s", exc2)
-                store.update(task_id, stage="done", status="success",
-                             meta={"no_data": True, "no_data_reason": str(exc),
-                                   "sql_retried_error": retried},
-                             artifacts={"answer": "未找到相关数据：查询未能执行（" + str(exc)[:200] + "）",
-                                        "sql": sql, "columns": [], "rows": [],
-                                        "source_excel": best.get("source_excel"),
-                                        "topic": best.get("topic"), "dataset_id": schema})
-                return
+                # 候选链失败（含 explain/安全校验全灭 mode=gen）：只要留下过一条 SQL，
+                # 就把错误喂回 LLM 重生一次（v8「执行失败重试」能力不丢）；
+                # 完全没生成出 SQL（首生失败/安全校验挂）→ 外层 except 按生成失败处理。
+                last_sql = getattr(exc, "last_sql", "")
+                if not last_sql:
+                    raise
+                _exec_err = str(exc)
+                sql = last_sql
+                exec_failed = True
+                logger.warning("SQL 候选链失败（进入重生一次）: %s", exc)
+            if exec_failed:
+                    logger.warning("SQL 执行失败（无数据规则）: %s", _exec_err)
+                    # 执行失败重试一次：注入 PG 错误让 LLM 修复语法，避免
+                    # 「未找到相关数据（查询未能执行）」的费解死路（如引号未闭合）
+                    retried = False
+                    try:
+                        sql2 = rag_pipeline.regenerate_sql_with_error(
+                            rewritten, spec, sql, _exec_err, task_id, llm_cfg,
+                            schema=schema, tables=all_tables,
+                            retry_model=settings.retry_llm_model or None,
+                            table_columns=table_columns)
+                        if sql2:
+                            retried = True
+                            columns, rows = rag_pipeline.execute_query(
+                                sql2, task_id, pg_params, tables=all_tables,
+                                schema=schema, max_rows=settings.max_query_rows)
+                            sql = sql2
+                            logger.info("执行失败重试成功 rows=%s", len(rows))
+                            store.update(task_id, stage="summarizing")
+                            answer = rag_pipeline.summarize_answer(
+                                rewritten, best, columns, rows, sql, task_id, llm_cfg)
+                            store.update(task_id, stage="done", status="success",
+                                         meta={"sql_retried_error": True, **candidate_meta},
+                                         artifacts={"answer": answer, "sql": sql,
+                                                    "columns": json_safe(columns),
+                                                    "rows": json_safe(rows),
+                                                    "source_excel": best.get("source_excel"),
+                                                    "topic": best.get("topic"),
+                                                    "dataset_id": schema,
+                                                    "tables": rag_pipeline.extract_table_names(sql)})
+                            return
+                    except Exception as exc2:
+                        logger.warning("执行失败重试仍失败: %s", exc2)
+                    store.update(task_id, stage="done", status="success",
+                                 meta={"no_data": True, "no_data_reason": _exec_err,
+                                       "sql_retried_error": retried},
+                                 artifacts={"answer": "未找到相关数据：查询未能执行（" + _exec_err[:200] + "）",
+                                            "sql": sql, "columns": [], "rows": [],
+                                            "source_excel": best.get("source_excel"),
+                                            "topic": best.get("topic"), "dataset_id": schema})
+                    return
             retried = False
             if not rows:
                 logger.info("查询 0 行（无数据规则），进入证据闸门判断")
@@ -400,7 +425,7 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                         logger.info("空结果重试成功 rows=%s", len(rows))
                 if not rows:
                     # 注意: TaskStore.update 的 meta 是整体替换语义,须一次合并全部标记
-                    meta = {"no_data": True}
+                    meta = {"no_data": True, **candidate_meta}
                     if retried:
                         meta["sql_retried_empty"] = True
                     store.update(task_id, stage="done", status="success",
@@ -414,8 +439,11 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
             store.update(task_id, stage="summarizing")
             answer = rag_pipeline.summarize_answer(rewritten, best, columns, rows, sql, task_id, llm_cfg)
             logger.info("问答完成 task=%s answer=%s", task_id, answer[:100].replace("\n", " "))
+            _meta = dict(candidate_meta)
+            if retried:
+                _meta["sql_retried_empty"] = True
             store.update(task_id, stage="done", status="success",
-                         meta={"sql_retried_empty": True} if retried else {},
+                         meta=_meta,
                          artifacts={"answer": answer, "sql": sql, "columns": json_safe(columns),
                                     "rows": json_safe(rows), "source_excel": best.get("source_excel"),
                                     "topic": best.get("topic"), "dataset_id": schema,
