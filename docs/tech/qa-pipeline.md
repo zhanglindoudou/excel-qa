@@ -2,7 +2,8 @@
 
 > 本文档目标：新 session 无需通读代码即可掌握问答全链路每个环节的行为、参数、降级与已知局限。
 > 覆盖范围：前端入口 → 后端编排 → 检索/SQL/执行/总结 skill 流水线 → 任务存储/事件推送 → 知识库沉淀。
-> 基线：`main` 分支 2026-08 末（含 P1-6 单位结构化 / P1-7 关联键校验 / P1-8 按错误类型路由重试）；对应 eval 状态 62%（31/50，失败分布：结果错误 17 / 空结果闸门 8 / 检索+入库 0）。
+> 基线：`main` = v20 通用化基线（095aa50，多候选架构 + P1–P4 spec 驱动纠错 + 入库类型感知标注，零数据特定逻辑）；
+> 对应 DuSQL 50 题真实评测 ~64%（波动区间 62~72%，失败分布以空结果闸门/结果错误为主，检索/入库零失败）。
 
 ## 0. 代码地图（改哪看哪）
 
@@ -190,7 +191,7 @@ run_ask（daemon 线程）
 | 12 | 表名与说明书完全一致，**禁加 fact_/dim_ 前缀** | 幻觉前缀（执行侧 qualify 兜底） |
 | 13 | **比率口径**：分子分母必须分别独立聚合（子查询），禁 JOIN 后直接 SUM 目标列（明细行数放大分母 → 比率虚低） | 比率错误（eval 高频） |
 | 14 | 结构示例（Top 实体子查询 + 按问题所有维度 GROUP BY；维度词是分组维度不得写成 WHERE） | 维度漏/错位 |
-| 15 | **带单位数值列**：值形如 '30度'/'10万'，数值比较/聚合前必须 `CAST(REGEXP_REPLACE(列名,'[^0-9.\-]','','g') AS NUMERIC)`——剥全部非数字字符（容忍单位变体），禁止 REPLACE 只剥单个单位名 | varchar 数值比较（P1-6 入库侧结构化 `单位` 支撑说明书标注） |
+| 15 | **带单位数值列**：值形如 '30度'/'10万'，数值比较/聚合前必须 `CAST(REGEXP_REPLACE(列名,'[^0-9.\-]','','g') AS NUMERIC)`——剥全部非数字字符（容忍单位变体），禁止 REPLACE 只剥单个单位名。**列实际存储类型以说明书标注为准**三分法：① numeric 裸列直接比较，禁 CAST/REGEXP_REPLACE 包装；② 「带单位数值列」按本条剥单位；③ 未标注且取值全为文本单位的列禁止数值 CAST，禁止自行发明 `1=0`/删条件取巧改写 | varchar 数值比较 / PG 类型错配（入库侧 v20 类型感知标注支撑） |
 | 16 | **否定语义**：「不属于/不在/除…外/没有/未/不含」→ NOT IN / NOT EXISTS / NOT LIKE；双重否定逐层保留（如「不属于动物园超过5个的城市」） | 否定丢失 |
 | 附 | **层级路径列**：按组/类过滤必须用「路径」列——`路径='父/组'` 精确（不含子级）、`路径 LIKE '父/%'` 含子级；重名分组带完整路径；**组名（省/分类）不在明细名称列**——查层级表取值、下钻用 `路径 LIKE`，禁对明细名称列 ILIKE 组名（必然 0 行）；层级表数值列是合计/属性，**只聚明细表** | 层级数据集空结果 |
 
@@ -206,31 +207,41 @@ run_ask（daemon 线程）
 - **重试**：②③④ 任一不过 → 原 prompt + 「上次生成的 SQL 未通过校验：{reason} 请重新生成：{reason}」再调一次（temp 0.0），重生成走同样四道校验；仍不过 → 保留原 SQL 并记 `meta__sql_semantic_warning`（**不阻断**，语义校验定位是增强项）。成功换 SQL 记 `meta__sql_retried=true`。
 - `artifacts__sql` 更新后返回。
 
-### 7.6 winner 确定性纠错层（`_deterministic_sql_fix`，v18 引入 / v19 通用化）
+### 7.5b 多候选架构（`generate_candidates`，v9~v11 引入，生产默认路径）
+
+backend `run_ask` 单/多数据集路径均走 `generate_candidates`（`QA_MULTI_CANDIDATE=0` 回退 v8 单候选 `generate_sql`）。
+
+1. **难度路由** `route_difficulty(question, spec)`：R1 聚合比较 / R2 说明书多表 / R3 排除 TopN / R4 双数值 / R6 记录子查询命中 → 难题；否则简单题。
+2. **候选生成**：难题三路并行风格——A default（temp 0.0）、B reason（先推理后 SQL，temp 0.2）、C diverse（同 prompt 高温 0.7）；简单题不铺三路，空结果时补 2 条兜底。每条候选经 `_extract_candidate_sql` **括号配平切点**提取（逐字符深度扫描跳过字符串/标识符字面量，只认顶层 depth-0 的 WITH/SELECT 起点，CTE 一体保留）。
+3. **EXPLAIN 预检** `explain_check`：3s statement_timeout，语法/类型错直接剔除，零执行成本。
+4. **结果哈希分组** `result_signature`：`(columns, rows)` multiset 哈希；只剩一组 → 直接胜出（免裁判）；多组 → 下一步。
+5. **LLM 两两淘汰** `pick_winner_by_judge`：temp 0 成对比较选多数，异常保留原 winner。
+6. winner 出列后进 §7.6 确定性纠错层，再执行。
+失败链：候选全灭但留有 SQL → backend 走 `regenerate_sql_with_error` 重生一次（v11 兜底，能力不因候选制丢失）。
+
+### 7.6 winner 确定性纠错层（`_deterministic_sql_fix`，v20 通用版）
 
 - 位置：`generate_candidates` 选完 winner、执行前调一次 `_deterministic_sql_fix(question, winner["sql"], spec_content)`；
   命中则**重写 SQL 并重执**，重执异常只 warning 并**保留原 winner**（不会因纠错反而丢答案）。
-- 返回 `(规则名, 新 SQL)`；未命中 `None`。两层规则**顺序**执行：
+- 返回 `(规则名, 新 SQL)`；未命中 `None`。**仅含四条通用原则规则**，按序执行：
 
-| 层 | 规则名 | gate 依据 | 目标形态 |
-|----|--------|-----------|----------|
-| 遗留（v18 冻结） | `wait_min` / `wait_max` / `bike_max` / `holiday_max` | 问题子串 + SQL 表名 | 复合指标公式 + `season COLLATE "C"` 平局序 |
-| 遗留 | `invest_lt` | 「融资额最多1000万」+ `investment_company` | `investment_amount < '10000000'`（文本形态，勿加 CAST） |
-| 遗留 | `wait_b3_gt` | 「后3名」+ `didi_taxi_travel` | `temperature >= -10` → `> -10` |
-| 遗留 | `museum_notin` / `scenic_notin` | 「不属于博物馆/景区最多」 | 内层 `COUNT(*) DESC, city COLLATE "C" DESC LIMIT 2` |
-| 原则（v19） | `caliber` | spec《指标计算规则》指标名 + 极值词 + 维度同义 + 排序键是**裸别名** | `ORDER BY <spec 公式> <方向>`（方向由问题极值词定） |
-| 原则 | `tiebreak` | 裸单键 `ORDER BY <别名> <DIR> LIMIT n`（无 WHERE / DISTINCT / COLLATE，GROUP BY 单列） | 追加 `, <分组列> COLLATE "C" <DIR>` 确定性平局序 |
-| 原则 | `invest_unit` | spec《字段说明》声明该列单位为 万/亿 + 问题含 万/亿 + 字面量带单位后缀 | `'1000万'` → `'10000000'`（万=1e4 亿=1e8，保持文本形态） |
-| 原则 | `notin_inner` | 「不属于<E>…最多/最少…城市」+ 内层单 SELECT 裸 GROUP BY + <E> 能在 spec 表清单/业务词映射解析成表 | 内层 `COUNT(*) <DIR>, <分组列> COLLATE "C" <DIR> LIMIT 2` |
+| 规则 | gate 依据 | 目标形态 |
+|------|-----------|----------|
+| `caliber`（P1 口径） | spec《指标计算规则》指标名 + 极值词 + 维度同义 + 排序键是**裸别名** | `ORDER BY <spec 公式> <方向>`（方向由问题极值词定） |
+| `tiebreak`（P2 平局） | 裸单键 `ORDER BY <别名> <DIR> LIMIT n`（无 WHERE / DISTINCT / COLLATE，GROUP BY 单列） | 追加 `, <分组列> COLLATE "C" <DIR>` 确定性平局序 |
+| `invest_unit`（P3 单位） | spec《字段说明》声明该列单位为 万/亿 + 问题含 万/亿 + 字面量带单位后缀 | `'1000万'` → `'10000000'`（万=1e4 亿=1e8，保持文本形态） |
+| `notin_inner`（P4 内层确定性） | 「不属于<E>…最多/最少…城市」+ 内层单 SELECT 裸 GROUP BY + <E> 能在 spec 表清单/业务词映射解析成表 | 内层 `COUNT(*) <DIR>, <分组列> COLLATE "C" <DIR> LIMIT 2` |
 
-- **通用化要点**（换数据集即可工作）：口径公式、单位列、实体表全部读 `spec_content`（`## 指标计算规则` /
+- **通用性保证**：口径公式、单位列、实体表全部读 `spec_content`（`## 指标计算规则` /
   `## 字段说明与用户说法映射` 单位列 / `## 表清单与粒度` + `## 业务词映射`），代码里不写死公式与表名；
-  `spec_content` 为 `None` 或缺节 → 原则规则一律 no-op，**2-arg 兼容**（遗留 8 条行为与字节不变）。
-- 平局消解统一 `COLLATE "C"`（与 SQLite 快照的确定性序一致）；带单位文本字面量统一**数值化文本**而非
-  CAST（PG 文本列与文本字面量比较即「文本恒大于数字」语义，`5692:10` 的 gold 依赖该语义）。
-- 守护测试：`scripts/eval/t_v18_probe.py`（遗留 8 条 + 字节 golden `scripts/eval/data/v18_fixed_sql.json`）、
-  `scripts/eval/t_general_probe.py`（遗留冻结 + P1–P4 正/负例 + `spec=None` 契约）、
-  `tests/test_rag_pipeline.py::TestDeterministicSqlFix` / `::TestGeneralPrincipleRules`。
+  `spec_content` 为 `None` 或缺节 → 一律 no-op。
+- **v20 剥离声明**：v18 遗留的 8 条「问题子串 + 评测库表名」硬编码纠错（wait_min/wait_max/bike_max/
+  holiday_max/invest_lt/wait_b3_gt/museum_notin/scenic_notin）已全部移除——针对特定评测数据把 gold
+  形态焊进代码，不具通用性且在新分布下失效。历史见 `archive/v7-v18-specific` 分支。
+- 平局消解统一 `COLLATE "C"`（字节序确定性）；带单位文本字面量统一**数值化文本**而非 CAST
+  （PG 文本列与文本字面量比较即「文本恒大于数字」语义）。
+- 守护测试：`tests/test_rag_pipeline.py::TestGeneralPrincipleRules`（P1–P4 正/负例 + `spec=None` 契约）。
+
 
 ## 8. 阶段 6 — execute_query
 
@@ -396,7 +407,7 @@ python .opencode/skills/excel-smart-qa-search/scripts/rag_qa.py \
 | 检索 | A1 | rerank top-1 单点：spec/表白名单/参考 SQL 押一条 chunk；chunk tables 不全 → 表校验误拒正确 SQL | 跨表题脆弱 |
 | 检索 | A2 | 实体闸门"全滤回退"≈基本不生效（单数据集不拦） | 跨数据集串扰兜底 |
 | 检索 | A3 | embedding 输入截 300 字，长 chunk 尾部信息不参与向量 | 语义召回 |
-| SQL | B1 | 无 PG 预检（EXPLAIN 可零执行成本抓语法/类型错），类型错只能靠执行报错 + P1-8 补救 | 结果错误 |
+| SQL | B1 | ~~无 PG 预检~~（v20 多候选路径已有 EXPLAIN 预检；单候选回退路径仍无，类型错靠执行报错 + P1-8 补救） | 结果错误 |
 | SQL | B2 | 生成时 LLM 看不到真实样本值（仅说明书枚举），WHERE 取值命中靠运气 | 结果错误 + 空结果 |
 | SQL | B3 | HAVING vs WHERE / 比率口径靠 prompt 规则，无结构性强制 | 结果错误主力 |
 | SQL | B4 | `qualify_table_names` 正则替换裸表名，别名复杂场景可能误伤 | 偶发语法错 |

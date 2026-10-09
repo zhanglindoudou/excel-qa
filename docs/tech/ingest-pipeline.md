@@ -31,7 +31,8 @@ parsing → analyzing1 → validating1 → analyzing2 → validating2 → materi
 }
 ```
 
-- **字段画像 fields profile**：`type`（text/number/date/boolean/mixed/empty，按单元格类型 + 正则推断）、`samples`（前 3 非空值）、`null_rate`、`unique_count`（不截断）、`min/max`（数值列）、`枚举判定`（text 且 unique≤100 → enum；text 且 >100 → free_text；其他 → skip）、`含空值`、`枚举值`（enum 完整注入上限 200；free_text 排序后前 50）、`无效值`（仅**状态类枚举列**——列名含 状态/status/阶段/phase/审核/审批/生命周期/lifecycle——值命中否定词族 取消/删除/作废/失效/失败/拒绝/退货/撤销/拒付/吊销/注销/canceled/deleted/invalid/failed/returned/void/rejected 且不以 未/非/待/在 开头；背景是「质量问题退货」备注列误判教训）
+- **字段画像 fields profile**：`type`（text/number/date/boolean/mixed/empty，按单元格类型 + 正则推断）、`samples`（前 3 非空值）、`null_rate`、`unique_count`（不截断）、`min/max`（数值列）、`枚举判定`（text 且 unique≤100 → enum；text 且 >100 → free_text；其他 → skip）、`数值单位`（`_detect_unit_suffix`：≥90% 非空值形如「数字+单位后缀」且单一后缀覆盖 ≥80% 匹配值 → 记统一后缀，宁严勿松防误判编码列）、`含空值`、`枚举值`（enum 完整注入上限 200；free_text 排序后前 50）、`无效值`（仅**状态类枚举列**——列名含 状态/status/阶段/phase/审核/审批/生命周期/lifecycle——值命中否定词族 取消/删除/作废/失效/失败/拒绝/退货/撤销/拒付/吊销/注销/canceled/deleted/invalid/failed/returned/void/rejected 且不以 未/非/待/在 开头；背景是「质量问题退货」备注列误判教训）
+
 - **表头检测**（`_header_heuristic`）：候选行 = 非空单元格 ≥2 且下方有数据且「表头特征分」>0.5（特征分 = 非空值中在下方行不重复的占比）；多候选按 `(likeness, 数据完整性)` 决胜；找不到回退第 1 行
 - **未命名列**：表头空单元格命名为 `未命名列{列号}`（辅助说明区占位，后续分析禁止建模）
 
@@ -119,6 +120,20 @@ prompt 注入内容：
 | `校验报告.md` | 外部已生成则复用 |
 | `处理报告.md` | 输入/阶段/修正轮次/资产清单（行数 = 表头修正后的有效行数） |
 
+### 带单位列的类型感知标注（v20 通用修复）
+
+`render_assets._build_field_annotations` 把 analysis2 `tables.columns.字段类型` 以 `_入库类型` 并入字段画像，
+`_field_annotation` 按实际入库 DDL 分叉输出说明书标注：
+
+| 字段画像 | 实际入库 DDL | 说明书标注 |
+|---|---|---|
+| 带 `数值单位` | DECIMAL/NUMERIC/INT/FLOAT/DOUBLE | 「本列在库中已按数值存储（{ddl}），单位已在入库时剥离，数值比较/聚合直接使用裸列，**禁止 CAST/REGEXP_REPLACE 包装**」 |
+| 带 `数值单位` | VARCHAR/TEXT | 「带单位数值列…需先剥离单位 `CAST(REGEXP_REPLACE(...))`」（原指引） |
+
+根因：旧版对 numeric 列仍指导剥单位 CAST，PG 报函数签名错误。问答侧 P3 单位换算与 SQL prompt
+规则 15 三分法均消费此标注。守护测试：`test_render_assets.py`（numeric/VARCHAR 双分支）。
+
+
 ## 6. 层级序号表（hierarchy 段）
 
 序号列编码上下级关系的报表式 Excel（任意深度/格式变体/叶子行序号可为空）由 `scripts/hierarchy.py` 程序化识别（不依赖 LLM），结构描述 sheet 内输出 `hierarchy` 段。设计见 [层级序号入库 spec](../superpowers/specs/2026-08-15-hierarchy-excel-ingest-design.md) 与 [plan](../superpowers/plans/2026-08-15-hierarchy-excel-ingest.md)。全流程：
@@ -189,7 +204,7 @@ for round in 1..FIX_MAX_ROUNDS(默认3):
 ### materializing（materialize.py 一键串行）
 
 1. **load_to_db.py（PG 路径）**：`ensure_database` 自动建库 → `CREATE SCHEMA IF NOT EXISTS "{uuid}"` → 每表：`qualify_create_sql` 加 schema 限定 + 列名双引号 → **约束降级 `_demote_nonunique_constraints`**（主键/UNIQUE 列数据不唯一或含 NULL 时回退该列约束，防 duplicate key 整批中止）→ `DROP TABLE IF EXISTS` → CREATE → `executemany` 批量 INSERT → 回读 COUNT → 输出 `load-stats.json`
-   - 类型适配 `_adapt_value`：空→None；VARCHAR strip；数字→字符串；DECIMAL/INT 接收字符串强转（失败→None）
+   - 类型适配 `_adapt_value`：空→None；VARCHAR strip；数字→字符串；DECIMAL/INT 接收字符串强转（失败→提取**前导数字**，'30度'/'10万'/'3.5千米' → 30/10/3.5，与无类型文本库的隐式语义一致；无前导数字→None）
    - 表定位 `_read_table_rows`：表名≠sheet 名时遍历选「源列覆盖最多 → 行数最少」最优 sheet；`_find_header_row` 扫前 10 行找含 ≥半数源列的作表头
    - 行过滤：汇总行（合计/总计/小计/Grand Total、「—」）剔除；装饰行（有效值 <2）跳过；**合并单元格向下填充**（空值沿用上一行同源列值）
    - **unpivot 透视展开**：schema 含 `unpivot` 指令时宽表（年份列头）自动转长表；`_auto_detect_unpivot` 在 LLM 未生成时兜底检测（多字段指向同一源列 + 表头含 1900-2100 年份列）
