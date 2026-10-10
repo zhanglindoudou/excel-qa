@@ -792,7 +792,18 @@ SQL_SYSTEM_PROMPT = (
     "（如订单明细按地区 JOIN 月度目标后 SUM(销售目标) 会被订单行数放大）。\n"
     "   正确写法示例：完成率 = (SELECT SUM(实际列) FROM 明细表 WHERE 条件) "
     "/ (SELECT SUM(目标列) FROM 目标表 WHERE 条件)，分母不得来自 JOIN 后的重复行。\n"
-    "15. **带单位数值列（重要）**：说明书字段说明标注「带单位数值列」的字段"
+    "15. **比较词逐字定算子（最高优先级，先于一切结构决策执行）**：\n"
+    "   第一步：从问题中摘出**紧邻阈值数字的那个比较短语**（只认直接修饰数字的那一个，"
+    "问题其他位置出现的词不算），按此表逐字翻译成 SQL 算子，写 SQL 前先在心里念一遍：\n"
+    "     不到 / 少于 / 低于 / 小于 / 不足 / 不及 / 不止于 → `<`\n"
+    "     超过 / 高于 / 大于 / 多于 / 不止 / 不只 / 超出   → `>`\n"
+    "     不低于 / 不少于 / 不小于 / 至少 / 最少 / ≥      → `>=`\n"
+    "     不超过 / 不高于 / 不大于 / 至多 / 最多(接数字) / ≤ → `<=`\n"
+    "     等于 / 是 / 为                                  → `=`\n"
+    "   第二步：把译出的算子原样写进 WHERE/HAVING，禁止凭语感替换方向；"
+    "「不到40」就是 `< 40`，写成 `>= 40`、`= 40`、`> 40` 都是错。\n"
+    "   ⚠️ 同一句里出现多个不同比较词时，每个数字各配自己紧邻的那个词，不得混用。\n"
+    "16. **带单位数值列（重要）**：说明书字段说明标注「带单位数值列」的字段"
     "（值形如 '30度'/'10万'/'3分'/'500米'，单位是列内值的一部分），"
     "对该列做数值比较（>、<、>=、<=）或数值聚合（SUM/AVG/MAX/MIN）前，"
     "必须用 CAST(REGEXP_REPLACE(列名, '[^0-9.\\-]', '', 'g') AS NUMERIC) "
@@ -815,12 +826,12 @@ SQL_SYSTEM_PROMPT = (
     "数值列」的按上方条款剥单位后 CAST 比较；③ 未标注但取值全部为文本单位值的列，"
     "注意 PG 中文本与数字比较按字典序（文本恒大于数字），按说明书口径选择剥单位改写或"
     "保留原条件，禁止自行发明 1 = 0 / 删条件之类的取巧改写。\n"
-    "16. **否定语义（重要）**：问题含「不属于/不在/除…外/没有/未/不含」等否定表达时，"
+    "17. **否定语义（重要）**：问题含「不属于/不在/除…外/没有/未/不含」等否定表达时，"
     "SQL 必须用 NOT IN / NOT EXISTS / NOT LIKE（按上下文选合适者），禁止写成 IN / EXISTS。"
     "双重否定要逐层保留：如「不属于A超过N个的X」= X NOT IN (A数>N 的 X 集合)，"
     "「不到N个」就是子查询里的 COUNT(*) < N，外层必须 NOT IN 整体取补集，禁止写成 IN，"
     "每一层否定都不得丢失。\n"
-    "17. **保留业务事实行（重要）**：把明细/事件表（如融资记录、投资记录）JOIN 出实体"
+    "18. **保留业务事实行（重要）**：把明细/事件表（如融资记录、投资记录）JOIN 出实体"
     "及其属性时，问题未明确要求「去重/唯一」就不要 DISTINCT/GROUP BY 到每个实体一行，"
     "也不要用 WHERE id IN (SELECT ...) 代替 JOIN——一条业务事实（一次融资/一次投资）"
     "对应一行，JOIN 自然产生的重复实体行要保留。\n"
@@ -1406,6 +1417,21 @@ def _build_sql_prompt(question, spec_content, task_id, schema=None,
             f"可用表名（只能引用以下表，禁止使用清单之外的任何表名）："
             f"{'、'.join(tables)}\n\n"
         )
+    # 真实列清单（schema 类错误源头预防）：多候选重试与高温候选最容易幻觉列名，
+    # 生成前给出每张白名单表的真实列，比事后靠执行报错纠偏便宜得多。
+    if table_columns:
+        lines = []
+        for t in sorted(table_columns):
+            cols = table_columns.get(t) or []
+            if cols:
+                lines.append(f'- "{t}" 的真实列：{"、".join(str(c) for c in cols[:60])}')
+        if lines:
+            user_prompt += (
+                "【真实列清单（程序预先自数据库读取，以此为准）】\n"
+                + "\n".join(lines) + "\n"
+                "WHERE/JOIN/SELECT 引用的每个列名必须逐字来自上述清单；"
+                "说明书中的中文描述词不是列名，物理列名以本清单为准。\n\n"
+            )
     if spec_content:
         user_prompt += f"数据库说明书：\n{spec_content}"
     else:
@@ -2449,6 +2475,11 @@ _EXEC_ERROR_SYNTAX_MARKS = (
     "syntax error", "unterminated", "trailing junk", "at or near",
     "missing from-clause", "zero-length delimited", "end of input", "unexpected",
 )
+# schema 类：列/表不存在。必须先于 type 判定——"column X does not exist" 的错误
+# 文本常含裸词 text/date/real（列名或 PG 提示），旧版先过 type marks 会误分为
+# type，重试 prompt 把模型往「加 CAST/剥单位」方向带，压掉「改用真实列名」的
+# 正确路径。function/operator does not exist 不是列名幻觉，排除在外。
+_EXEC_ERROR_SCHEMA_MARKS = ("does not exist",)
 _EXEC_ERROR_TYPE_MARKS = (
     "operator does not exist", "cannot be cast", "invalid input syntax for type",
     "character varying", "numeric", "integer", "bigint", "double precision",
@@ -2457,8 +2488,13 @@ _EXEC_ERROR_TYPE_MARKS = (
 
 
 def _classify_exec_error(error):
-    """执行错误分类：syntax（语法）/ type（类型与单位剥离）/ other（其余）。"""
+    """执行错误分类：schema（列/表不存在）/ syntax（语法）/ type（类型与单位剥离）
+    / other（其余）。schema 最先判且排除函数/操作符缺失。"""
     err = (error or "").lower()
+    if ("does not exist" in err
+            and "function" not in err
+            and "operator does not exist" not in err):
+        return "schema"
     if any(m in err for m in _EXEC_ERROR_SYNTAX_MARKS):
         return "syntax"
     if any(m in err for m in _EXEC_ERROR_TYPE_MARKS):
@@ -2482,6 +2518,16 @@ def _build_error_retry_prompt(question, error, sql, kind):
             "请修复 SQL 的语法问题（如引号未闭合、标识符拼写、数字字面量、"
             "关键字缺失等），保持查询意图完全不变，重新生成。只输出 SQL。"
         )
+    if kind == "schema":
+        return base + (
+            "SQL 执行失败是因为引用了**不存在的列或表**。请：\n"
+            "0. 对照说明书「字段说明」表核对报错列名——改用说明书中真实存在的列名"
+            "（注意中文名/物理名差异，以说明书标注的物理列名为准）；\n"
+            "1. 若该属性实际在别的表（对照说明书表结构与关联关系），改为 JOIN 该表取列，"
+            "JOIN 键必须用说明书声明的关联列；\n"
+            "2. 禁止删除过滤条件来绕过报错，禁止发明新列；保持查询意图与比较方向不变。"
+            "只输出 SQL。"
+        )
     if kind == "type":
         return base + (
             "SQL 执行失败是类型/单位问题。请检查：\n"
@@ -2503,6 +2549,73 @@ def _build_error_retry_prompt(question, error, sql, kind):
         "未剥离单位就被数值比较或聚合，才改为 CAST(REGEXP_REPLACE(列名, '[^0-9.\\-]', '', 'g') AS NUMERIC)。"
     )
 
+def _fetch_distinct_values_per_table(col, tables, schema, pg_params, limit=50):
+    """逐表查列 DISTINCT 值，返回首个命中表的取值。
+
+    _fetch_distinct_values 只试 tables[0]；多表 JOIN 场景列可能在第二张表，
+    这里逐表尝试直到取到值（列不存在异常跳过）。"""
+    for t in tables or []:
+        vals = _fetch_distinct_values(col, [t], schema, pg_params, limit=limit)
+        if vals:
+            return vals
+    return []
+
+
+def _failed_col_value_hints(sql, schema, tables, pg_params):
+    """从出错 SQL 的 WHERE/HAVING 比较式取列，实时查真实取值，供重试 prompt 注入。
+
+    通用纠偏证据：varchar 列与数字比较报 operator does not exist 时，模型看到
+    「age 的库内实际值: 19、25、30（纯数字文本存储）」即可自行判断该 CAST，
+    比空喊"类型不匹配"有效得多。查不到值返回空串（静默降级）。"""
+    if not pg_params or not schema:
+        return ""
+    err_cols = set()
+    try:
+        body_m = _WHERE_CLAUSE_RE.search(sql)
+        scope = body_m.group("body") if body_m else sql
+        for cm in re.finditer(
+                r'(?P<col>(?:"[^"]+"|[A-Za-z_][\w\u4e00-\u9fff]*)'
+                r'(?:\s*\.\s*(?:"[^"]+"|[A-Za-z_][\w\u4e00-\u9fff]*))?)\s*'
+                r'(?P<op><=|>=|<>|!=|<|>)\s*(?P<num>-?\d+(?:\.\d+)?)',
+                scope):
+            col = cm.group("col").strip().strip('"')
+            if "." in col:
+                col = col.split(".")[-1].strip('"')
+            if col and col.upper() not in _SQL_RESERVED:
+                err_cols.add(col)
+    except Exception:
+        return ""
+    lines = []
+    for col in sorted(err_cols)[:6]:
+        vals = _fetch_distinct_values_per_table(col, tables or [], schema,
+                                              pg_params, limit=15)
+        if not vals:
+            continue
+        # 单位感知：库里值带非数字尾巴（'25岁'/'30度'）时，裸列与纯数字比较
+        # 必然类型错；正确写法是剥单位后 CAST，绝不能写 age < 25。
+        stripped = [re.sub(r"[+\-]?\d+(\.\d+)?", "", str(v).strip()) for v in vals]
+        units = {u for u in stripped if u}
+        allnum = all(not u for u in stripped)
+        if units:
+            tag = "文本存储且带单位「" + "/".join(sorted(units))[:12] + "」"
+            advice = ("数值比较必须剥单位再转数值："
+                     "CAST(REGEXP_REPLACE(\"列名\", '[^0-9.\\\\-]', '', 'g') "
+                     "AS NUMERIC) <op> 数字")
+        elif allnum:
+            tag = "纯数字文本存储"
+            advice = '数值比较请写 CAST("列名" AS NUMERIC) <op> 数字'
+        else:
+            tag = "混合存储"
+            advice = "按说明书口径选择剥单位改写或保留原条件"
+        shown = "、".join(str(v) for v in vals[:15])
+        lines.append(f'- "{col}" 的库内实际值（{tag}）：{shown}')
+        lines.append(f"  → {advice}；禁止删条件或改列。")
+    if not lines:
+        return ""
+    return ("\n\n【报错列真实取值（程序实时查询，以此为准）】\n"
+            + "\n".join(lines) + "\n")
+
+
 def regenerate_sql_with_error(question, spec_content, sql, error, task_id,
                               llm_cfg, schema=None, tables=None,
                               retry_model=None, table_columns=None):
@@ -2518,6 +2631,18 @@ def regenerate_sql_with_error(question, spec_content, sql, error, task_id,
     # P1-8：按错误类型路由重试策略（语法类只修语法；类型/单位类追加 cast 指引）
     kind = _classify_exec_error(error)
     retry_prompt = _build_error_retry_prompt(question, error, sql, kind)
+    if kind == "type":
+        # 类型错纠偏证据：把出错比较式涉及的列的真实取值实时查出来喂给模型，
+        # 并明确禁止对已是数值/带单位的列乱套 regexp_replace（重试实测模型会
+        # 在 integer 列上包装 regexp_replace 造成二次失败）。
+        try:
+            retry_prompt += _failed_col_value_hints(
+                sql, schema, tables, db_utils.postgres_params({})) + (
+                "\n注意：若报错是 function regexp_replace(integer/numeric...)，"
+                "说明该列已是数值类型——**删除** CAST/REGEXP_REPLACE 包装，"
+                "直接用裸列比较；只有值带非数字单位字符的文本列才需要剥单位。\n")
+        except Exception:
+            pass
     logger.debug("执行失败重试 prompt（节选）: %s...", retry_prompt[:500])
     try:
         sql2 = db_utils.call_chat(

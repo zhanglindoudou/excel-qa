@@ -2321,9 +2321,33 @@ def test_classify_type_error():
     assert rag_pipeline._classify_exec_error("invalid input syntax for type numeric") == "type"
 
 
+def test_classify_schema_error():
+    """列/表不存在 → schema（v21：修复列名幻觉被误分 type 走 CAST 歪路）。"""
+    assert rag_pipeline._classify_exec_error(
+        'column "中文名" does not exist\nLINE 1: ...') == "schema"
+    # 含裸词 text/date 也不得落入 type
+    assert rag_pipeline._classify_exec_error(
+        'column player_info.date_note does not exist') == "schema"
+
+
+def test_classify_function_missing_not_schema():
+    """函数不存在不是列名幻觉，仍走原分类（type marks 命中）。"""
+    assert rag_pipeline._classify_exec_error(
+        "function regexp_replace(numeric, text, text) does not exist") == "type"
+
+
+def test_build_retry_prompt_schema_focuses_column_fix():
+    """schema 类 prompt 聚焦真实列名/JOIN，不带 CAST 方向误导。"""
+    p = rag_pipeline._build_error_retry_prompt(
+        "问题", 'column "中文名" does not exist', "SELECT 1", "schema")
+    assert "真实存在" in p and "JOIN" in p
+    assert "CAST" not in p
+
+
 def test_classify_other_error():
-    """其余错误（如列不存在/权限）→ other。"""
-    assert rag_pipeline._classify_exec_error("column \"foo\" does not exist") == "other"
+    """其余错误（如权限）→ other。"""
+    assert rag_pipeline._classify_exec_error(
+        "permission denied for table foo") == "other"
 
 
 def test_build_retry_prompt_syntax_focuses_syntax():
