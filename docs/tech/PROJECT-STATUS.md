@@ -8,11 +8,29 @@
 
 ## 1. 一句话现状
 
-全链路（入库 → 检索 → SQL → 执行 → 总结）已跑通，**DuSQL 50 题锁定直连基线 72%（36/50）**。
-基础设施零失败；剩余失败经逐条终局归因：**有效天花板约 72~76%**，差距主要是 DuSQL 基准质量问题
+全链路（入库 → 检索 → SQL → 执行 → 总结）已跑通，**DuSQL 50 题锁定直连基线 78%（39/50）**。
+基础设施零失败；剩余失败经逐条终局归因：**有效天花板约 76~80%**，差距主要是 DuSQL 基准质量问题
 （gold 自矛盾/歧义），非系统缺陷。详见诊断报告 §11。
 ✅ 测评方法已修干净（commit d68f60c）：`EVAL_ROUTING=locked` + `ask_existing()` 消除跨库路由抖动，
 每项 SQL 层修复可得到 ~2 分钟出结果、可复现、可归因的干净 A/B（见 §9）。
+
+### ⚠️ 重大部署脱节修复（2026-10-13，本轮最关键发现）
+运行中的 `qa-backend` 镜像 `/app`（含 `ask_service.py`）是 **烤进镜像的旧 baked 代码**，
+**根本不调用 `generate_candidates`**——即 v9~v26 引入的**多候选架构 + P1–P4 确定性纠错层从未在生产服务中运行过**。
+skill 目录（rag_pipeline）虽是 bind-mount 最新，但 backend 编排层停留在升级前版本，导致：
+- 离线/新进程能命中的 P4 等规则，线上全部不生效；
+- 之前各版测评的「多候选收益」实际从未被真实服务兑现。
+**修复**：运行时 compose（`/data/docker/docker-compose.yaml`，备份 `.bak.20261013_012313`）给 qa-backend
+增加 bind-mount `仓库 docker/backend/app:/app/app`，重启后 backend 加载当前多候选+P1–P4 代码。
+验证：日志出现「多候选完成 candidates=3 judge=True」「确定性纠错 notin_inner 生效」。
+**教训**：改 skill 会随 bind-mount 热更新，但改 backend app 必须重建镜像或加 mount 才生效。
+
+### 本轮新增确定性规则（commit 74699c1）
+- **P5 极值单数 LIMIT 1**：「哪个X最Y」单数意图 + winner 有 ORDER BY 无 LIMIT → 补 LIMIT 1；
+  复数（哪些/前N/排名）与已有 LIMIT 不触发。修好「中小学假期平均最多」Top1。
+- **P6 双重否定方向**：「不属于…不到/不足/少于N…」= NOT IN(HAVING COUNT(*) < N)；内层 >=/> 反向纠正为严格 <。
+- 守护测试 TestExtremeSingularLimit(4)+TestDoubleNegationDirection(3)，skill pytest 262→269 passed 零回归。
+- 锁定直连测评：部署对齐 76% → 加 P5/P6 **78%（39/50）**，0 副作用。
 
 
 
