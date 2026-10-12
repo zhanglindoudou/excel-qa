@@ -3291,3 +3291,137 @@ class TestGeneralPrincipleRules:
                    '(SELECT city FROM "s"."park" GROUP BY city ORDER BY COUNT(*) ASC LIMIT 2)')
         assert rag_pipeline._deterministic_sql_fix(
             "不属于游乐园最少的两个城市", unknown, _PRINCIPLE_SPEC) is None
+
+
+# ============================================================
+# 比较词→算子映射：唯一性 + DuSQL 惯例对齐（A 类修复守护）
+# ------------------------------------------------------------
+# 背景：v21 之前 SQL_SYSTEM_PROMPT 里存在两处「比较词→算子」映射且互相矛盾
+# （规则15 说 最少→>=，规则16 子块说 最少/最低→>），导致模型行为不可预测。
+# 本组测试锁死：① 每个边界词在全 prompt 中只出现一种算子映射（去重）；
+# ② 映射采用 DuSQL 标注惯例（经 train+dev 全量统计确定，见诊断报告）。
+# 取舍声明：本系统比较词口径以 DuSQL 惯例为准，非纯自然中文语义——
+# 「最少N」取严格 >（DuSQL 72% 如此），违反直觉但为与评测对齐的刻意决策。
+# ============================================================
+
+import re as _re
+
+
+def _extract_op_map(prompt: str):
+    """从 SQL_SYSTEM_PROMPT 提取 {比较词: set(算子)}。
+
+    匹配形如「A / B / C → `<`」的行，把箭头左侧斜杠分隔的词各映射到右侧算子。
+    仅认反引号包裹的算子，避免误吞正文里的 < / >。
+    """
+    out = {}
+    line_re = _re.compile(r"([^\n]+?)→\s*`(>=|<=|<>|!=|>|<|=)`")
+    for m in line_re.finditer(prompt):
+        left, op = m.group(1), m.group(2)
+        # 拆左侧词：按 / 或 、 分隔，剥括号注释（如「最多(接数字)」→「最多」）
+        for raw in _re.split(r"[/、]", left):
+            term = _re.sub(r"\(.*?\)", "", raw).strip()
+            if not term or len(term) > 4:
+                continue
+            out.setdefault(term, set()).add(op)
+    return out
+
+
+# 期望映射（DuSQL 惯例：train+dev 全量统计的主导算子）
+_EXPECTED_OPS = {
+    "至少": ">=",
+    "不低于": ">=",
+    "不少于": ">=",
+    "不超过": "<=",
+    "不高于": "<=",
+    "至多": "<=",
+    "最多": "<=",   # DuSQL 67% <=
+    "最少": ">",    # DuSQL 72% > —— 刻意向评测对齐，非自然中文（>=）
+}
+
+
+class TestComparisonOperatorConvention:
+    def test_each_boundary_word_has_unique_mapping(self):
+        """每个边界词在全 prompt 中只能有一种算子映射（消除 v21 双份矛盾）。"""
+        m = _extract_op_map(rag_pipeline.SQL_SYSTEM_PROMPT)
+        dup = {w: ops for w, ops in m.items() if len(ops) > 1}
+        assert not dup, f"存在自相矛盾的比较词映射: {dup}"
+
+    def test_boundary_words_match_dusql_convention(self):
+        """边界词映射须等于 DuSQL 惯例（含 最少→> 的刻意对齐）。"""
+        m = _extract_op_map(rag_pipeline.SQL_SYSTEM_PROMPT)
+        for w, expected in _EXPECTED_OPS.items():
+            assert w in m, f"prompt 缺少比较词映射: {w}"
+            assert m[w] == {expected}, (
+                f"『{w}』应映射 {expected}，实际 {m[w]}（若改口径需同步诊断报告）")
+
+    def test_no_legacy_duplicate_block(self):
+        """规则16 里遗留的第二处边界映射（817–819 行式样）必须已删除。"""
+        p = rag_pipeline.SQL_SYSTEM_PROMPT
+        # 旧块特征：一行内同时出现「最多…<=」与「最少…>」的分号并列写法
+        legacy = _re.search(r"最多[^\n]*?<=\s*；\s*最少", p)
+        assert legacy is None, "仍残留规则16 重复边界块，未去重"
+
+    def test_strict_and_inclusive_words_present(self):
+        """基本健全性：严格词与包含词都仍在 prompt 中（防止删过头）。"""
+        p = rag_pipeline.SQL_SYSTEM_PROMPT
+        for w in ("不到", "超过", "至少", "最多"):
+            assert w in p, f"比较词 {w} 意外缺失"
+
+
+# ============================================================
+# 列类型注入：真实列清单须区分「裸数值(禁 CAST)」与「带单位(需剥单位)」
+# 根因：idx10 模型把已是 DECIMAL 的 avg_taxi_count 套 REGEXP_REPLACE →
+#       function regexp_replace(numeric) does not exist，重试也没救回。
+#       schema.json 本有字段类型，但 load_table_columns 只取名字丢弃了类型。
+# ============================================================
+
+class TestColumnTypeInjection:
+    def _write_schema_json(self, tmp_path, schema):
+        import json as _json
+        d = {"tables": [
+            {"表名": "didi_taxi_travel", "columns": [
+                {"字段名": "temperature", "字段类型": "VARCHAR"},
+                {"字段名": "avg_taxi_count", "字段类型": "DECIMAL"},
+                {"字段名": "season", "字段类型": "VARCHAR"},
+                {"字段名": "ride_cnt", "字段类型": "INT"},
+            ]}]}
+        pdir = tmp_path / schema
+        pdir.mkdir(parents=True, exist_ok=True)
+        (pdir / "database_schema.json").write_text(
+            _json.dumps(d, ensure_ascii=False), encoding="utf-8")
+        return str(tmp_path)
+
+    def test_load_column_types_returns_type_map(self, tmp_path):
+        schema = "deadbeef00000001"
+        assets = self._write_schema_json(tmp_path, schema)
+        tm = rag_pipeline.load_column_types(schema, assets_dir=assets)
+        assert tm is not None
+        assert tm["didi_taxi_travel"]["avg_taxi_count"] == "DECIMAL"
+        assert tm["didi_taxi_travel"]["temperature"] == "VARCHAR"
+        assert tm["didi_taxi_travel"]["ride_cnt"] == "INT"
+
+    def test_build_prompt_marks_bare_numeric_no_cast(self, tmp_path, monkeypatch):
+        """_build_sql_prompt 生成的真实列清单里，DECIMAL/INT 列应标注禁 CAST。"""
+        schema = "cafebabefeedf00d"
+        assets = self._write_schema_json(tmp_path, schema)
+        table_columns = {"didi_taxi_travel": ["temperature", "avg_taxi_count",
+                                              "season", "ride_cnt"]}
+        # 避免真实取值预取干扰（无 pg_params）
+        prompt = rag_pipeline._build_sql_prompt(
+            "哪个季节平均温度低于人均打车次数高于0.01次", "", "t-none",
+            schema=schema, tables=["didi_taxi_travel"],
+            table_columns=table_columns, column_types_dir=assets)
+        # DECIMAL 列 avg_taxi_count 必须被标为裸数值/禁包装
+        seg = next((ln for ln in prompt.splitlines()
+                   if "avg_taxi_count" in ln), "")
+        assert ("裸数值" in seg or "禁" in seg) and "DECIMAL" in seg.upper(), \
+            f"avg_taxi_count 未标注为裸数值禁 CAST：{seg!r}"
+
+    def test_build_prompt_missing_types_degrades_gracefully(self):
+        """拿不到类型信息时不报错，退回原纯列名清单。"""
+        prompt = rag_pipeline._build_sql_prompt(
+            "问题", "", "t-none", schema="nosuchschema9999",
+            tables=["x"], table_columns={"x": ["a", "b"]},
+            column_types_dir="/nonexistent_zzz")
+        assert "真实列清单" in prompt
+        assert "a" in prompt and "b" in prompt

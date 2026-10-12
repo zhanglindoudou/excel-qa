@@ -164,6 +164,13 @@ run_ask（daemon 线程）
 - 读 `database_schema.json`（MinIO `{dataset}/database_schema.json` → `assets_dir/{dataset}/...` → skill `data/{dataset}/...`），解析 `{表名: [字段名...]}` map。
 - 解析失败返回 None → 列校验跳过（§7.3 ④ 不生效）。
 
+### 7.2b `load_column_types`（列存储类型清单，v22 新增）
+
+- 与 `load_table_columns` **同源**（同一份 `database_schema.json`），但保留「字段类型」：返回 `{表名: {字段名: 类型}}`。读取顺序 MinIO → `assets_dir` → **环境变量 `ASSETS_DIR`**（容器内 `/assets`，使调用方无需把 assets_dir 一路透传到 `_build_sql_prompt`）→ skill `data/`。
+- `_build_sql_prompt` 在真实列清单里给每列标注存储类型：`_NUMERIC_TYPES = {DECIMAL, INT, INTEGER, BIGINT, NUMERIC, SMALLINT, REAL, DOUBLE…}` 命中的列标 **「裸数值·禁 CAST/REGEXP_REPLACE」**，其余带单位 VARCHAR 仍提示需剥单位后 CAST。
+- **根因治理（idx10）**：模型此前把库里已是 DECIMAL 的 `avg_taxi_count` 套 `REGEXP_REPLACE(...)` → PG 报 `function regexp_replace(numeric) does not exist`，整条 SQL 执行失败、重试也未救回。类型信息本就在 schema.json 里，只是旧版只注入列名丢弃了类型。注入类型后模型对裸数值列不再包装、对带单位文本列仍正确剥单位（实测 idx10 转 correct）。
+- 拿不到类型时优雅降级为纯列名清单（不报错）。守护测试 `TestColumnTypeInjection`。
+
 ### 7.3 `generate_sql` 的 prompt 组装（顺序即注入顺序）
 
 1. `用户问题：{question}`（**原始问题**）；
@@ -194,6 +201,24 @@ run_ask（daemon 线程）
 | 15 | **带单位数值列**：值形如 '30度'/'10万'，数值比较/聚合前必须 `CAST(REGEXP_REPLACE(列名,'[^0-9.\-]','','g') AS NUMERIC)`——剥全部非数字字符（容忍单位变体），禁止 REPLACE 只剥单个单位名。**列实际存储类型以说明书标注为准**三分法：① numeric 裸列直接比较，禁 CAST/REGEXP_REPLACE 包装；② 「带单位数值列」按本条剥单位；③ 未标注且取值全为文本单位的列禁止数值 CAST，禁止自行发明 `1=0`/删条件取巧改写 | varchar 数值比较 / PG 类型错配（入库侧 v20 类型感知标注支撑） |
 | 16 | **否定语义**：「不属于/不在/除…外/没有/未/不含」→ NOT IN / NOT EXISTS / NOT LIKE；双重否定逐层保留（如「不属于动物园超过5个的城市」） | 否定丢失 |
 | 附 | **层级路径列**：按组/类过滤必须用「路径」列——`路径='父/组'` 精确（不含子级）、`路径 LIKE '父/%'` 含子级；重名分组带完整路径；**组名（省/分类）不在明细名称列**——查层级表取值、下钻用 `路径 LIKE`，禁对明细名称列 ILIKE 组名（必然 0 行）；层级表数值列是合计/属性，**只聚明细表** | 层级数据集空结果 |
+
+### 7.4b 比较词→算子映射（唯一真源 = 规则 15；DuSQL 惯例对齐）
+
+v21 前 prompt 里存在**两处**互相矛盾的边界算子映射（规则15 说 `最少→>=`，规则16 子块说 `最少/最低→>`），模型行为不可预测。现已合并：**规则 15 是唯一真源**，规则16 只保留单位换算与 HAVING-vs-LIMIT 指导，不再另立映射。守护测试 `tests/test_rag_pipeline.py::TestComparisonOperatorConvention` 锁死「每个边界词全 prompt 只出现一种算子」。
+
+采用口径经 DuSQL train+dev 全量统计确定（主导算子 + 占比）：
+
+| 词 | 算子 | 依据（gold 分布） | 自然中文？ |
+|---|---|---|---|
+| 至少 / 不低于 / 不少于 | `>=` | 94% / 90% / 91% | ✅ 一致 |
+| 不超过 / 不高于 / 至多 | `<=` | 94% / 100% / — | ✅ 一致 |
+| 不到 / 少于 / 低于 / 小于 / 不足 / 不及 | `<` | 严格小 | ✅ 一致 |
+| 超过 / 高于 / 大于 / 多于 / 不止 | `>` | 严格大 | ✅ 一致 |
+| **最多(接数字)** | `<=` | 67%（余 33% 为 `<`） | ✅ 一致 |
+| **最少 / 最低** | `>` | **72%**（余 26% 为 `>=`） | ❌ **刻意偏离** |
+
+> ⚠️ **刻意决策记录**：「最少N」取严格 `>` 是为与 DuSQL 标注惯例对齐，**违反自然中文包含语义**（日常「最少40」应含 40）。这是产品层面对评测基准的取舍，不是纯通用语义。若未来换评测集或改走真实用户场景，需重新评估此项——改动时同步本表与诊断报告 [2026-10-12-v21-failure-diagnosis.md](../superpowers/reports/2026-10-12-v21-failure-diagnosis.md)。
+> 「最多」因 67% 偏包含，仍取 `<=`（未偏离自然语义）。二者不对称源于 DuSQL 标注者本身的写法差异。
 
 ### 7.5 SQL 生成调用与校验链
 

@@ -797,8 +797,15 @@ SQL_SYSTEM_PROMPT = (
     "问题其他位置出现的词不算），按此表逐字翻译成 SQL 算子，写 SQL 前先在心里念一遍：\n"
     "     不到 / 少于 / 低于 / 小于 / 不足 / 不及 / 不止于 → `<`\n"
     "     超过 / 高于 / 大于 / 多于 / 不止 / 不只 / 超出   → `>`\n"
-    "     不低于 / 不少于 / 不小于 / 至少 / 最少 / ≥      → `>=`\n"
+    "     不低于 / 不少于 / 不小于 / 至少 / ≥             → `>=`\n"
     "     不超过 / 不高于 / 不大于 / 至多 / 最多(接数字) / ≤ → `<=`\n"
+    "     最少 / 最低                                    → `>`\n"
+    "     ⚑ 「最多」与「最少」是相反的两个词，务必分别处理、绝不可混用同一算子：\n"
+    "        · 「最多N / 至多N / 不超过N」→ 上限 → 写 `<= N`（含 N）。\n"
+    "          例：「出场次数最多40」→ `appearances <= 40`（不是 > 40，不是 < 40）。\n"
+    "        · 「最少N / 最低N」→ 本系统按 DuSQL 惯例取严格下限 → 写 `> N`（不含 N），"
+    "**不是 `>= N`**。例：「出场次数最少40」→ `appearances > 40`。此条刻意偏离"
+    "「最少=至少」的日常直觉，仅对『最少/最低』生效，不得外推到『最多/至多/不超过』。\n"
     "     等于 / 是 / 为                                  → `=`\n"
     "   第二步：把译出的算子原样写进 WHERE/HAVING，禁止凭语感替换方向；"
     "「不到40」就是 `< 40`，写成 `>= 40`、`= 40`、`> 40` 都是错。\n"
@@ -813,10 +820,7 @@ SQL_SYSTEM_PROMPT = (
     "剥不干净会导致 cast 失败）。\n"
     "   单位换算：问题里带单位的阈值先换算成纯数字再写进 SQL——1万=10000、1亿=100000000\n"
     "   （如「不高于1万单」→ 10000、「1000万」→ 10000000），禁止把「万/亿」字面量写进比较式。\n"
-    "   边界比较算子（重要）：问题带数值阈值时逐词映射，不要凭感觉选算子：\n"
-    "   最多/至多/不高于/不超过/不超出 → `<=`；最少/最低 → `>`；\n"
-    "   至少/不少于/不低于 → `>=`；不到/少于/低于/小于/不足/不及 → `<`；\n"
-    "   多于/超过/高于/不止 → `>`。\n"
+    "   边界算子一律按上文规则 15 的映射表逐字翻译（唯一真源，勿在此另立映射）。\n"
     "   「最多N/不超过N」这类上限一律 `<= N`，禁止写成 `= N`；\n"
     "   「(个数)超过/不到 N 个(次)」这类计数阈值写 `HAVING COUNT(*) <op> N`，\n"
     "   禁止用 ORDER BY + LIMIT N 替代阈值判断。\n"
@@ -1175,6 +1179,82 @@ def load_table_columns(schema, minio_cfg=None, assets_dir=None):
         return None
 
 
+# 裸数值类型（库里已是数字，套 CAST/REGEXP_REPLACE 会报
+# function regexp_replace(numeric) does not exist）。
+_NUMERIC_TYPES = {"DECIMAL", "INT", "INTEGER", "BIGINT", "NUMERIC",
+                 "SMALLINT", "REAL", "DOUBLE PRECISION", "DOUBLE"}
+
+
+def _read_schema_json(schema, minio_cfg=None, assets_dir=None):
+    """读取 database_schema.json 原文（MinIO → assets_dir → 环境变量 ASSETS_DIR → skill data）。失败返回 None。"""
+    content = None
+    if minio_cfg and schema:
+        try:
+            from minio import Minio
+
+            mc = Minio(minio_cfg["endpoint"], access_key=minio_cfg["access_key"],
+                       secret_key=minio_cfg["secret_key"], secure=False)
+            resp = mc.get_object(minio_cfg["bucket"], f"{schema}/database_schema.json")
+            try:
+                content = resp.read().decode("utf-8")
+            finally:
+                resp.close()
+                resp.release_conn()
+        except Exception:
+            content = None
+    # 显式 assets_dir 未命中时，回退环境变量 ASSETS_DIR（容器内 /assets），
+    # 使调用方无需把 assets_dir 一路透传到 _build_sql_prompt 也能解析到类型。
+    resolved_assets = assets_dir or _os.environ.get("ASSETS_DIR", "")
+    if content is None and resolved_assets and schema:
+        try:
+            with open(_os.path.join(resolved_assets, schema, "database_schema.json"),
+                      encoding="utf-8") as f:
+                content = f.read()
+        except (OSError, FileNotFoundError):
+            content = None
+    if content is None and schema:
+        _skill_root = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+        try:
+            with open(_os.path.join(_skill_root, "data", schema, "database_schema.json"),
+                      encoding="utf-8") as f:
+                content = f.read()
+        except (OSError, FileNotFoundError):
+            content = None
+    return content
+
+
+def load_column_types(schema, minio_cfg=None, assets_dir=None):
+    """读取每列的存储类型：{表名: {字段名: 字段类型}}。
+
+    与 load_table_columns 同源（database_schema.json），但保留「字段类型」，
+    供 SQL prompt 标注哪些列是裸数值（禁 CAST/REGEXP_REPLACE）、哪些是带单位文本
+    （需剥单位）。idx10 根因：模型把 DECIMAL 列 avg_taxi_count 套 REGEXP_REPLACE
+    → function regexp_replace(numeric) does not exist；类型信息本在 schema.json 里，
+    只是没被注入。任何失败返回 None（调用方降级为纯列名清单）。
+    """
+    content = _read_schema_json(schema, minio_cfg=minio_cfg, assets_dir=assets_dir)
+    if not content:
+        return None
+    try:
+        data = json.loads(content)
+        out = {}
+        for t in data.get("tables", []):
+            name = t.get("表名")
+            if not name:
+                continue
+            colmap = {}
+            for c in t.get("columns", []):
+                fn = c.get("字段名")
+                ft = c.get("字段类型")
+                if fn is not None and ft is not None:
+                    colmap[fn] = str(ft).upper()
+            if colmap:
+                out[name] = colmap
+        return out or None
+    except Exception:
+        return None
+
+
 def validate_sql_semantics(sql, question):
     """SQL 语义校验：禁 CROSS JOIN + 引号闭合检查。
 
@@ -1389,7 +1469,8 @@ def _strip_sql_fence(sql: str) -> str:
 
 def _build_sql_prompt(question, spec_content, task_id, schema=None,
                       tables=None, answer_sql=None, pg_params=None,
-                      table_columns=None):
+                      table_columns=None, column_types=None,
+                      column_types_dir=None):
     """构建 SQL 生成的 user prompt（v8 单候选 / v9 多候选共用，内容不变）。"""
     user_prompt = f"用户问题：{question}\n\n"
     # 核心业务实体词必须体现在 WHERE 过滤（防漏过滤：问「网络设备」却查全品类）
@@ -1419,18 +1500,35 @@ def _build_sql_prompt(question, spec_content, task_id, schema=None,
         )
     # 真实列清单（schema 类错误源头预防）：多候选重试与高温候选最容易幻觉列名，
     # 生成前给出每张白名单表的真实列，比事后靠执行报错纠偏便宜得多。
+    if column_types is None and (column_types_dir or schema):
+        column_types = load_column_types(schema, assets_dir=column_types_dir)
     if table_columns:
         lines = []
         for t in sorted(table_columns):
             cols = table_columns.get(t) or []
-            if cols:
-                lines.append(f'- "{t}" 的真实列：{"、".join(str(c) for c in cols[:60])}')
+            if not cols:
+                continue
+            tmap = (column_types or {}).get(t) or {}
+            parts = []
+            for c in cols[:60]:
+                ft = tmap.get(c)
+                if ft and ft.strip() in _NUMERIC_TYPES:
+                    parts.append(f"{c}[{ft}·裸数值禁CAST/REGEXP_REPLACE]")
+                elif ft:
+                    parts.append(f"{c}[{ft}]")
+                else:
+                    parts.append(str(c))
+            lines.append(f'- "{t}" 的真实列：{"、".join(parts)}')
         if lines:
             user_prompt += (
                 "【真实列清单（程序预先自数据库读取，以此为准）】\n"
                 + "\n".join(lines) + "\n"
                 "WHERE/JOIN/SELECT 引用的每个列名必须逐字来自上述清单；"
-                "说明书中的中文描述词不是列名，物理列名以本清单为准。\n\n"
+                "说明书中的中文描述词不是列名，物理列名以本清单为准。\n"
+                "列名后方括号为该列存储类型：标「裸数值」的列库里已是数字，"
+                "**禁止对其套 CAST/REGEXP_REPLACE**（会报 function "
+                "regexp_replace(numeric) does not exist），直接参与比较/聚合即可；"
+                "只有带单位的文本列（VARCHAR 且值形如 '30度'/'10万'）才需剥单位后 CAST。\n\n"
             )
     if spec_content:
         user_prompt += f"数据库说明书：\n{spec_content}"
