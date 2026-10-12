@@ -8,9 +8,11 @@
 
 ## 1. 一句话现状
 
-全链路（入库 → 检索 → SQL → 执行 → 总结）已跑通，**DuSQL 50 题测评正确率 ~74%（v23~v25 区间）**。
-基础设施零失败；剩余失败集中在 **SQL 语义层 + RAG 跨库路由抖动**。
-⚠️ 重要方法论问题：每次清库重跑都新建 schema、RAG 路由随之抖动 ±2 题，**淹没单项修复的信号**——单看总分不可靠，须用 dataset 锁定直连做干净 A/B（见 §9）。
+全链路（入库 → 检索 → SQL → 执行 → 总结）已跑通，**DuSQL 50 题锁定直连基线 72%（36/50）**。
+基础设施零失败；剩余失败集中在 **SQL 语义层**。
+✅ 测评方法已修干净（commit d68f60c）：`EVAL_ROUTING=locked` + `ask_existing()` 消除跨库路由抖动，
+每项 SQL 层修复可得到 ~2 分钟出结果、可复现、可归因的干净 A/B（见 §9）。
+
 
 
 
@@ -168,18 +170,27 @@ $PY -c "import json;from scripts.eval import judge;judge.run(json.load(open('scr
 
 ---
 
-## 9. 测评方法论：路由噪声与 dataset 锁定直连（关键）
+## 9. 测评方法论：路由噪声与 dataset 锁定直连（关键，已落地）
 
 **问题**：`run_eval` 走全 RAG 跨库检索（不指定 dataset），每次清库重跑都新建 schema，
 RAG 对同一问题的落库随之抖动。实测 v23/v24/v25 每题可能命中不同 schema，导致 ±2 题
 verdict 翻转，**完全淹没单项修复的真实信号**——总分升降大多不可归因于代码改动。
 
-**干净测法**：问答时传 `dataset=<dataset_id>` 锁定目标库，跳过跨库路由（api_client.ask_question
-已支持）。本轮验证比率规则即用此法：对 didi 10 题锁定 bike/didi 库重问，直接看公式是否正确，
-不受路由干扰。**结论**：比率规则把「每X平均Y」公式改对了（idx15/16），无副作用。
+**已修（commit d68f60c）**：新增路由模式开关 + 锁定重问工具。
 
-**建议**：后续做 A/B 评估某项 SQL 层修复时，优先用 dataset 锁定直连（消除路由变量），
-只在需要验证端到端路由质量时才走全 RAG 路径。若要量化「路由本身」的改进，则需固定 schema
-（不清库、只换 rerank/检索逻辑）再对比。
+```bash
+# 干净 A/B（默认 locked）：复用已入库 dataset，免重入库，逐题带 dataset_id 直连
+EVAL_ROUTING=locked $PY -c "from scripts.eval import run_eval; \
+  run_eval.ask_existing({'各学校假期':'<id>', '用户出行用车':'<id>', ...})"
+# 端到端路由质量测法：走完整跨库检索
+EVAL_ROUTING=routed $PY -m scripts.eval.run_eval
+```
+
+- `config.ROUTING_MODE`（env `EVAL_ROUTING`，默认 `locked`）控制是否透传 dataset_id；
+- `run_eval.ask_existing({db: dataset_id})` 复用活着的 dataset 不重入库，~2 分钟出全部 50 题结果；
+- 验证：locked 模式全 50 题命中正确目标库、跨库泄漏 0。
+
+**锁定直连基线 = 72%（36/50，judge_v26_locked_stats.json）**：消除路由变量后的真实 SQL 层水平，
+可复现、可归因。后续每项 SQL 层修复都用此法对比，不再被路由噪声误导。
 
 
