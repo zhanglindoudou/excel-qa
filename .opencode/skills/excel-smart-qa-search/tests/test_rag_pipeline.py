@@ -1870,6 +1870,49 @@ class TestEmptyResultGate:
         assert ok is True
         assert ev["station_name"] == ["新天唐山LNG接收站"]
 
+    def test_gate_finds_evidence_in_non_first_table(self, monkeypatch):
+        """O3 / 局限 C1：WHERE 文本列在 JOIN 的第二张表时，证据闸门仍须取到值。
+
+        旧实现 _fetch_distinct_values 只查 tables[0]，第二表的列取不到证据 →
+        不触发重试。修复后 gate 应逐表探测（用 _fetch_distinct_values_per_table）。
+        """
+        import re
+        seen_tables = []
+
+        class FakeCur:
+            def __init__(self): self._rows = []
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def execute(self, sql):
+                # 记录被查询的表；只有 city_profile（第二张表）有 city 列
+                m = re.search(r'FROM "s"\."(\w+)"', sql)
+                if m:
+                    tbl = m.group(1)
+                    seen_tables.append(tbl)
+                    if tbl == "city_profile" and "city" in sql:
+                        self._rows = [("秦皇岛市",), ("承德市",)]
+                    else:
+                        self._rows = []
+            def fetchmany(self, n): return self._rows
+
+        class FakeConn:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def cursor(self): return FakeCur()
+
+        monkeypatch.setattr(rag_pipeline, "psycopg",
+                            mock.Mock(connect=lambda **kw: FakeConn()))
+        # tables[0]=trip 无 city 列；city 在第二张表 city_profile
+        ok, ev = rag_pipeline.gate_empty_result(
+            "SELECT * FROM trip t JOIN city_profile c ON t.city_id = c.id "
+            "WHERE c.city = '秦皇岛'",
+            "秦皇岛的出行情况", "s", ["trip", "city_profile"], {})
+        # 关键断言：确实探测了非首表
+        assert "city_profile" in seen_tables
+        # 且取到了证据、触发重试
+        assert ok is True
+        assert ev.get("city") == ["秦皇岛市", "承德市"]
+
 
 # ============================================================
 # 空结果证据闸门后的 LLM 重试（Task 5）

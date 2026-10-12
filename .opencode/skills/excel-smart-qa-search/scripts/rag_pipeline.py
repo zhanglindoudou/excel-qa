@@ -2881,7 +2881,9 @@ def gate_empty_result(sql, question, schema, tables, pg_params):
     """
     evidence = {}
     for col in _extract_text_where_columns(sql):
-        values = _fetch_distinct_values(col, tables, schema, pg_params)
+        # O3 / 局限 C1：逐表探测，JOIN 场景 WHERE 文本列可能在非首表；
+        # 旧实现只查 tables[0] 导致第二表列取不到证据、闸门漏触发重试。
+        values = _fetch_distinct_values_per_table(col, tables, schema, pg_params)
         if values:
             evidence[col] = values
     if not evidence:
