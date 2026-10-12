@@ -6,6 +6,13 @@ EVAL_DIR = Path(__file__).parent / "data"
 TASK_TIMEOUT = 300          # 单题/单库轮询超时（秒）
 ASK_RETRIES = 1             # 超时重试次数
 
+# 问答路由模式：
+#   locked（默认）——每题带 dataset=<dataset_id> 直连目标库，跳过跨库 RAG 检索。
+#     消除「每次清库重跑新建 schema → RAG 落库抖动 ±2 题」的噪声，得到可复现、
+#     可归因于 SQL 层改动的干净 A/B。做 SQL 语义层优化时用此模式。
+#   routed —— 不带 dataset，走完整跨库检索/rerank，测端到端路由质量本身。
+ROUTING_MODE = os.environ.get("EVAL_ROUTING", "locked").strip().lower()
+
 # LLM 判定配置（judge 用，与系统同款模型）
 LLM_URL = os.environ.get("EVAL_LLM_URL", "https://api.deepseek.com")
 LLM_MODEL = os.environ.get("EVAL_LLM_MODEL", "deepseek-v4-flash")

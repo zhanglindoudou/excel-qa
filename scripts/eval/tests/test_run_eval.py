@@ -89,19 +89,21 @@ def test_main_flow_and_resume(tmp_path, monkeypatch):
     # 抽样本地校验用假 run_gold，不依赖真实 gold 库
     monkeypatch.setattr(db_gold, "run_gold",
                         lambda db, sql: {"error": None, "rows": []})
-    calls = {"ingest": 0, "ask": 0}
+    calls = {"ingest": 0, "ask": 0, "datasets": []}
 
     def fake_ingest(excel, name, timeout=0):
         calls["ingest"] += 1
         return True, {"dataset_id": f"did-{name}", "meta": {}}
 
-    def fake_ask(query):
-        # 只接受 query：跑题必须不带 dataset（RAG 路径），传 dataset 即 TypeError
+    def fake_ask(query, dataset=None):
+        # 默认 ROUTING_MODE=locked：跑题带 dataset_id 直连，记录之
         calls["ask"] += 1
+        calls["datasets"].append(dataset)
         return True, {"artifacts": {"answer": "1"}, "meta": {}}
 
     monkeypatch.setattr(api_client, "ingest_upload", fake_ingest)
     monkeypatch.setattr(api_client, "ask_question", fake_ask)
+    monkeypatch.setattr(run_eval.config, "ROUTING_MODE", "locked")
 
     results = run_eval.main()
     assert len(results) == 2
@@ -110,13 +112,57 @@ def test_main_flow_and_resume(tmp_path, monkeypatch):
     assert q0["ask"] == {"ok": True, "info": {"artifacts": {"answer": "1"}, "meta": {}},
                          "error": None}
     assert q0["gold_sql_normalized"] == "SELECT 1"
-    assert calls == {"ingest": 2, "ask": 2}
+    assert calls == {"ingest": 2, "ask": 2, "datasets": ["did-库甲", "did-库乙"]}
     assert results[0]["dataset_id"] == "did-库甲"  # dataset_id 仅作元数据记录
 
     # 断点续跑：questions 非空 → 整库跳过
     run_eval.main()
-    assert calls == {"ingest": 2, "ask": 2}
+    assert calls == {"ingest": 2, "ask": 2, "datasets": ["did-库甲", "did-库乙"]}
     assert json.loads((data_dir / "eval_results.json").read_text(encoding="utf-8")) == results
+
+
+def test_ask_entry_locked_passes_dataset(monkeypatch):
+    """locked 模式：_ask_entry 把 dataset_id 透传给 ask_question（消路由噪声）。"""
+    seen = {}
+
+    def fake_ask(query, dataset=None):
+        seen["query"], seen["dataset"] = query, dataset
+        return True, {"artifacts": {"sql": "SELECT 1"}}
+
+    monkeypatch.setattr(api_client, "ask_question", fake_ask)
+    monkeypatch.setattr(run_eval.config, "ROUTING_MODE", "locked")
+    R = run_eval._ask_entry({"question": "Q", "gold_sql": "g"}, "DS42")
+    assert seen["dataset"] == "DS42"
+    assert R["ask"]["ok"] is True
+
+
+def test_ask_entry_routed_no_dataset(monkeypatch):
+    """routed 模式：_ask_entry 不带 dataset，走完整跨库检索。"""
+    seen = {}
+
+    def fake_ask(query, dataset=None):
+        seen["dataset"] = dataset
+        return True, {"artifacts": {"sql": "SELECT 1"}}
+
+    monkeypatch.setattr(api_client, "ask_question", fake_ask)
+    monkeypatch.setattr(run_eval.config, "ROUTING_MODE", "routed")
+    run_eval._ask_entry({"question": "Q", "gold_sql": "g"}, "DS42")
+    assert seen["dataset"] is None
+
+
+def test_ask_entry_locked_missing_id_falls_back(monkeypatch):
+    """locked 但无 dataset_id：回退不带 dataset（不崩、不静默假装锁定成功）。"""
+    seen = {}
+
+    def fake_ask(query, dataset=None):
+        seen["dataset"] = dataset
+        return True, {"artifacts": {"sql": "SELECT 1"}}
+
+    monkeypatch.setattr(api_client, "ask_question", fake_ask)
+    monkeypatch.setattr(run_eval.config, "ROUTING_MODE", "locked")
+    run_eval._ask_entry({"question": "Q", "gold_sql": "g"}, None)
+    assert seen["dataset"] is None
+
 
 
 def test_main_ingest_failed_retryable(tmp_path, monkeypatch):
@@ -141,7 +187,7 @@ def test_main_ingest_failed_retryable(tmp_path, monkeypatch):
 
     monkeypatch.setattr(api_client, "ingest_upload", fake_ingest_ok)
     monkeypatch.setattr(api_client, "ask_question",
-                        lambda q: (True, {"artifacts": {"answer": "1"}, "meta": {}}))
+                        lambda q, dataset=None: (True, {"artifacts": {"answer": "1"}, "meta": {}}))
     monkeypatch.setattr(db_gold, "run_gold", lambda db, sql: {"error": None, "rows": []})
     results = run_eval.main()
     assert results[0]["ok"] is True and results[0]["questions"][0]["ask"]["ok"] is True
