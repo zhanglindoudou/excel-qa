@@ -2297,6 +2297,59 @@ def _p4_notin_inner(question, sql, spec_content):
     return None
 
 
+def _p5_extreme_singular_limit(question, sql, spec_content):
+    """P5 极值单数：「哪个/哪座X最Y」单数意图 + winner 有 ORDER BY 但无 LIMIT →
+    追加 LIMIT 1。复数（哪些/前N/排名）与已有 LIMIT 不触发，避免误伤排名题。"""
+    if not spec_content:
+        return None
+    q = question or ""
+    body = (sql or "").strip().rstrip(";").strip()
+    # 单数疑问词：哪个/哪一个/哪座/哪位/哪条（不含「哪些」复数）
+    if not re.search(r"哪(?:个|一|座|位|条|种)\b", q) and "哪个" not in q \
+            and not re.search(r"哪[个一座位条种]", q):
+        return None
+    if re.search(r"哪些|前\s*\d|排名|排行|top\s*\d", q, flags=re.I):
+        return None
+    if not _extreme_direction(q):
+        return None
+    if re.search(r"\bLIMIT\b", body, flags=re.I):
+        return None
+    idx = _top_level_index(body, r"ORDER\s+BY\b")
+    if idx < 0:
+        return None
+    # 仅当 ORDER BY 是最后一个子句（其后无 LIMIT/OFFSET）时安全追加
+    tail = body[idx:]
+    if re.search(r"\bLIMIT\b|\bOFFSET\b", tail, flags=re.I):
+        return None
+    return ("extreme_limit", body + " LIMIT 1")
+
+
+def _p6_double_negation_direction(question, sql, spec_content):
+    """P6 双重否定方向：「不属于…不到/不足/少于N…」= NOT IN(HAVING COUNT(*) < N)。
+    winner 内层若写成 >= / > 的反向，纠正为严格 < 。仅当问题含明确双重否定形态
+    （外层否定词 + 内层「不到/不足/少于」计数阈值）且内层是 HAVING COUNT 比较时触发。"""
+    if not spec_content:
+        return None
+    q = question or ""
+    # 外层否定 + 内层严格小于阈值词
+    if not re.search(r"不属于|不在|除.{0,8}外|以外|之外", q):
+        return None
+    if not re.search(r"不到|不足|少于|不及", q):
+        return None
+    inner = _notin_inner_text(sql)
+    if not inner:
+        return None
+    m = re.search(r"HAVING\s+COUNT\s*\(\s*\*\s*\)\s*(?P<op>>=|>|<=|<|=)\s*(?P<n>\d+)",
+                  inner, flags=re.I)
+    if not m or m.group("op") not in (">=", ">"):
+        return None
+    fixed_inner = inner[:m.start("op")] + "<" + inner[m.end("op"):]
+    new_sql = sql.replace(inner, fixed_inner)
+    if new_sql != sql:
+        return ("double_negation", new_sql)
+    return None
+
+
 def _deterministic_sql_fix(question, sql, spec_content=None):
     """winner SQL 确定性纠错：仅通用化原则规则（P1..P4），全部读 spec 建表画像。
 
@@ -2309,7 +2362,8 @@ def _deterministic_sql_fix(question, sql, spec_content=None):
     返回 (规则名, 新 SQL)；未命中返回 None。调用方负责重执，重执失败保留原 winner。
     """
     if spec_content:
-        for _rule in (_p1_caliber, _p2_tiebreak, _p3_invest_unit, _p4_notin_inner):
+        for _rule in (_p1_caliber, _p2_tiebreak, _p3_invest_unit, _p4_notin_inner,
+                     _p5_extreme_singular_limit, _p6_double_negation_direction):
             hit = _rule(question, sql, spec_content)
             if hit:
                 return hit

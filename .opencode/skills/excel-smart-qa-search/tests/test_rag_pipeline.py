@@ -3279,13 +3279,17 @@ class TestGeneralPrincipleRules:
         base = 'SELECT season, 1 AS cnt FROM "s"."didi_taxi_travel" '
         for sql in (
             base + 'WHERE season IS NOT NULL GROUP BY season ORDER BY cnt DESC LIMIT 3',
-            base + 'GROUP BY season ORDER BY cnt DESC',
             'SELECT DISTINCT season FROM "s"."didi_taxi_travel" GROUP BY season ORDER BY cnt DESC LIMIT 3',
             base + 'GROUP BY season ORDER BY cnt DESC, season COLLATE "C" DESC LIMIT 3',
             base + 'GROUP BY season ORDER BY avg(x * y) DESC LIMIT 3',
         ):
             assert rag_pipeline._deterministic_sql_fix(
                 "哪个季节的记录最多", sql, _PRINCIPLE_SPEC) is None
+        # 无 LIMIT 的「哪个…最多」现由 P5 追加 LIMIT 1（正确行为，非 P2 tiebreak）
+        r = rag_pipeline._deterministic_sql_fix(
+            "哪个季节的记录最多", base + 'GROUP BY season ORDER BY cnt DESC',
+            _PRINCIPLE_SPEC)
+        assert r and r[0] == "extreme_limit"
 
     def test_p3_unit_literal_scaled_only_for_spec_unit_columns(self):
         sql = ("SELECT e.id FROM \"s\".\"enterprise\" e "
@@ -3334,6 +3338,69 @@ class TestGeneralPrincipleRules:
                    '(SELECT city FROM "s"."park" GROUP BY city ORDER BY COUNT(*) ASC LIMIT 2)')
         assert rag_pipeline._deterministic_sql_fix(
             "不属于游乐园最少的两个城市", unknown, _PRINCIPLE_SPEC) is None
+
+
+class TestExtremeSingularLimit:
+    """P5 极值单数：问题为「哪个/哪座X最Y」单数意图 + winner 有 ORDER BY 无 LIMIT
+    → 追加 LIMIT 1。排名/前N/复数（哪些）不触发，避免误伤。"""
+
+    def test_extreme_singular_adds_limit_one(self):
+        sql = ('SELECT province, ROUND(AVG(h+u),2) AS a FROM "s"."k12" '
+               'GROUP BY province ORDER BY a DESC')
+        r = rag_pipeline._p5_extreme_singular_limit(
+            "哪个省份的假期平均最多", sql, _PRINCIPLE_SPEC)
+        assert r and r[0] == "extreme_limit"
+        assert r[1].rstrip().endswith("ORDER BY a DESC LIMIT 1")
+
+    def test_plural_not_touched(self):
+        # 「哪些省份」复数 → 不加 LIMIT
+        sql = ('SELECT province, ROUND(AVG(h+u),2) AS a FROM "s"."k12" '
+               'GROUP BY province ORDER BY a DESC')
+        assert rag_pipeline._p5_extreme_singular_limit(
+            "哪些省份的假期平均最多", sql, _PRINCIPLE_SPEC) is None
+
+    def test_existing_limit_untouched(self):
+        sql = ('SELECT province, AVG(x) AS a FROM "s"."k12" '
+               'GROUP BY province ORDER BY a DESC LIMIT 3')
+        assert rag_pipeline._p5_extreme_singular_limit(
+            "哪个省份最高", sql, _PRINCIPLE_SPEC) is None
+
+    def test_no_order_by_untouched(self):
+        sql = 'SELECT province FROM "s"."k12" GROUP BY province'
+        assert rag_pipeline._p5_extreme_singular_limit(
+            "哪个省份最高", sql, _PRINCIPLE_SPEC) is None
+
+
+class TestDoubleNegationDirection:
+    """P6 双重否定方向：「不属于不到N个的X」= NOT IN(HAVING COUNT(*) < N)。
+    winner 若把内层写成 >= / > 的反向，纠正为严格 < 。仅当问题含明确
+    「不属于…不到/不足/少于…」双重否定形态且内层是 HAVING COUNT 比较时触发。"""
+
+    def test_double_negation_flips_ge_to_lt(self):
+        sql = ('SELECT name FROM "s"."scenic_spot" WHERE city NOT IN '
+               '(SELECT city FROM "s"."scenic_spot" GROUP BY city '
+               'HAVING COUNT(*) >= 5)')
+        r = rag_pipeline._p6_double_negation_direction(
+            "找出不属于景区不到5个的城市，以及这些城市有哪些景区", sql, _PRINCIPLE_SPEC)
+        assert r and r[0] == "double_negation"
+        assert "HAVING COUNT(*) < 5" in r[1]
+        assert ">=" not in r[1]
+
+    def test_single_negation_not_touched(self):
+        # 「属于…不到5个」非双重否定（无 不属于/不在/除…外）→ 不动
+        sql = ('SELECT name FROM "s"."scenic_spot" WHERE city IN '
+               '(SELECT city FROM "s"."scenic_spot" GROUP BY city '
+               'HAVING COUNT(*) >= 5)')
+        assert rag_pipeline._p6_double_negation_direction(
+            "找出景区不到5个的城市", sql, _PRINCIPLE_SPEC) is None
+
+    def test_already_correct_direction_untouched(self):
+        sql = ('SELECT name FROM "s"."scenic_spot" WHERE city NOT IN '
+               '(SELECT city FROM "s"."scenic_spot" GROUP BY city '
+               'HAVING COUNT(*) < 5)')
+        assert rag_pipeline._p6_double_negation_direction(
+            "不属于景区不到5个的城市", sql, _PRINCIPLE_SPEC) is None
+
 
 
 # ============================================================
