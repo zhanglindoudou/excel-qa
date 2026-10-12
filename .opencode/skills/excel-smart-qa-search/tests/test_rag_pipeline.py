@@ -3468,3 +3468,41 @@ class TestColumnTypeInjection:
             column_types_dir="/nonexistent_zzz")
         assert "真实列清单" in prompt
         assert "a" in prompt and "b" in prompt
+
+
+class TestRatioMetricRule:
+    """O1 复活：「每〔分母单位〕平均〔分子指标〕」→ 度量列/计数列 逐行相除。
+
+    DuSQL 全量 231 例一致证实该句式可推（每个城市平均服务用户=服务用户数量/覆盖城市数、
+    每人每次骑车距离=人均骑车距离/人均骑车次数 等）。旧 prompt 只给了公式形状
+    （SUM(A/B)）却没教怎么定分子/分母，模型把名字含『人均』的现成列当最终值而漏去除数。
+    """
+
+    def _rule_seg(self):
+        # 取「逐行复合指标」到下一条 bullet 之间的规则段
+        text = rag_pipeline.SQL_SYSTEM_PROMPT
+        start = text.find("逐行复合指标")
+        assert start != -1, "缺少『逐行复合指标』规则"
+        end = text.find("\n    \"- ", start + 5)
+        return text[start:end if end != -1 else start + 800]
+
+    def test_rule_has_numerator_denominator_identification(self):
+        seg = self._rule_seg()
+        assert "分子" in seg and "分母" in seg, "规则未讲分子/分母识别"
+        assert "计数列" in seg or "计数" in seg, "规则未指出分母是计数列"
+
+    def test_rule_has_worked_examples(self):
+        """必须带具体示例，否则模型不会照做（prompt-only 教训）。"""
+        seg = self._rule_seg()
+        assert "骑车距离 / 人均骑车次数" in seg.replace(" ", "") or \
+               "人均骑车距离/人均骑车次数" in seg.replace(" ", ""), \
+               f"缺 idx15 型除法示例：{seg!r}"
+        assert "服务用户数量/覆盖城市数" in seg.replace(" ", ""), \
+               "缺『每个城市平均服务用户』示例"
+
+    def test_rule_warns_against_bare_column(self):
+        """明确警告别把含『人均/每次』的现成列当最终值。"""
+        seg = self._rule_seg()
+        assert "漏去除数" in seg or "别把" in seg, "缺『勿用裸列冒充』警告"
+
+
