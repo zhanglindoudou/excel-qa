@@ -496,7 +496,32 @@ def _render_create_sql(table):
     return sql
 
 
-def _render_database_schema(analysis2, dataset_name, cleaning_rules, hierarchy=None):
+def _coerce_unit_numeric(tables, field_annotations):
+    """unit-normalize-consistency：把「可折算单位」(%/万/亿) 的列强制建为 DECIMAL。
+
+    不依赖 LLM draft 是否给出数值类型——只要 parse 画像判定该列统一单位为 %/万/亿，
+    就在建表前把字段类型改为 DECIMAL，使库里存标准绝对数值（配合 load_to_db._adapt_value
+    的入库折算），保证存储/说明书/查询三处口径一致、下游裸列数值比较正确。
+    非折算单位（度/天/米…）不动，维持原剥皮处理。主键/标识列跳过（不当数值）。
+    """
+    foldable_units = ("%", "万", "亿")   # 单位含这些关键字即视为可折算（覆盖 '万元'/'亿元'）
+    for t in tables:
+        for c in t.get("columns", []):
+            fd = field_annotations.get(c.get("字段名")) or {}
+            unit = (fd.get("数值单位") or "").strip()
+            if not any(k in unit for k in foldable_units):
+                continue
+            if c.get("主键") or c.get("业务角色") == "identifier":
+                continue
+            cur = str(c.get("字段类型") or "")
+            if not cur.upper().startswith(("DECIMAL", "NUMERIC", "INT", "FLOAT", "DOUBLE")):
+                c["字段类型"] = "DECIMAL"
+                c.setdefault("精度", 20)
+                c.setdefault("标度", 4)
+
+
+def _render_database_schema(analysis2, dataset_name, cleaning_rules, hierarchy=None,
+                           field_annotations=None):
     """database_schema.json：建表定义 + 源列↔库字段↔类型/单位/清洗映射。
 
     hierarchy: 可选层级段（结构描述 hierarchy 段裁剪：seq_col/sheet/两表名/rows/sum_check），
@@ -505,6 +530,9 @@ def _render_database_schema(analysis2, dataset_name, cleaning_rules, hierarchy=N
     tables = []
     warnings = []
     index_sql = []
+    if field_annotations:
+        _coerce_unit_numeric(analysis2["数据库schema与入库材料"]["tables"],
+                             field_annotations)
     for t in analysis2["数据库schema与入库材料"]["tables"]:
         sql, extras = _render_create_sql_with_warnings(t)
         for e in extras:
@@ -641,7 +669,8 @@ def render(structure, analysis1, analysis2, output_dir, name, dataset_name=None)
         # 被下方派生标记注入与 assets dict 多处消费，单守卫覆盖全部消费点
         cleaning_rules = _cleaning_rules_map(analysis2)
         schema = _render_database_schema(analysis2, display_name, cleaning_rules,
-                                         hierarchy=hierarchy)
+                                         hierarchy=hierarchy,
+                                         field_annotations=field_annotations)
         # 派生标记注入：层级表列的「派生」键只存在于结构描述草案（分析2 模板无此键，
         # LLM 输出不带），load_postgres 靠它识别 id/level/parent/path 派生列——
         # 渲染产物必须从草案补齐，否则装载时「层级表未知列」（生产实测）。

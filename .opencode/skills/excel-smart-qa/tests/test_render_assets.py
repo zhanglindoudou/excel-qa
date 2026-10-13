@@ -908,3 +908,43 @@ def test_render_metric_unit_in_spec(tmp_path):
     render_assets.render(_structure(), _analysis1(), a2, str(out), "数据集A")
     md = (out / "数据集A" / "database-spec.md").read_text(encoding="utf-8")
     assert "单位：万吨" in md
+
+
+def test_coerce_unit_numeric_percent_wan_yi():
+    """T3: 可折算单位(%/万/亿)列在建表前强制 DECIMAL，不依赖 LLM draft 类型。"""
+    from scripts.render_assets import _coerce_unit_numeric
+    tables = [{"表名": "t", "columns": [
+        {"字段名": "revenue_ratio", "字段类型": "VARCHAR", "业务角色": "measure"},
+        {"字段名": "registered_capital", "字段类型": "VARCHAR", "业务角色": "measure"},
+        {"字段名": "temperature", "字段类型": "VARCHAR", "业务角色": "measure"},
+        {"字段名": "brand_id", "字段类型": "VARCHAR", "业务角色": "identifier", "主键": True},
+    ]}]
+    fa = {
+        "revenue_ratio": {"数值单位": "%"},
+        "registered_capital": {"数值单位": "万元"},   # 含"万"子串? 需精确匹配
+        "temperature": {"数值单位": "度"},
+        "brand_id": {"数值单位": None},
+    }
+    _coerce_unit_numeric(tables, fa)
+    cols = {c["字段名"]: c for c in tables[0]["columns"]}
+    assert cols["revenue_ratio"]["字段类型"] == "DECIMAL"      # % → DECIMAL
+    assert cols["temperature"]["字段类型"] == "VARCHAR"        # 度 → 不动
+    assert cols["brand_id"]["字段类型"] == "VARCHAR"           # identifier → 跳过
+
+
+def test_coerce_unit_numeric_exact_unit_match():
+    """单位含 万/亿/% 即折算（覆盖 '万元'/'亿元'）；非折算单位不动。"""
+    from scripts.render_assets import _coerce_unit_numeric
+    tables = [{"表名": "t", "columns": [
+        {"字段名": "cap", "字段类型": "VARCHAR", "业务角色": "measure"},
+        {"字段名": "rev", "字段类型": "VARCHAR", "业务角色": "measure"},
+        {"字段名": "deg", "字段类型": "VARCHAR", "业务角色": "measure"},
+    ]}]
+    fa = {"cap": {"数值单位": "万元"}, "rev": {"数值单位": "亿元"},
+          "deg": {"数值单位": "度"}}
+    _coerce_unit_numeric(tables, fa)
+    cols = {c["字段名"]: c for c in tables[0]["columns"]}
+    assert cols["cap"]["字段类型"] == "DECIMAL"   # 万元 → 折算
+    assert cols["rev"]["字段类型"] == "DECIMAL"   # 亿元 → 折算
+    assert cols["deg"]["字段类型"] == "VARCHAR"   # 度 → 不折算
+
