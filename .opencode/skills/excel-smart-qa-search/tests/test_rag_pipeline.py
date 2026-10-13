@@ -3402,6 +3402,51 @@ class TestDoubleNegationDirection:
             "不属于景区不到5个的城市", sql, _PRINCIPLE_SPEC) is None
 
 
+class TestCastUnitScale:
+    """P7 带单位列被 CAST 剥皮后与未换算字面量比较 → 按问题单位换算右值。
+
+    场景：spec 声明 investment_amount 单位 万/亿，LLM 生成
+    `CAST(REGEXP_REPLACE(investment_amount,...)) <= 1000`（把"1000万"剥成 1000），
+    但问题说「1000万」应为 1e7。纠正字面量为换算后的数值。"""
+
+    _UNIT_SPEC = """## 字段说明与用户说法映射
+| 表名 Table | 字段名 Field | 字段说明 Description | 用户说法 User Terms | 单位 Unit |
+|---|---|---|---|---|
+| investment_company | investment_amount | 投资金额 | 融资额、投资额 | 万/亿（元） |
+"""
+
+    def test_cast_stripped_literal_scaled(self):
+        sql = ('SELECT e.name FROM "s"."investment_company" ic '
+               "WHERE CAST(REGEXP_REPLACE(ic.investment_amount, '[^0-9.\\-]', '', 'g') "
+               "AS NUMERIC) <= 1000")
+        r = rag_pipeline._p7_cast_unit_scale(
+            "在投资公司的融资额最多1000万时给出企业", sql, self._UNIT_SPEC)
+        assert r and r[0] == "cast_unit"
+        assert "<= 10000000" in r[1]
+        assert "<= 1000 " not in r[1] and not r[1].rstrip().endswith("<= 1000")
+
+    def test_non_unit_column_untouched(self):
+        sql = ('SELECT x FROM "s"."other" '
+               "WHERE CAST(REGEXP_REPLACE(x, '[^0-9.\\-]', '', 'g') AS NUMERIC) <= 1000")
+        assert rag_pipeline._p7_cast_unit_scale(
+            "数量不超过1000万", sql, self._UNIT_SPEC) is None
+
+    def test_question_without_unit_untouched(self):
+        sql = ('SELECT x FROM "s"."investment_company" ic '
+               "WHERE CAST(REGEXP_REPLACE(ic.investment_amount, '[^0-9.\\-]', '', 'g') "
+               "AS NUMERIC) <= 1000")
+        assert rag_pipeline._p7_cast_unit_scale(
+            "融资额不超过1000", sql, self._UNIT_SPEC) is None
+
+    def test_already_scaled_literal_untouched(self):
+        # 字面量已 >= 换算值（已是统一数值）→ 不动
+        sql = ('SELECT x FROM "s"."investment_company" ic '
+               "WHERE CAST(REGEXP_REPLACE(ic.investment_amount, '[^0-9.\\-]', '', 'g') "
+               "AS NUMERIC) <= 10000000")
+        assert rag_pipeline._p7_cast_unit_scale(
+            "融资额最多1000万", sql, self._UNIT_SPEC) is None
+
+
 
 # ============================================================
 # 比较词→算子映射：唯一性 + DuSQL 惯例对齐（A 类修复守护）

@@ -2350,6 +2350,44 @@ def _p6_double_negation_direction(question, sql, spec_content):
     return None
 
 
+def _p7_cast_unit_scale(question, sql, spec_content):
+    """P7 带单位列被 CAST 剥皮后与未换算字面量比较 → 按问题单位换算右值。
+
+    LLM 常把「1000万」剥成裸数 1000 写进 CAST(...) <= 1000，丢失了 万=1e4 的换算。
+    gate：spec 声明该列为 万/亿 单位 + 问题含明确「数字+万/亿」阈值 + SQL 形如
+    CAST(REGEXP_REPLACE(该列,...)) <op> 裸小整数（明显小于换算值）。命中则把字面量
+    替换为问题阈值换算后的统一数值。仅处理单一带单位列、单一阈值的情形，避免歧义误伤。
+    """
+    units = _spec_field_units(spec_content)
+    if not units:
+        return None
+    q = question or ""
+    # 问题里的显式阈值（取第一个 数字+万/亿）
+    tm = re.search(r"(\d+(?:\.\d+)?)\s*([万亿])", q)
+    if not tm:
+        return None
+    scale = _UNIT_SCALE.get(tm.group(2))
+    if not scale:
+        return None
+    target = int(float(tm.group(1)) * scale)
+    # CAST(REGEXP_REPLACE(<alias.col>, ...) AS NUMERIC) <op> <bare number>
+    pat = re.compile(
+        r"CAST\s*\(\s*REGEXP_REPLACE\s*\(\s*(?P<col>[A-Za-z_][\w.]*)"
+        r"[^)]*\)\s*AS\s+NUMERIC\s*\)\s*(?P<op><=|>=|<>|!=|<|>|=)\s*(?P<num>\d+(?:\.\d+)?)",
+        flags=re.I)
+    for m in pat.finditer(sql or ""):
+        col = m.group("col").split(".")[-1].strip('"').lower()
+        unit = units.get(col, "")
+        if "万" not in unit and "亿" not in unit:
+            continue
+        cur = float(m.group("num"))
+        # 仅当字面量明显未换算（远小于目标统一值）才改写；已换算的不碰
+        if cur >= target:
+            continue
+        return ("cast_unit", f"{sql[:m.start('num')]}{target}{sql[m.end('num'):]}")
+    return None
+
+
 def _deterministic_sql_fix(question, sql, spec_content=None):
     """winner SQL 确定性纠错：仅通用化原则规则（P1..P4），全部读 spec 建表画像。
 
@@ -2363,7 +2401,8 @@ def _deterministic_sql_fix(question, sql, spec_content=None):
     """
     if spec_content:
         for _rule in (_p1_caliber, _p2_tiebreak, _p3_invest_unit, _p4_notin_inner,
-                     _p5_extreme_singular_limit, _p6_double_negation_direction):
+                     _p5_extreme_singular_limit, _p6_double_negation_direction,
+                     _p7_cast_unit_scale):
             hit = _rule(question, sql, spec_content)
             if hit:
                 return hit
