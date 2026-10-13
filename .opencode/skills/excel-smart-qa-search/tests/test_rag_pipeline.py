@@ -3666,3 +3666,42 @@ class TestP8NormalizedUnitThreshold:
         sql = "SELECT name FROM scenic_spot WHERE area > 1000000"
         r = rag_pipeline._p8_normalized_unit_threshold("占地面积大于100万平方米的景区有哪些？", sql, self._spec())
         assert r is None
+
+    # ---- 百分比阈值（#12 elderly_ratio 场景）----
+    def _pct_spec(self):
+        return """## 字段说明与用户说法映射
+| 表名 | 字段名 | 字段说明 | 用户说法 | 单位 |
+| city | elderly_ratio | 本列已统一折算为0~1小数基准，禁止CAST剥皮 | 老年人口占比 | % |
+"""
+
+    def test_fixes_unconverted_percent_threshold(self):
+        # 库存0~1小数, 问题'大于30%', SQL错写 >30 → 应改成 >0.3
+        sql = "SELECT city_name FROM city WHERE elderly_ratio > 30"
+        r = rag_pipeline._p8_normalized_unit_threshold(
+            "哪些城市老年人口占比大于30%", sql, self._pct_spec())
+        assert r is not None
+        assert "elderly_ratio > 0.3" in r[1]
+
+    def test_leaves_already_converted_percent(self):
+        sql = "SELECT city_name FROM city WHERE elderly_ratio > 0.3"
+        r = rag_pipeline._p8_normalized_unit_threshold(
+            "哪些城市老年人口占比大于30%", sql, self._pct_spec())
+        assert r is None  # 已是0~1小数, 不碰
+
+    def test_percent_le_threshold(self):
+        # <= 10% → <= 0.1
+        sql = "SELECT x FROM t WHERE profit_ratio <= 10"
+        spec = """## 字段说明与用户说法映射
+| 表名 | 字段名 | 字段说明 | 用户说法 | 单位 |
+| t | profit_ratio | 折算为0~1小数 | 利润占比 | % |
+"""
+        r = rag_pipeline._p8_normalized_unit_threshold("利润占比不超过10%", sql, spec)
+        assert r is not None
+        assert "profit_ratio <= 0.1" in r[1]
+
+    def test_percent_below_one_not_touched(self):
+        # SQL裸值已是0~1(如 0.5), 不应被当成"未换算"再除
+        sql = "SELECT x FROM t WHERE elderly_ratio > 0.5"
+        r = rag_pipeline._p8_normalized_unit_threshold(
+            "老年人口占比大于50%", sql, self._pct_spec())
+        assert r is None

@@ -2418,11 +2418,43 @@ def _p8_normalized_unit_threshold(question, sql, spec_content):
     非基准单位+数字阈值、SQL 里该列比较的字面量恰等于问题原始数字(明显未按基准放大)，
     则按 (问题单位→基准) 乘数改写右值。仅处理单列单阈值且字面量"看起来就是没换算"的情形，
     避免误伤已换算或不同语义的查询。
+
+    百分比分支：列声明单位为 '%'（入库折成 0~1 小数），问题写 '30%'，SQL 却写裸 `> 30`
+    （漏了 ÷100）→ 改写为 `> 0.3`。判定"未换算"的信号是 SQL 字面量 > 1（0~1 基准下不可能），
+    且与问题百分数一致。已落在 0~1 的值不碰。
     """
     units = _spec_field_units(spec_content)
     if not units:
         return None
     q = question or ""
+
+    # ---- 百分比分支：先于度量衡处理（% 不在长度/面积维度里）----
+    pct = re.search(r"(\d+(?:\.\d+)?)\s*[%％]", q)
+    if pct:
+        pct_num = float(pct.group(1))
+        target = pct_num / 100.0
+        pct_cols = []
+        for c, u in units.items():
+            s = str(u or "").strip()
+            s = re.sub(r"（[^（]*）\s*$", "", s).strip()
+            s = re.sub(r"\([^()]*\)\s*$", "", s).strip()
+            parts = [p.strip() for p in s.split("/") if p.strip()]
+            if parts and all(p in ("%", "％") for p in parts):
+                pct_cols.append(c)
+        if pct_cols:
+            col_pat = "|".join(re.escape(c) for c in pct_cols)
+            pat = re.compile(
+                r"(?P<col>\b(?:%s)\b)\s*(?P<op><=|>=|<>|!=|<|>|=)\s*(?P<num>\d+(?:\.\d+)?)" % col_pat,
+                flags=re.I)
+            for m in pat.finditer(sql or ""):
+                cur = float(m.group("num"))
+                # "未换算"信号: 字面量 > 1(0~1基准下不可能), 且恰等于问题百分数原值
+                if abs(cur - pct_num) < 1e-6 and cur > 1.0:
+                    tgt_txt = ("%g" % target)
+                    return ("norm_pct", f"{sql[:m.start('num')]}{tgt_txt}{sql[m.end('num'):]}")
+        # 百分比列存在但 SQL 已是 0~1 或不匹配 → 不碰, 也不再走度量衡分支
+        return None
+
     # 问题里的显式阈值：数字 + 已知度量衡单位
     tm = re.search(r"(\d+(?:\.\d+)?)\s*(千米|公里|km|米|公顷|平方千米|平方公里|万平方米|万亩|亩)", q)
     if not tm:
