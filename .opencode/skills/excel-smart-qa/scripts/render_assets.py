@@ -198,32 +198,35 @@ def _field_annotation(fd):
     """
     unit = fd.get("数值单位")
     if unit:
+        from scripts.unit_norm import base_unit_hint, declared_unit_is_uniformly_foldable
+        # 折算列判定以「声明单位是否统一可折」为准，不依赖 draft 的 _入库类型
+        # （load 阶段会把这类列强制提升为 DECIMAL，render 早于 load，故不能看 draft 类型）。
+        hint = base_unit_hint(unit) if declared_unit_is_uniformly_foldable(unit) else None
         ddl = str(fd.get("_入库类型") or "").upper()
         is_numeric_ddl = any(ddl.startswith(p) for p in
                             ("DECIMAL", "NUMERIC", "INT", "FLOAT", "DOUBLE"))
         vals = [str(v) for v in (fd.get("枚举值") or [])][:5]
         val_txt = "、".join(vals) if vals else f"数字+{unit}"
+        if hint:
+            return (
+                f"（带单位数值列：源值形如'{val_txt}'，本列在库中已统一折算为"
+                f"**{hint}**基准（数值存储），查询时对裸列直接做数值比较/聚合，禁止 CAST/"
+                f"REGEXP_REPLACE 剥皮。若问题用其它单位表述阈值，须先换算到{hint}"
+                "再写入 SQL 字面量）"
+            )
         if is_numeric_ddl:
-            from scripts.unit_norm import base_unit_hint
-            hint = base_unit_hint(unit)
-            if hint:
-                return (
-                    f"（带单位数值列：源值形如'{val_txt}'，本列在库中已统一折算为"
-                    f"**{hint}**基准（{ddl}）。查询时对裸列直接做数值比较/聚合，禁止 CAST/"
-                    f"REGEXP_REPLACE 剥皮。若问题用其它单位表述阈值，须先换算到{hint}"
-                    "再写入 SQL 字面量）"
-                )
             return (
                 f"（带单位数值列：源值形如'{val_txt}'，本列在库中已按数值存储"
                 f"（{ddl}），单位已在入库时剥离，数值比较/聚合直接使用裸列，"
                 "禁止 CAST/REGEXP_REPLACE 包装）"
             )
-
         return (
             f"（带单位数值列：值形如'{val_txt}'，数值比较/聚合前必须用 "
             "CAST(REGEXP_REPLACE(列名, '[^0-9.\\-]', '', 'g') AS NUMERIC) "
             "剥离单位后再比较/聚合）"
         )
+
+
     judgement = fd.get("枚举判定")
     if judgement == "enum":
         values = [str(v) for v in (fd.get("枚举值") or [])]
