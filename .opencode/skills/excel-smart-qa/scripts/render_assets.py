@@ -322,9 +322,13 @@ def _render_database_spec_md(analysis2, enum_map=None, totals=None, annotations=
         from scripts.unit_norm import base_unit_hint, declared_unit_is_uniformly_foldable
         _hint = base_unit_hint(f.get("单位")) if declared_unit_is_uniformly_foldable(f.get("单位")) else None
         if _hint:
-            desc = re.sub(r"[（(][^（()）]*?(?:剥离|CAST|REGEXP_REPLACE)[^（()）]*?[)）]", "", desc).strip()
+            # 剔除 LLM 描述里整段「带单位数值列…剥离单位…CAST/REGEXP_REPLACE…」旧口径。
+            # 该旧口径对已折算数值列是错的，会误导 SQL 生成；用非贪婪匹配吃掉含剥皮关键字的片段。
+            desc = re.sub(r"带单位数值列[：:].*?(?:剥(离|除)[^。]*?|CAST\([^)]*\)[^。]*?)(?:。）|。|$)", "", desc).strip()
+            desc = re.sub(r"[，,]\s*$", "", desc).strip()
             desc += (f"（本列在库中已统一折算为{_hint}基准，查询直接对裸列做数值比较/聚合，"
                     f"禁止 CAST/REGEXP_REPLACE 剥皮；若问题用其它单位表述阈值，须先换算到{_hint}再写入 SQL 字面量）")
+
         fd = (annotations or {}).get(f["字段名"], _NO_FIELD)
 
         if fd is _NO_FIELD:
