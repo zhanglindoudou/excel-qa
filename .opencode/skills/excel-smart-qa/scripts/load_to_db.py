@@ -614,6 +614,38 @@ def _promote_column_type(create_sql, col_name, new_type="DECIMAL(24,4)"):
     return pattern.sub(lambda m: f'{m.group(1)} {new_type}', create_sql, count=1)
 
 
+def _widen_varchar_columns(create_sql, field_order, batches):
+    """按实际数据最大长度加宽过窄的 VARCHAR 列，防 'value too long' 整表入库中止。
+
+    LLM 在分析2 里声明的 VARCHAR 长度可能小于真实值长（如 id 'item_software_4_43'
+    长 18 却声明 VARCHAR(16)）。载入前扫描各列实际字符串最大长度，若超过声明则把该列
+    改写为足够宽的长度。仅处理显式 VARCHAR(n) 且 n < 实际最大长度的列；非字符串值
+    （None/int/float）不参与长度计算；未超者原样保留。
+    """
+    # 每列实际最大字符串长度
+    max_len = {}
+    for idx, fname in enumerate(field_order):
+        m = 0
+        for row in batches:
+            if idx < len(row) and isinstance(row[idx], str):
+                m = max(m, len(row[idx]))
+        if m > 0:
+            max_len[fname] = m
+    if not max_len:
+        return create_sql
+    out = create_sql
+    for fname, actual in max_len.items():
+        esc = re.escape(fname)
+        col_pat = re.compile(r'("' + esc + r'"\s+VARCHAR\s*\(\s*(\d+)\s*\))', re.IGNORECASE)
+        mo = col_pat.search(out)
+        if not mo:
+            continue
+        declared = int(mo.group(2))
+        if actual > declared:
+            out = col_pat.sub(f'"{fname}" VARCHAR({actual})', out, count=1)
+    return out
+
+
 def _strip_column_constraint(create_sql, col_name):
     """从 CREATE TABLE 语句中移除指定列的列级 PRIMARY KEY / UNIQUE 约束。
 
@@ -772,6 +804,9 @@ def load_postgres(schema_path, excel_path, dataset, params, dataset_name=None):
                                 ftype = "DECIMAL"
                             adapted.append(_adapt_value(val, fname, ftype))
                         batches.append(adapted)
+
+            # VARCHAR 加宽：实际值超过 LLM 声明长度时按真实长度放宽（防 value too long 中止）
+            create_sql = _widen_varchar_columns(create_sql, field_order, batches)
 
             # 约束降级：主键/UNIQUE 列数据不唯一时回退（防 duplicate key 整批中止）
             create_sql = _demote_nonunique_constraints(

@@ -614,6 +614,43 @@ def test_adapt_value_unit_suffixed_numeric():
     assert load_to_db._adapt_value(42, "n", "INT") == 42
 
 
+def test_widen_varchar_when_data_exceeds_declared_length():
+    """打车软件 bug: LLM 声明 VARCHAR(16) 但 id 值 'item_software_4_43' 长 18 →
+    PG 报 'value too long for type character varying(16)' 整表入库失败。
+    载入前按实际最大长度把过窄的 VARCHAR 列加宽，防溢出中止。"""
+    create_sql = ('CREATE TABLE t (\n'
+                 '  "词条id" VARCHAR(16),\n'
+                 '  "名称" VARCHAR(50)\n);')
+    field_order = ["词条id", "名称"]
+    batches = [
+        ["item_software_4_43", "短"],   # 18 chars > 16
+        ["item_software_4_36", "也短"],
+    ]
+    out = load_to_db._widen_varchar_columns(create_sql, field_order, batches)
+    # 词条id 应被加宽到 >=18（不再 VARCHAR(16)）
+    assert "VARCHAR(16)" not in out
+    import re
+    m = re.search(r'"词条id"\s+VARCHAR\((\d+)\)', out)
+    assert m and int(m.group(1)) >= 18
+    # 名称列未超其声明长度(50)，保持原样
+    m2 = re.search(r'"名称"\s+VARCHAR\((\d+)\)', out)
+    assert m2 and m2.group(1) == "50"
+
+
+def test_widen_varchar_no_change_when_within_limit():
+    """所有值都在声明长度内时不改 DDL。"""
+    create_sql = 'CREATE TABLE t ("a" VARCHAR(32));'
+    out = load_to_db._widen_varchar_columns(create_sql, ["a"], [["short"], ["ok"]])
+    assert out == create_sql
+
+
+def test_widen_varchar_nonstring_values_ignored():
+    """非字符串值（None/int）不参与长度计算，不会误加宽。"""
+    create_sql = 'CREATE TABLE t ("a" VARCHAR(8));'
+    out = load_to_db._widen_varchar_columns(create_sql, ["a"], [[None], [123]])
+    assert out == create_sql
+
+
 def test_adapt_value_unit_normalize_percent_wan_yi():
     """T1: %/万/亿 带单位值在写入数值列时折算为标准绝对口径。
 
