@@ -437,7 +437,23 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                                             "tables": rag_pipeline.extract_table_names(sql)})
                     return
             store.update(task_id, stage="summarizing")
+            # 确定性纠错最终闸：regenerate_* 产出的 SQL 未经 P1-P8，此处统一再过一遍，
+            # 命中且可执行则替换（覆盖候选/重试/再生所有路径的单位阈值等错误）。
+            _fix = rag_pipeline._deterministic_sql_fix(rewritten, sql, spec)
+            if _fix:
+                _rule, _fixed = _fix
+                try:
+                    _fc, _fr = rag_pipeline.execute_query(
+                        _fixed, task_id, pg_params, tables=all_tables, schema=schema)
+                    logger.info("ask_service 最终确定性纠错 %s 生效: %s => %s",
+                                _rule, sql[:80].replace("\n", " "),
+                                _fixed[:80].replace("\n", " "))
+                    sql, columns, rows = _fixed, _fc, _fr
+                except Exception as _e:
+                    logger.warning("ask_service 最终确定性纠错 %s 重执失败保留原SQL: %s",
+                                   _rule, str(_e)[:120])
             answer = rag_pipeline.summarize_answer(rewritten, best, columns, rows, sql, task_id, llm_cfg)
+
             logger.info("问答完成 task=%s answer=%s", task_id, answer[:100].replace("\n", " "))
             _meta = dict(candidate_meta)
             if retried:
