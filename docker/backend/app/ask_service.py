@@ -342,6 +342,21 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                     max_rows=settings.max_query_rows)
                 sql = cand["sql"]
                 columns, rows = cand["columns"], cand["rows"]
+                # 确定性纠错：候选产出后立即过一遍（P1-P8），命中且可执行则替换。
+                _fix = rag_pipeline._deterministic_sql_fix(rewritten, sql, spec)
+                if _fix:
+                    _rule, _fixed = _fix
+                    try:
+                        _fc, _fr = rag_pipeline.execute_query(
+                            _fixed, task_id, pg_params, tables=all_tables,
+                            schema=schema, max_rows=settings.max_query_rows)
+                        logger.info("候选后确定性纠错 %s 生效: %s => %s",
+                                    _rule, sql[:70].replace("\n", " "),
+                                    _fixed[:70].replace("\n", " "))
+                        sql, columns, rows = _fixed, _fc, _fr
+                    except Exception as _e:
+                        logger.warning("候选后确定性纠错 %s 重执失败保留原SQL: %s",
+                                       _rule, str(_e)[:120])
                 candidate_meta = {"sql_candidates": cand["candidates"],
                                   "difficulty": cand["difficulty"],
                                   "sql_judge": cand["judge"]}
@@ -378,6 +393,17 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                                 sql2, task_id, pg_params, tables=all_tables,
                                 schema=schema, max_rows=settings.max_query_rows)
                             sql = sql2
+                            # 重生后同样过确定性纠错
+                            _fix = rag_pipeline._deterministic_sql_fix(rewritten, sql, spec)
+                            if _fix:
+                                _rule, _fixed = _fix
+                                try:
+                                    _fc, _fr = rag_pipeline.execute_query(
+                                        _fixed, task_id, pg_params, tables=all_tables,
+                                        schema=schema, max_rows=settings.max_query_rows)
+                                    sql, columns, rows = _fixed, _fc, _fr
+                                except Exception:
+                                    pass
                             logger.info("执行失败重试成功 rows=%s", len(rows))
                             store.update(task_id, stage="summarizing")
                             answer = rag_pipeline.summarize_answer(
