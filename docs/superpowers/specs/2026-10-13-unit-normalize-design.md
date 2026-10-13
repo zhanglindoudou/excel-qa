@@ -7,21 +7,38 @@ date: 2026-10-13
 
 # 带单位数值列入库标准化 深度设计
 
+## 关键前提修正（2026-10-13 复核）
+
+复核发现：gold sqlite 与生产 PG **都把 `'5000万'`/`'10%'` 存成文本(VARCHAR)**。gold SQL
+`注册资本 >= 100000000` 在 sqlite 里因「TEXT 类型 rank 高于 INTEGER，任何文本恒 > 任何数字」
+而让所有行命中——**gold 的金额阈值比较是 sqlite 类型副作用，不是真数值计算**。因此
+"对齐 gold 的字面口径"是错误目标；正确目标是**真实业务语义准确性**：把值折算成标准可计算
+数值后做真正的数值比较，让系统本身正确，不以复现 gold 怪癖为准。
+
+现状三处不一致的真实病灶：生产 PG 把 `%`/万/亿 列建成 `character varying` 存原文本，
+查询层按 spec「带单位数值列」三分法走 `CAST(REGEXP_REPLACE)` 剥皮 → `'10%'`→10、
+`'5000万'`→5000（保留原量级），与问题里的阈值口径错位。**根治 = 入库就把这些列建成数值并折算，
+使存储/说明书/查询三者统一在标准绝对口径。**
+
 ## 实现方案
 
-### 核心决策：在写库适配层按「值内单位」就地换算，不做跨文件画像透传
+### 核心决策：入库把带单位列建成 NUMERIC 并折算到标准绝对口径，四处协同
+
 
 关键事实（代码核实）：Excel 原始值 `'10%'`/`'5000万'`/`'288亿'` 经 `_read_table_rows` 原样流入 `load_to_db._adapt_value(val, fname, ftype)`（load_to_db.py:702）。该函数已对 DECIMAL/NUMERIC/INT 列用 `_LEADING_NUMBER` 提取前导数字（`'10万'`→10.0），但**未乘单位量级**。
 
 因此归一化的最小落点 = 扩展 `_adapt_value`：识别值字符串自带的单位后缀，按映射换算后再返回。单位就在值里，无需把 parse 画像的 `数值单位` 透传到 load 层，避免脆弱跨模块耦合。
 
-**单位→scale 映射**（与 gold 绝对口径对齐）：
+**单位→scale 映射**（标准绝对口径，非复现 gold 怪癖）：
 ```
 UNIT_SCALE_ON_LOAD = { '%': 0.01, '万': 1e4, '亿': 1e8 }   # %÷100, 万×1e4, 亿×1e8
 ```
 仅这三类触发；其它后缀（天/米/度…）保持现有"提前导数字不缩放"行为不变。
 
-### 改动点 1：load_to_db._adapt_value（主）
+### 改动点 0：AI 分析 prompt 类型判定（根因）
+`database_schema.json` 现把 `registered_capital`/`revenue_ratio` 建成 `VARCHAR` + 「剥皮 CAST」说明，是整条链的源头错误。改分析 prompt：对 `%`/万/亿 带单位列输出字段类型 `NUMERIC`，说明改为「已折算标准数值（比例 0~1 / 金额绝对元），直接数值比较，禁止 CAST/REGEXP_REPLACE」。这是让下游三处自动对齐的关键开关。
+
+### 改动点 1：load_to_db._adapt_value（主换算落点）
 - 新增正则 `_TRAILING_UNIT = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*(%|万|亿)\s*$")`。
 - 当 `field_type` 为 DECIMAL/NUMERIC/INT 且值匹配 trailing-unit 且单位 ∈ UNIT_SCALE_ON_LOAD：返回 `num * scale`（NUMERIC 保留小数；INT 列若换算非整则仍走 float→int 截断，或改判列为 NUMERIC，见边界）。
 - 无法解析出数字 → None（沿用现状）。
