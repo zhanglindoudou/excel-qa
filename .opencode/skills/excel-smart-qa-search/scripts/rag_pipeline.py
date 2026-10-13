@@ -2398,7 +2398,12 @@ def _deterministic_sql_fix(question, sql, spec_content=None):
     解析，spec_content 为 None 或缺节时一律 no-op。
 
     返回 (规则名, 新 SQL)；未命中返回 None。调用方负责重执，重执失败保留原 winner。
+
+    QA_DETERMINISTIC_FIX=0 时整体 no-op（用于 A/B 消融实验：量化确定性纠错层对任意
+    数据集的贡献，验证其通用性而非过拟合）。默认开启。
     """
+    if _os.environ.get("QA_DETERMINISTIC_FIX", "1") != "1":
+        return None
     if spec_content:
         for _rule in (_p1_caliber, _p2_tiebreak, _p3_invest_unit, _p4_notin_inner,
                      _p5_extreme_singular_limit, _p6_double_negation_direction,
