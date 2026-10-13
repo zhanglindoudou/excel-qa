@@ -134,3 +134,13 @@ def test_uniformly_foldable_composite_same_dimension():
     assert f("万") is True
     assert f("个") is False
     assert f("") is False
+
+
+def test_fold_fuzzy_quantity_infix():
+    """模糊量词 '多'/'余' 折算前剔除，按整数量级处理。"""
+    assert fold_value("1000多亩") == pytest.approx(666666.7, rel=1e-4)  # 1000亩
+    assert fold_value("600余亩") == pytest.approx(400000.0, rel=1e-4)   # 600亩
+    assert fold_value("3万多") == 30000.0          # 剔模糊量词后 '3万'
+    # 无前置数字的纯量级串（'万余平方米'）不折——避免臆造数值，保持原样更安全
+    assert fold_value("万余平方米") is None
+

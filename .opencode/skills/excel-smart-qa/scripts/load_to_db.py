@@ -600,6 +600,20 @@ def _unpivot_rows(excel_path, table_name, table_def):
     return rows, field_order, None
 
 
+def _promote_column_type(create_sql, col_name, new_type="DECIMAL(24,4)"):
+    """把 CREATE TABLE 中指定列的类型改写为 new_type（用于把可折单位 VARCHAR 列转数值）。
+
+    仅替换该列定义里的类型 token，保留 NOT NULL/PRIMARY KEY 等其它约束。未匹配返回原串。
+    """
+    esc = re.escape(col_name)
+    # 匹配 `"col" <TYPE...>`：捕获列名与其后的类型串（到逗号/约束关键字前）
+    pattern = re.compile(
+        r'("' + esc + r'")\s+[A-Za-z]+(?:\s*\([^)]*\))?',
+        re.IGNORECASE,
+    )
+    return pattern.sub(lambda m: f'{m.group(1)} {new_type}', create_sql, count=1)
+
+
 def _strip_column_constraint(create_sql, col_name):
     """从 CREATE TABLE 语句中移除指定列的列级 PRIMARY KEY / UNIQUE 约束。
 
@@ -743,11 +757,19 @@ def load_postgres(schema_path, excel_path, dataset, params, dataset_name=None):
                     field_order = [c["字段名"] for c in table["columns"]]
                     field_map = {c["源列"]: (c["字段名"], c["字段类型"]) for c in table["columns"]}
                     rows = _read_table_rows(excel_path, table_name, source_cols)
+                    # unit-normalize：整列扫描，把全部非空值都可折算的带单位列强制转数值口径。
+                    foldable = _foldable_columns(source_cols, rows)
+                    if foldable:
+                        for src in foldable:
+                            fname = field_map[src][0]
+                            create_sql = _promote_column_type(create_sql, fname)
                     batches = []
                     for r in rows:
                         adapted = []
                         for src, field, val in zip(source_cols, field_order, r):
                             fname, ftype = field_map[src]
+                            if src in foldable:
+                                ftype = "DECIMAL"
                             adapted.append(_adapt_value(val, fname, ftype))
                         batches.append(adapted)
 

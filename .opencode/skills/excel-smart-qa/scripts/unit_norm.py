@@ -46,14 +46,20 @@ _TRAILING_FOLD_UNIT = re.compile(
 )
 
 
+# 模糊量词（"多"/"余"，如 '1000多亩'/'万余平方米'）：折算前剔除，按整数量级处理。
+_FUZZY_QTY = re.compile(r"[多余]")
+
+
 def fold_value(v):
-    """若 v 是 '数字+已登记单位' 返回折算到基准后的 float，否则 None。不做开关判断。"""
+    """若 v 是 '数字+已登记单位(可含模糊量词 多/余)' 返回折算到基准后的 float，否则 None。"""
     if not isinstance(v, str):
         return None
-    m = _TRAILING_FOLD_UNIT.match(v)
+    s = _FUZZY_QTY.sub("", v.strip())
+    m = _TRAILING_FOLD_UNIT.match(s)
     if not m:
         return None
     return float(m.group(1)) * FOLDABLE_UNITS[m.group(2)]
+
 
 
 def declared_unit_is_foldable(unit):
