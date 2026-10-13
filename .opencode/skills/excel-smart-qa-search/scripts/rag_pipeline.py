@@ -1681,8 +1681,18 @@ def generate_sql(question, spec_content, task_id, llm_cfg, schema=None,
         raise
     if extra_meta:
         update_task(task_id, **{("meta__" + k): v for k, v in extra_meta.items()})
+    # 确定性纠错（P1-P8）：单候选路径同样应用，避免 LLM 单位阈值等错误直漏。
+    _fix = _deterministic_sql_fix(question, sql, spec_content)
+    if _fix:
+        _rule, _fixed = _fix
+        try:
+            execute_query(_fixed, task_id, pg_params, tables=tables, schema=schema, max_rows=1)
+            sql = _fixed
+        except Exception as exc:
+            logger.warning("generate_sql 确定性纠错 %s 重执失败保留原SQL: %s", _rule, str(exc)[:120])
     update_task(task_id, artifacts__sql=sql)
     return sql
+
 
 
 # ============================================================
