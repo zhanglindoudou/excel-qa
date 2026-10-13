@@ -317,7 +317,16 @@ def _render_database_spec_md(analysis2, enum_map=None, totals=None, annotations=
         desc_en = f.get("字段说明_en", "")
         if desc_en:
             desc += f" / {desc_en}"
+        # unit-normalize：可折算列以「已统一折算为X基准」为准，覆盖 LLM 描述里可能残留的
+        # 「需剥离单位/CAST」旧口径（该口径对已折算数值列是错的，会误导 SQL 生成）。
+        from scripts.unit_norm import base_unit_hint, declared_unit_is_uniformly_foldable
+        _hint = base_unit_hint(f.get("单位")) if declared_unit_is_uniformly_foldable(f.get("单位")) else None
+        if _hint:
+            desc = re.sub(r"[（(][^（()）]*?(?:剥离|CAST|REGEXP_REPLACE)[^（()）]*?[)）]", "", desc).strip()
+            desc += (f"（本列在库中已统一折算为{_hint}基准，查询直接对裸列做数值比较/聚合，"
+                    f"禁止 CAST/REGEXP_REPLACE 剥皮；若问题用其它单位表述阈值，须先换算到{_hint}再写入 SQL 字面量）")
         fd = (annotations or {}).get(f["字段名"], _NO_FIELD)
+
         if fd is _NO_FIELD:
             # 旧结构（fields 无「枚举判定」）兼容：沿用枚举映射注入（列名猜测兜底）
             enums = enum_map.get(f["字段名"])
