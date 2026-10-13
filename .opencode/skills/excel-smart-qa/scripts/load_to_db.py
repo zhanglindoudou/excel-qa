@@ -47,6 +47,27 @@ def _maybe_unit_scale(v):
     return fold_value(v)
 
 
+def _foldable_columns(cols, rows):
+    """整列扫描：返回「全部非空值都能被已知单位折算」的源列集合。
+
+    入库前对内存中的 rows 过一遍（rows 已整体载入，非逐格黑盒），判定哪些列是
+    「带单位但同量纲可统一」的列——例如面积列混有 平方米/公顷/万亩，只要每格都能
+    折成基准平方米，就整列转数值。含任一不可折算值的列不入选，避免脏数据误折。
+    仅统计字符串值；已是数值的列由原类型处理，无需在此判。
+    """
+    fc = set()
+    for ci in range(len(cols)):
+        vals = [r[ci] for r in rows if ci < len(r) and r[ci] is not None
+                and str(r[ci]).strip() != ""]
+        if not vals:
+            continue
+        # 只把「全是带单位字符串且全部可折」的列纳入；纯数值列交给原类型逻辑
+        all_str = all(isinstance(v, str) for v in vals)
+        if all_str and all(_maybe_unit_scale(v) is not None for v in vals):
+            fc.add(cols[ci])
+    return fc
+
+
 
 def _adapt_value(v, field_name, field_type):
     """按库字段类型适配 Excel 单元格值。
@@ -333,11 +354,17 @@ def load(schema_path, excel_path, db_path):
     field_order = [c["字段名"] for c in table["columns"]]
     excel_cols = [c["源列"] for c in table["columns"]]  # Excel 列顺序即 schema 源列顺序
 
+    # unit-normalize：整列扫描，把「全部非空值都可折算」的带单位列（如混单位的面积列）
+    # 强制按数值口径入库——即使 draft 声明为 VARCHAR，也折成基准值存 DECIMAL。
+    foldable = _foldable_columns(excel_cols, rows)
+
     inserted = 0
     for r in rows:
         adapted = []
         for src, field in zip(excel_cols, field_order):
             fname, ftype = field_map[src]
+            if src in foldable:
+                ftype = "DECIMAL"
             adapted.append(_adapt_value(r[excel_cols.index(src)], fname, ftype))
         placeholders = ",".join(["?"] * len(adapted))
         cur.execute(

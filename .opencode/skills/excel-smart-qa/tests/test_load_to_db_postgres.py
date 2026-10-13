@@ -591,12 +591,15 @@ def test_adapt_value_unit_suffixed_numeric():
     gold sqlite 无类型（'35天'→35 直接参与比较/运算），提取前导数字与
     gold 语义一致；无前导数字的串（'L360M'）仍应 None。
     """
-    # NUMERIC / DECIMAL 列：非折算单位（度/米/千米/级/倍）仍取前导数字不缩放
+    # NUMERIC / DECIMAL 列：非折算单位（度/级/倍/天/分）取前导数字不缩放
     assert load_to_db._adapt_value("30度", "t", "NUMERIC") == 30.0
     assert load_to_db._adapt_value("30度", "t", "NUMERIC(5,2)") == 30.0
-    assert load_to_db._adapt_value("500米", "d", "NUMERIC") == 500.0
-    assert load_to_db._adapt_value("3千米", "d", "NUMERIC") == 3.0
     assert load_to_db._adapt_value("7级", "w", "NUMERIC") == 7.0
+    # 度量衡长度单位现折算到「米」基准（unit-normalize-consistency）：
+    # '500米'=500、'3千米'=3000，使混单位列跨行可比。
+    assert load_to_db._adapt_value("500米", "d", "NUMERIC") == 500.0
+    assert load_to_db._adapt_value("3千米", "d", "NUMERIC") == 3000.0
+
     # INT 列：前导数字转 int
     assert load_to_db._adapt_value("35天", "days", "INT") == 35
     assert load_to_db._adapt_value("3分", "min", "INT") == 3
@@ -644,3 +647,28 @@ def test_adapt_value_unit_normalize_rollback_switch(monkeypatch):
     monkeypatch.setenv("QA_UNIT_NORMALIZE_ON_LOAD", "1")
     assert load_to_db._adapt_value("10%", "r", "NUMERIC") == 0.1
 
+
+
+def test_column_all_foldable_detection():
+    """入库前整列扫描：仅当某列全部非空值都可折算，才判定该列为可折列。"""
+    from scripts.load_to_db import _foldable_columns
+    # 面积混单位列：全部可折
+    cols = ["area", "name"]
+    rows = [
+        ("10800平方米", "A"),
+        ("188.95平方千米", "B"),
+        ("400平方米", "C"),
+        (None, "D"),   # 空值不影响判定
+    ]
+    fc = _foldable_columns(cols, rows)
+    assert "area" in fc
+    assert "name" not in fc
+
+
+def test_column_not_fully_foldable_skipped():
+    """含不可折算值的列整体不转（避免脏数据误折）。"""
+    from scripts.load_to_db import _foldable_columns
+    cols = ["area"]
+    rows = [("1000亩",), ("待定",), ("600余亩",)]
+    fc = _foldable_columns(cols, rows)
+    assert "area" not in fc

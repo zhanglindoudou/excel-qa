@@ -506,12 +506,12 @@ def _coerce_unit_numeric(tables, field_annotations):
     复合单位（亿港元/万亩…）与非折算单位（度/天/米…）不动，与值折算规则严格对齐。
     主键/标识列跳过（不当数值）。
     """
-    from scripts.unit_norm import declared_unit_is_foldable
+    from scripts.unit_norm import declared_unit_is_uniformly_foldable
     for t in tables:
         for c in t.get("columns", []):
             fd = field_annotations.get(c.get("字段名")) or {}
             unit = (fd.get("数值单位") or "").strip()
-            if not declared_unit_is_foldable(unit):
+            if not declared_unit_is_uniformly_foldable(unit):
                 continue
             if c.get("主键") or c.get("业务角色") == "identifier":
                 continue
