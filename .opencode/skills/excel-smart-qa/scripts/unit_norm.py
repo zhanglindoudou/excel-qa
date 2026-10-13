@@ -62,10 +62,32 @@ def fold_value(v):
 
 
 
+def _normalize_declared_unit(unit):
+    """归一化 spec 声明的单位串：去掉尾部括号注释与空白，便于精确匹配。
+
+    LLM 常在单位字段追加编辑性说明，如 '平方米/公顷/亩（含单位文本，需剥离）'。
+    折算判定只看核心单位部分，剔除任意尾部全角/半角括号注记后按斜杠切段。
+    """
+    s = (unit or "").strip()
+    # 去掉尾部括号及其中内容（贪婪到最后一个右括号），反复至无尾括号
+    s = re.sub(r"（[^（]*）\s*$", "", s).strip()
+    s = re.sub(r"\([^()]*\)\s*$", "", s).strip()
+    return s
+
+
+def _fold_parts(unit):
+    """把（已归一化的）声明单位串切成各段单位。"""
+    s = _normalize_declared_unit(unit)
+    if not s:
+        return []
+    return [p.strip() for p in s.split("/") if p.strip()]
+
+
 def declared_unit_is_foldable(unit):
     """spec 声明的单位是否属于可折算类（用于建表类型决策）。
     仅当单位字符串恰为映射表中某个已知单位才算；未登记的复合/计数单位不算。"""
     return (unit or "").strip() in FOLDABLE_UNITS
+
 
 
 # 各量纲的基准单位名，供说明书告知 LLM「本列统一到哪个单位」。
@@ -84,7 +106,7 @@ def base_unit_hint(unit):
     s = (unit or "").strip()
     if not s:
         return None
-    parts = [p.strip() for p in s.split("/") if p.strip()]
+    parts = _fold_parts(unit)
     if any(p not in FOLDABLE_UNITS for p in parts):
         return None
     dims = {_UNIT_TO_DIM.get(p) for p in parts}
@@ -120,7 +142,7 @@ def declared_unit_is_uniformly_foldable(unit):
     s = (unit or "").strip()
     if not s:
         return False
-    parts = [p.strip() for p in s.split("/") if p.strip()]
+    parts = _fold_parts(unit)
     if not parts:
         return False
     # 每段都必须是已登记可折单位

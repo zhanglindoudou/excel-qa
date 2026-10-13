@@ -144,3 +144,16 @@ def test_fold_fuzzy_quantity_infix():
     # 无前置数字的纯量级串（'万余平方米'）不折——避免臆造数值，保持原样更安全
     assert fold_value("万余平方米") is None
 
+
+
+def test_declared_unit_with_editorial_parenthetical():
+    """LLM 在单位字段追加编辑注释（如 '平方米/公顷/亩（含单位文本，需剥离）'），
+    折算判定应剔除尾部括号只看核心单位。"""
+    from scripts.unit_norm import declared_unit_is_uniformly_foldable as f, base_unit_hint as h
+    u = "平方米/公顷/平方公里/亩（含单位文本，需剥离）"
+    assert f(u) is True
+    assert h(u) == "平方米"
+    # 半角括号同样处理
+    assert f("米/千米(混合)") is True
+    # 非折算单位带注释仍不折
+    assert f("度（温度）") is False
