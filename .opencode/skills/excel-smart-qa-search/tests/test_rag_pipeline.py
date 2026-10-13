@@ -3638,3 +3638,31 @@ class TestStandardizedNumericNoDoubleScale:
     def test_percent_col_bare_compare_untouched(self):
         sql = "SELECT x FROM rank WHERE revenue_ratio <= 0.1"
         assert rag_pipeline._p7_cast_unit_scale("利润占比最多10%", sql, self._spec()) is None
+
+
+class TestP8NormalizedUnitThreshold:
+    """P8: 已标准化列(存基准单位) + 问题用异单位阈值 + SQL未换算 → 确定性换算。"""
+
+    def _spec(self):
+        return """## 字段说明与用户说法映射
+| 表名 | 字段名 | 字段说明 | 用户说法 | 单位 |
+| amusement_park | area | 本列已统一折算为平方米基准，禁止CAST剥皮 | 面积 | 平方米/公顷/平方公里/亩 |
+"""
+
+    def test_fixes_unconverted_hectare_threshold(self):
+        # 问题'100公顷'=1e6平方米, SQL错写 >100 → 应改成 >1000000
+        sql = "SELECT name FROM amusement_park WHERE area > 100"
+        r = rag_pipeline._p8_normalized_unit_threshold("面积超过100公顷的游乐园名称", sql, self._spec())
+        assert r is not None
+        assert "area > 1000000" in r[1]
+
+    def test_leaves_already_converted(self):
+        sql = "SELECT name FROM amusement_park WHERE area > 1000000"
+        r = rag_pipeline._p8_normalized_unit_threshold("面积超过100公顷的游乐园名称", sql, self._spec())
+        assert r is None  # 已正确换算, 不碰
+
+    def test_same_unit_no_change(self):
+        # 问题用基准单位本身(万平方米), 无需换算
+        sql = "SELECT name FROM scenic_spot WHERE area > 1000000"
+        r = rag_pipeline._p8_normalized_unit_threshold("占地面积大于100万平方米的景区有哪些？", sql, self._spec())
+        assert r is None

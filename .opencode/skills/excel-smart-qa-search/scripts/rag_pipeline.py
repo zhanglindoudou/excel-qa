@@ -2388,6 +2388,64 @@ def _p7_cast_unit_scale(question, sql, spec_content):
     return None
 
 
+# 度量衡单位 → 基准单位乘数（与入库 unit_norm 对齐：长度→米, 面积→平方米）。
+_NORM_UNIT_TO_BASE = {
+    "米": 1.0, "千米": 1000.0, "公里": 1000.0, "km": 1000.0,
+    "平方米": 1.0, "公顷": 10000.0, "平方千米": 1e6, "平方公里": 1e6,
+    "万平方米": 1e4, "万亩": 6666.666666666667, "亩": 666.6666666666667,
+}
+_NORM_DIM = {
+    "length": {"米", "千米", "公里", "km"},
+    "area": {"平方米", "公顷", "平方千米", "平方公里", "万平方米", "万亩", "亩"},
+}
+
+
+def _p8_normalized_unit_threshold(question, sql, spec_content):
+    """P8: 已标准化列(库存基准单位) + 问题用「异单位」阈值 + SQL 字面量未换算 → 确定性换算。
+
+    场景：area 列入库已统一为平方米，问题问「超过100公顷」，LLM 有时把阈值写成裸 `> 100`
+    （漏了 公顷×10000）。本规则检出：spec 声明该列为折算列(含多种同量纲单位)、问题里出现
+    非基准单位+数字阈值、SQL 里该列比较的字面量恰等于问题原始数字(明显未按基准放大)，
+    则按 (问题单位→基准) 乘数改写右值。仅处理单列单阈值且字面量"看起来就是没换算"的情形，
+    避免误伤已换算或不同语义的查询。
+    """
+    units = _spec_field_units(spec_content)
+    if not units:
+        return None
+    q = question or ""
+    # 问题里的显式阈值：数字 + 已知度量衡单位
+    tm = re.search(r"(\d+(?:\.\d+)?)\s*(千米|公里|km|米|公顷|平方千米|平方公里|万平方米|万亩|亩)", q)
+    if not tm:
+        return None
+    q_unit = tm.group(2)
+    q_num = float(tm.group(1))
+    if q_unit not in _NORM_UNIT_TO_BASE:
+        return None
+    dim = next((d for d, us in _NORM_DIM.items() if q_unit in us), None)
+    if dim is None:
+        return None
+    base_name = "米" if dim == "length" else "平方米"
+    factor = _NORM_UNIT_TO_BASE[q_unit] / _NORM_UNIT_TO_BASE[base_name]
+    target = q_num * factor
+    # 找该维度折算列在 SQL 里的 <col> <op> <num>
+    fold_cols = [c for c, u in units.items()
+                if any(p.strip() in _NORM_UNIT_TO_BASE for p in str(u).split("/"))
+                and any(_NORM_DIM[dim].__contains__(p.strip()) for p in str(u).split("/"))]
+    if not fold_cols:
+        return None
+    col_pat = "|".join(re.escape(c) for c in fold_cols)
+    pat = re.compile(
+        r"(?P<col>\b(?:%s)\b)\s*(?P<op><=|>=|<>|!=|<|>|=)\s*(?P<num>\d+(?:\.\d+)?)" % col_pat,
+        flags=re.I)
+    for m in pat.finditer(sql or ""):
+        cur = float(m.group("num"))
+        # 仅当字面量恰≈问题原始数字(未换算) 且 目标更大 才改写；已换算(cur≈target)不碰
+        if abs(cur - q_num) < 1e-6 and abs(target - cur) > 1e-6:
+            tgt_txt = ("%d" % int(target)) if float(target).is_integer() else str(target)
+            return ("norm_unit", f"{sql[:m.start('num')]}{tgt_txt}{sql[m.end('num'):]}")
+    return None
+
+
 def _deterministic_sql_fix(question, sql, spec_content=None):
     """winner SQL 确定性纠错：仅通用化原则规则（P1..P4），全部读 spec 建表画像。
 
@@ -2407,7 +2465,7 @@ def _deterministic_sql_fix(question, sql, spec_content=None):
     if spec_content:
         for _rule in (_p1_caliber, _p2_tiebreak, _p3_invest_unit, _p4_notin_inner,
                      _p5_extreme_singular_limit, _p6_double_negation_direction,
-                     _p7_cast_unit_scale):
+                     _p7_cast_unit_scale, _p8_normalized_unit_threshold):
             hit = _rule(question, sql, spec_content)
             if hit:
                 return hit
