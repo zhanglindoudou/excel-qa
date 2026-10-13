@@ -68,6 +68,39 @@ def declared_unit_is_foldable(unit):
     return (unit or "").strip() in FOLDABLE_UNITS
 
 
+# 各量纲的基准单位名，供说明书告知 LLM「本列统一到哪个单位」。
+_DIM_BASE_NAME = {"length": "米", "area": "平方米"}
+
+
+def base_unit_hint(unit):
+    """返回该列折算后的基准单位说明串（含换算要点），供说明书指导 LLM 阈值换算。
+
+    - 比例 '%' → '0~1 小数'（问题里 '20%' 要写成 0.2）
+    - 货币 万/亿 → '元'（'3亿' 要写成 300000000）
+    - 长度 → '米'（'3千米' 要写成 3000）
+    - 面积 → '平方米'（'100公顷' 要写成 1000000、'1万亩'≈6667 平方米）
+    非折算单位返回 None。
+    """
+    s = (unit or "").strip()
+    if not s:
+        return None
+    parts = [p.strip() for p in s.split("/") if p.strip()]
+    if any(p not in FOLDABLE_UNITS for p in parts):
+        return None
+    dims = {_UNIT_TO_DIM.get(p) for p in parts}
+    if "%" in parts:
+        return "0~1 小数"
+    if "万" in parts or "亿" in parts:
+        return "元"
+    if dims == {"length"}:
+        return "米"
+    if dims == {"area"}:
+        return "平方米"
+    # 单一标度但无维度（如纯 '万'）已在上面覆盖；兜底给通用串
+    return _DIM_BASE_NAME.get(next(iter(dims), None)) if None not in dims else None
+
+
+
 # 量纲分组：同组内单位可互相折算到同一基准，允许"混单位列"整列转数值。
 _DIMENSION = {
     "length": {"米", "千米", "公里", "km"},
