@@ -29,6 +29,32 @@ DATA_START_ROW = 5
 # 与 gold 无类型 sqlite 语义一致（'X单位' 取前导数字参与比较/运算）。
 _LEADING_NUMBER = re.compile(r"^\s*(-?\d+(?:\.\d+)?)")
 
+# unit-normalize-consistency: 带 %/万/亿 单位的值在写入数值列时折算为标准绝对口径，
+# 使「入库存储 / 说明书 / 生成SQL」三处统一（比例→0~1 小数、金额→绝对元），下游对裸
+# 数值直接比较即正确。仅这三类触发；天/米/度等非折算单位维持原量纲（走 _LEADING_NUMBER）。
+_UNIT_SCALE_ON_LOAD = {"%": 0.01, "万": 1e4, "亿": 1e8}
+_TRAILING_UNIT = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*(%|万|亿)\s*$")
+
+
+def _unit_normalize_enabled():
+    """回滚开关：QA_UNIT_NORMALIZE_ON_LOAD != '0' 时启用入库折算（默认开）。"""
+    import os as _os
+    return _os.environ.get("QA_UNIT_NORMALIZE_ON_LOAD", "1") != "0"
+
+
+def _maybe_unit_scale(v):
+    """若 v 是 '数字+%/万/亿' 且折算开关开启，返回折算后的 float，否则 None。"""
+    if not isinstance(v, str) or not _unit_normalize_enabled():
+        return None
+    m = _TRAILING_UNIT.match(v)
+    if not m:
+        return None
+    scale = _UNIT_SCALE_ON_LOAD.get(m.group(2))
+    if scale is None:
+        return None
+    return float(m.group(1)) * scale
+
+
 
 def _adapt_value(v, field_name, field_type):
     """按库字段类型适配 Excel 单元格值。
@@ -49,12 +75,16 @@ def _adapt_value(v, field_name, field_type):
         return str(int(v)) if float(v).is_integer() else str(v)
     if (field_type.startswith("DECIMAL") or field_type.startswith("NUMERIC")
             or field_type == "INT") and not isinstance(v, (int, float)):
+        # 先尝试单位折算（%/万/亿 → 标准绝对口径），命中即返回数值。
+        scaled = _maybe_unit_scale(v)
+        if scaled is not None:
+            return scaled
         try:
             if field_type == "INT":
                 return int(float(v))
             return float(v)
         except (ValueError, TypeError):
-            # 带单位字符串（'30度'/'35天'/'10万'）：提取前导数字，
+            # 带单位字符串（'30度'/'35天'）：提取前导数字，
             # 与 gold 无类型 sqlite 的隐式转换一致；无前导数字仍 None。
             m = _LEADING_NUMBER.match(str(v))
             if m:

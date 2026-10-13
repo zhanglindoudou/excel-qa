@@ -591,19 +591,16 @@ def test_adapt_value_unit_suffixed_numeric():
     gold sqlite 无类型（'35天'→35 直接参与比较/运算），提取前导数字与
     gold 语义一致；无前导数字的串（'L360M'）仍应 None。
     """
-    # NUMERIC / DECIMAL 列：前导数字转 float
+    # NUMERIC / DECIMAL 列：非折算单位（度/米/千米/级/倍）仍取前导数字不缩放
     assert load_to_db._adapt_value("30度", "t", "NUMERIC") == 30.0
     assert load_to_db._adapt_value("30度", "t", "NUMERIC(5,2)") == 30.0
-    assert load_to_db._adapt_value("10万", "amt", "DECIMAL(18,2)") == 10.0
-    assert load_to_db._adapt_value("100万", "amt", "DECIMAL(18,2)") == 100.0
     assert load_to_db._adapt_value("500米", "d", "NUMERIC") == 500.0
     assert load_to_db._adapt_value("3千米", "d", "NUMERIC") == 3.0
     assert load_to_db._adapt_value("7级", "w", "NUMERIC") == 7.0
     # INT 列：前导数字转 int
     assert load_to_db._adapt_value("35天", "days", "INT") == 35
     assert load_to_db._adapt_value("3分", "min", "INT") == 3
-    # 小数前导数字（如 '80%' 的 '80' 由 raw '0.8' 直接入 NUMERIC 不经过这里；
-    # '2.5倍' 这类仍应取 2.5）
+    # 小数前导数字（'2.5倍' 这类仍应取 2.5）
     assert load_to_db._adapt_value("2.5倍", "r", "NUMERIC") == 2.5
     assert load_to_db._adapt_value("-10", "t", "NUMERIC") == -10.0
     # 无前导数字 → 保持 None（VARCHAR 不受影响的测试在既有用例覆盖）
@@ -612,3 +609,38 @@ def test_adapt_value_unit_suffixed_numeric():
     # 原有行为不破坏：纯数字串/数值走 fast path
     assert load_to_db._adapt_value("639.9", "len", "NUMERIC") == 639.9
     assert load_to_db._adapt_value(42, "n", "INT") == 42
+
+
+def test_adapt_value_unit_normalize_percent_wan_yi():
+    """T1: %/万/亿 带单位值在写入数值列时折算为标准绝对口径。
+
+    真实语义准确性：比例存 0~1 小数、金额存绝对元，使存储/spec/查询三处统一，
+    下游对裸数值直接比较即正确（不再依赖剥皮后的原量级或 gold 的 sqlite 文本怪癖）。
+    仅作用于 NUMERIC/DECIMAL 目标列；天/米/度等非折算单位仍走前导数字不缩放。
+    """
+    # 百分比 ÷100
+    assert load_to_db._adapt_value("10%", "ratio", "NUMERIC") == 0.1
+    assert load_to_db._adapt_value("80%", "ratio", "NUMERIC(18,4)") == 0.8
+    assert load_to_db._adapt_value("30%", "ratio", "DECIMAL") == 0.3
+    assert load_to_db._adapt_value("100%", "ratio", "NUMERIC") == 1.0
+    # 万元 ×1e4
+    assert load_to_db._adapt_value("5000万", "cap", "NUMERIC") == 50000000.0
+    assert load_to_db._adapt_value("100万", "amt", "DECIMAL(18,2)") == 1000000.0
+    # 亿元 ×1e8
+    assert load_to_db._adapt_value("1亿", "cap", "NUMERIC") == 100000000.0
+    assert load_to_db._adapt_value("288亿", "rev", "NUMERIC") == 28800000000.0
+    # 小数带单位同样折算
+    assert load_to_db._adapt_value("1.5亿", "rev", "NUMERIC") == 150000000.0
+    # 折算后仍是数值类型（供 PG 直接数值比较）
+    assert isinstance(load_to_db._adapt_value("10%", "r", "NUMERIC"), float)
+
+
+def test_adapt_value_unit_normalize_rollback_switch(monkeypatch):
+    """T2: QA_UNIT_NORMALIZE_ON_LOAD=0 时恢复旧『提前导数字不折算』行为。"""
+    monkeypatch.setenv("QA_UNIT_NORMALIZE_ON_LOAD", "0")
+    assert load_to_db._adapt_value("10%", "r", "NUMERIC") == 10.0
+    assert load_to_db._adapt_value("5000万", "c", "NUMERIC") == 5000.0
+    # 开关开启（默认）则折算
+    monkeypatch.setenv("QA_UNIT_NORMALIZE_ON_LOAD", "1")
+    assert load_to_db._adapt_value("10%", "r", "NUMERIC") == 0.1
+
