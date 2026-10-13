@@ -3618,3 +3618,23 @@ class TestRatioMetricRule:
         assert "漏去除数" in seg or "别把" in seg, "缺『勿用裸列冒充』警告"
 
 
+
+
+class TestStandardizedNumericNoDoubleScale:
+    """unit-normalize-consistency T4: 已标准化(numeric裸列)不得被剥皮/二次换算。"""
+
+    def _spec(self):
+        return """## 字段说明与用户说法映射
+| 表名 | 字段名 | 字段说明 | 用户说法 | 单位 |
+| brand | registered_capital | 已折算标准数值列：金额存绝对元，直接比较禁CAST | 注册资本 | 万元 |
+| rank | revenue_ratio | 已折算标准数值列：比例存0~1小数，直接比较禁CAST | 营收占比 | % |
+"""
+
+    def test_numeric_col_not_wrapped_by_p7(self):
+        # 标准化列为裸列无 CAST(REGEXP_REPLACE)，P7 模式不匹配 → 不改写
+        sql = "SELECT name FROM brand WHERE registered_capital >= 100000000"
+        assert rag_pipeline._p7_cast_unit_scale("注册资本不小于1亿", sql, self._spec()) is None
+
+    def test_percent_col_bare_compare_untouched(self):
+        sql = "SELECT x FROM rank WHERE revenue_ratio <= 0.1"
+        assert rag_pipeline._p7_cast_unit_scale("利润占比最多10%", sql, self._spec()) is None
