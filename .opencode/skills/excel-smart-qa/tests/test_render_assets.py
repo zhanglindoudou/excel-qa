@@ -933,18 +933,25 @@ def test_coerce_unit_numeric_percent_wan_yi():
 
 
 def test_coerce_unit_numeric_exact_unit_match():
-    """单位含 万/亿/% 即折算（覆盖 '万元'/'亿元'）；非折算单位不动。"""
+    """仅裸单位 %(万/亿) 折算建 DECIMAL；复合单位(万元/亿港元)不折算，与值折算规则对齐。
+
+    真实数据里 capital 列值多为 '5000万'/'1亿'（裸单位），值级 fold_value 逐格折算；
+    但 spec 若声明复合单位 '亿元'/'亿港元' 则不强制 DECIMAL，避免 '230亿港元' 被当纯亿误存。
+    两侧规则以 unit_norm 为唯一事实源，绝不漂移。
+    """
     from scripts.render_assets import _coerce_unit_numeric
     tables = [{"表名": "t", "columns": [
-        {"字段名": "cap", "字段类型": "VARCHAR", "业务角色": "measure"},
-        {"字段名": "rev", "字段类型": "VARCHAR", "业务角色": "measure"},
+        {"字段名": "cap_wan", "字段类型": "VARCHAR", "业务角色": "measure"},
+        {"字段名": "rev_yi", "字段类型": "VARCHAR", "业务角色": "measure"},
+        {"字段名": "hkd", "字段类型": "VARCHAR", "业务角色": "measure"},
         {"字段名": "deg", "字段类型": "VARCHAR", "业务角色": "measure"},
     ]}]
-    fa = {"cap": {"数值单位": "万元"}, "rev": {"数值单位": "亿元"},
-          "deg": {"数值单位": "度"}}
+    fa = {"cap_wan": {"数值单位": "万"}, "rev_yi": {"数值单位": "亿"},
+          "hkd": {"数值单位": "亿港元"}, "deg": {"数值单位": "度"}}
     _coerce_unit_numeric(tables, fa)
     cols = {c["字段名"]: c for c in tables[0]["columns"]}
-    assert cols["cap"]["字段类型"] == "DECIMAL"   # 万元 → 折算
-    assert cols["rev"]["字段类型"] == "DECIMAL"   # 亿元 → 折算
-    assert cols["deg"]["字段类型"] == "VARCHAR"   # 度 → 不折算
+    assert cols["cap_wan"]["字段类型"] == "DECIMAL"   # 裸 万 → 折算
+    assert cols["rev_yi"]["字段类型"] == "DECIMAL"    # 裸 亿 → 折算
+    assert cols["hkd"]["字段类型"] == "VARCHAR"       # 亿港元 → 不折算
+    assert cols["deg"]["字段类型"] == "VARCHAR"       # 度 → 不折算
 

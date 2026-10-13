@@ -29,11 +29,8 @@ DATA_START_ROW = 5
 # 与 gold 无类型 sqlite 语义一致（'X单位' 取前导数字参与比较/运算）。
 _LEADING_NUMBER = re.compile(r"^\s*(-?\d+(?:\.\d+)?)")
 
-# unit-normalize-consistency: 带 %/万/亿 单位的值在写入数值列时折算为标准绝对口径，
-# 使「入库存储 / 说明书 / 生成SQL」三处统一（比例→0~1 小数、金额→绝对元），下游对裸
-# 数值直接比较即正确。仅这三类触发；天/米/度等非折算单位维持原量纲（走 _LEADING_NUMBER）。
-_UNIT_SCALE_ON_LOAD = {"%": 0.01, "万": 1e4, "亿": 1e8}
-_TRAILING_UNIT = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*(%|万|亿)\s*$")
+# unit-normalize-consistency: 折算规则以 scripts/unit_norm.py 为唯一事实源，
+# 与建表(render_assets)共享，杜绝两侧口径漂移。
 
 
 def _unit_normalize_enabled():
@@ -43,16 +40,11 @@ def _unit_normalize_enabled():
 
 
 def _maybe_unit_scale(v):
-    """若 v 是 '数字+%/万/亿' 且折算开关开启，返回折算后的 float，否则 None。"""
-    if not isinstance(v, str) or not _unit_normalize_enabled():
+    """若 v 是 '数字+可折算单位(%/万/亿)' 且折算开关开启，返回折算后的 float，否则 None。"""
+    if not _unit_normalize_enabled():
         return None
-    m = _TRAILING_UNIT.match(v)
-    if not m:
-        return None
-    scale = _UNIT_SCALE_ON_LOAD.get(m.group(2))
-    if scale is None:
-        return None
-    return float(m.group(1)) * scale
+    from scripts.unit_norm import fold_value
+    return fold_value(v)
 
 
 

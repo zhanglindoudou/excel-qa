@@ -499,17 +499,19 @@ def _render_create_sql(table):
 def _coerce_unit_numeric(tables, field_annotations):
     """unit-normalize-consistency：把「可折算单位」(%/万/亿) 的列强制建为 DECIMAL。
 
-    不依赖 LLM draft 是否给出数值类型——只要 parse 画像判定该列统一单位为 %/万/亿，
-    就在建表前把字段类型改为 DECIMAL，使库里存标准绝对数值（配合 load_to_db._adapt_value
-    的入库折算），保证存储/说明书/查询三处口径一致、下游裸列数值比较正确。
-    非折算单位（度/天/米…）不动，维持原剥皮处理。主键/标识列跳过（不当数值）。
+    不依赖 LLM draft 是否给出数值类型——只要 parse 画像判定该列单位为可折算类
+    （恰为 %/万/亿，见 unit_norm.declared_unit_is_foldable），就在建表前把字段类型
+    改为 DECIMAL，使库里存标准绝对数值（配合 load_to_db 的入库折算），保证存储/说明书/
+    查询三处口径一致、下游裸列数值比较正确。
+    复合单位（亿港元/万亩…）与非折算单位（度/天/米…）不动，与值折算规则严格对齐。
+    主键/标识列跳过（不当数值）。
     """
-    foldable_units = ("%", "万", "亿")   # 单位含这些关键字即视为可折算（覆盖 '万元'/'亿元'）
+    from scripts.unit_norm import declared_unit_is_foldable
     for t in tables:
         for c in t.get("columns", []):
             fd = field_annotations.get(c.get("字段名")) or {}
             unit = (fd.get("数值单位") or "").strip()
-            if not any(k in unit for k in foldable_units):
+            if not declared_unit_is_foldable(unit):
                 continue
             if c.get("主键") or c.get("业务角色") == "identifier":
                 continue
