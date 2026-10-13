@@ -169,7 +169,23 @@ def find_seq_col(columns, matrix):
             p, _ = pattern_of(r[col_idx] if col_idx < len(r) else None)
             if p != "EMPTY" and p != "OTHER":
                 levels.add(p)
+        # 「多级别」证据须来自真正的层级编号模式。纯数值指标列（如「场均进球」
+        # 0.3/2）会凑出 DOT+PLAIN 两模式而误判为层级并丢表——其 DOT 是小数度量
+        # （含前导零小数段），非层级点分号（各段为正整数）。故：仅当存在空序号叶子，
+        # 或多级别里至少有一个是 CHINESE/PAREN/CIRCLED/LETTER（真层级标记族），
+        # 或 DOT 段的每一段都是正整数（形如 1.2/3.1.4）时，才认可多级别。
+        if len(levels) >= 2 and not has_empty_leaf:
+            hier_families = {"CHINESE", "PAREN", "CIRCLED", "LETTER"}
+            int_dotted = any(
+                pattern_of(v)[0] == "DOT" and all(
+                    seg.isdigit() and int(seg) > 0 for seg in str(v).strip().split("."))
+                for v in vals
+            )
+            if not (levels & hier_families) and not int_dotted:
+                return False
         return has_empty_leaf or len(levels) >= 2
+
+
 
     # 1. 列名候选
     for idx, c in enumerate(columns):

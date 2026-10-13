@@ -110,6 +110,36 @@ def test_find_seq_col_accepts_empty_seq_leaf():
     matrix.extend([[None, f"leaf{i}"] for i in range(20)])
     assert find_seq_col(cols, matrix) == 0
 
+def test_find_seq_col_rejects_full_numeric_metric_no_empty():
+    # 欧洲杯球队 bug: 「场均进球」列值 0.3/2/0.3/0.3/2，DOT+PLAIN两模式且无空单元格。
+    # 满值数值指标列不是层级序号（无合并单元格的空序号叶子），必须拒绝。
+    cols = [{"name": "名次"}, {"name": "场均进球"}]
+    matrix = [
+        [1, 0.3],
+        [33, 2],
+        [5, 0.3],
+        [8, 0.3],
+        [12, 2],
+    ]
+    assert find_seq_col(cols, matrix) is None
+
+def test_detect_hierarchy_rejects_fully_populated_sheet():
+    # 端到端：全填充、无空序号的 sheet 不得判为层级表
+    from scripts.hierarchy import detect_hierarchy
+    cols = [{"name": "名次", "col_idx": 0}, {"name": "球队id", "col_idx": 1},
+            {"name": "场均积分", "col_idx": 2}, {"name": "场均进球", "col_idx": 3}]
+    matrix = [
+        ["名次", "球队id", "场均积分", "场均进球"],
+        [1, "a", 0.5, 0.3],
+        [33, "b", 1.5, 2],
+        [5, "c", 0.8, 0.3],
+        [8, "d", 1.2, 0.3],
+        [12, "e", 2.0, 2],
+    ]
+    sheet = {"name": "球队欧冠赛事", "columns": cols, "fields": {},
+             "data_range": {"start_row": 2}}
+    assert detect_hierarchy(sheet, matrix) is None
+
 def test_find_seq_col_tie_first_wins():
     # 两列都通过验证且占比同为 1.0（项目列 3 级模式 / 数量列 PLAIN+空叶）→ 取先出现的列（F4）
     cols = [{"name": "项目"}, {"name": "数量"}]
