@@ -2428,9 +2428,20 @@ def _p8_normalized_unit_threshold(question, sql, spec_content):
     factor = _NORM_UNIT_TO_BASE[q_unit] / _NORM_UNIT_TO_BASE[base_name]
     target = q_num * factor
     # 找该维度折算列在 SQL 里的 <col> <op> <num>
-    fold_cols = [c for c, u in units.items()
-                if any(p.strip() in _NORM_UNIT_TO_BASE for p in str(u).split("/"))
-                and any(_NORM_DIM[dim].__contains__(p.strip()) for p in str(u).split("/"))]
+    # 单位串可能带编辑注释(如 '亩（以原始数据为准）'), 先剔除尾部括号再判定。
+    def _clean(u):
+        s = str(u or "").strip()
+        s = re.sub(r"（[^（]*）\s*$", "", s).strip()
+        s = re.sub(r"\([^()]*\)\s*$", "", s).strip()
+        return [p.strip() for p in s.split("/") if p.strip()]
+    fold_cols = []
+    for c, u in units.items():
+        parts = _clean(u)
+        if not parts:
+            continue
+        if all(p in _NORM_UNIT_TO_BASE for p in parts) and \
+           all(p in _NORM_DIM[dim] for p in parts):
+            fold_cols.append(c)
     if not fold_cols:
         return None
     col_pat = "|".join(re.escape(c) for c in fold_cols)
