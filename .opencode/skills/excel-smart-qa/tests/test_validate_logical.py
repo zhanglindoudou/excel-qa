@@ -339,3 +339,63 @@ def test_relation_join_key_prefix_on_both_sides_ok():
     ]
     errors = _errors(analysis=a)
     assert not any("关联键" in m for m in _msgs(errors))
+
+
+# ---- 缺陷④：编码列 number→text 应豁免 TYPE_MISMATCH ----
+
+def _structure_with_code_cols():
+    """含编码列的结构描述：CDSCode（前导零长数字串）、county_code、普通数值列。"""
+    return {
+        "file": {"path": "t.xlsx", "name": "t.xlsx"},
+        "sheets": [{
+            "name": "主表",
+            "header_row": 1,
+            "columns": [
+                {"name": "CDSCode", "col_idx": 0},
+                {"name": "county_code", "col_idx": 1},
+                {"name": "运量", "col_idx": 2},
+            ],
+            "data_range": {"start_row": 2, "end_row": 3, "start_col": 1, "end_col": 3},
+            "merged_cells": [],
+            "fields": {
+                "CDSCode": {"type": "number", "samples": ["01100170109835"],
+                            "null_rate": 0.0, "unique_count": 2, "min": None, "max": None},
+                "county_code": {"type": "number", "samples": ["01", "02"],
+                              "null_rate": 0.0, "unique_count": 2, "min": None, "max": None},
+                "运量": {"type": "number", "samples": [120, 90],
+                         "null_rate": 0.0, "unique_count": 2, "min": 90, "max": 120},
+            },
+        }],
+        "total_rows": 2,
+    }
+
+
+def test_code_column_number_to_text_exempt():
+    """列名含 code/CDSCode 且结构推断 number，LLM 建议 text 时不应报 TYPE_MISMATCH。
+
+    复现 BIRD california_schools：CDSCode/County Code 等编码列以数字存储，
+    结构层推断 number，LLM 按业务语义正确判为 text，旧校验逼其改回 number
+    导致修正死循环（3 轮耗尽）。编码列（列名含 code/编号/代码/号码/id）允许 text。
+    """
+    st = _structure_with_code_cols()
+    a = _analysis(字段语义=[
+        {"列名": "CDSCode", "业务含义": "学校代码", "字段类型建议": "text", "单位": None, "枚举取值": []},
+        {"列名": "county_code", "业务含义": "县码", "字段类型建议": "text", "单位": None, "枚举取值": []},
+        {"列名": "运量", "业务含义": "运量", "字段类型建议": "number", "单位": "万吨", "枚举取值": []},
+    ])
+    errors = validate_logical.validate(st, a)
+    assert not any("类型不一致" in e["message"] for e in errors), \
+        f"编码列不应报类型不一致: {[e['message'] for e in errors if '类型不一致' in e['message']]}"
+
+
+def test_non_code_numeric_still_mismatch_with_text():
+    """非编码的普通数值列（运量）建议 text 仍须报 TYPE_MISMATCH（防过度放宽）。"""
+    st = _structure_with_code_cols()
+    a = _analysis(字段语义=[
+        {"列名": "CDSCode", "业务含义": "学校代码", "字段类型建议": "text", "单位": None, "枚举取值": []},
+        {"列名": "county_code", "业务含义": "县码", "字段类型建议": "text", "单位": None, "枚举取值": []},
+        {"列名": "运量", "业务含义": "运量", "字段类型建议": "text", "单位": None, "枚举取值": []},
+    ])
+    errors = validate_logical.validate(st, a)
+    mismatch = [e["message"] for e in errors if "类型不一致" in e["message"]]
+    assert any("运量" in m for m in mismatch), f"普通数值列应仍报错: {mismatch}"

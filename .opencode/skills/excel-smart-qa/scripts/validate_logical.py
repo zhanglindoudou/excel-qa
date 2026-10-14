@@ -24,6 +24,29 @@ TYPE_FAMILIES = {
 }
 
 
+def _is_code_column(col_name):
+    """是否为「编码列」：列名含明确编码语义词。
+
+    编码列以数字存储但语义是标识符而非可运算数值，LLM 判为 text 是正确的。
+    复现 BIRD california_schools：CDSCode / County Code / District Code / School Code
+    等结构推断 number、LLM 建议 text，旧校验逼其改回 number → 修正死循环
+    （3 轮 + opencode 兜底全失败）。中文业务同样高频命中（工号/编号/代码/证件号）。
+
+    判据用列名语义而非值形态：值有前导零虽是强信号但不普适（District Code=10017
+    无前导零仍是编码）；列名含 code/id/编号/代码/号码/编码 是稳定且低误伤的标志。
+    英文按非字母数字切词整词匹配，避免 "method"/"period" 这类含子串的词误命中。
+    """
+    import re
+    name = str(col_name).strip().lower()
+    tokens = re.split(r"[^a-z0-9]+", name)
+    if any(t in ("code", "id", "no", "number") for t in tokens):
+        return True
+    # 驼峰/缩写粘连兜底：CDSCode → cdscode 以 code 结尾（无分隔符时切词命中不到）。
+    if name.endswith("code") or name.endswith("id"):
+        return True
+    return any(k in col_name for k in ("编号", "代码", "编码", "号码", "学号", "工号", "证号"))
+
+
 def _type_compatible(inferred, suggested):
     """判断结构推断类型与建议类型是否兼容（同族白名单）。"""
     if inferred == suggested:
@@ -104,7 +127,10 @@ def _validate_semantics(structure, analysis, errors):
         if (stats and stats["type"] not in ("empty", "mixed")
                 and not _is_hierarchy_seq_col(structure, col)):
             suggested = item.get("字段类型建议")
-            if suggested and not _type_compatible(stats["type"], suggested):
+            # 编码列（number→text）豁免：见 _is_code_column。
+            if (suggested and not _type_compatible(stats["type"], suggested)
+                    and not (stats["type"] == "number" and suggested == "text"
+                           and _is_code_column(col))):
                 errors.append(_error(
                     "TYPE_MISMATCH",
                     f"类型不一致: 列「{col}」结构推断为 {stats['type']}，建议为 {suggested}",
