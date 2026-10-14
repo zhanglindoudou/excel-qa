@@ -24,8 +24,8 @@ TYPE_FAMILIES = {
 }
 
 
-def _is_code_column(col_name):
-    """是否为「编码列」：列名含明确编码语义词。
+def _is_code_column(col_name, stats=None):
+    """是否为「编码列」：列名含明确编码语义词，或 parse 阶段标记 code_like。
 
     编码列以数字存储但语义是标识符而非可运算数值，LLM 判为 text 是正确的。
     复现 BIRD california_schools：CDSCode / County Code / District Code / School Code
@@ -35,6 +35,10 @@ def _is_code_column(col_name):
     判据用列名语义而非值形态：值有前导零虽是强信号但不普适（District Code=10017
     无前导零仍是编码）；列名含 code/id/编号/代码/号码/编码 是稳定且低误伤的标志。
     英文按非字母数字切词整词匹配，避免 "method"/"period" 这类含子串的词误命中。
+
+    词法覆盖不了缩写命名（NCESDist / DOC 不含 code/id 却是真编码列），故追加
+    stats["code_like"]（parse 阶段全列扫描的前导零强信号）作为第二判据。
+    旧 structure 无该键时 .get() 缺省 falsy，退化为纯词法判定，向后兼容。
     """
     import re
     name = str(col_name).strip().lower()
@@ -44,7 +48,12 @@ def _is_code_column(col_name):
     # 驼峰/缩写粘连兜底：CDSCode → cdscode 以 code 结尾（无分隔符时切词命中不到）。
     if name.endswith("code") or name.endswith("id"):
         return True
-    return any(k in col_name for k in ("编号", "代码", "编码", "号码", "学号", "工号", "证号"))
+    if any(k in col_name for k in ("编号", "代码", "编码", "号码", "学号", "工号", "证号")):
+        return True
+    # parse 阶段预计算的形态信号：全纯数字且含前导零（见 parse_excel._is_code_like）。
+    if stats and stats.get("code_like"):
+        return True
+    return False
 
 
 def _type_compatible(inferred, suggested):
@@ -127,10 +136,10 @@ def _validate_semantics(structure, analysis, errors):
         if (stats and stats["type"] not in ("empty", "mixed")
                 and not _is_hierarchy_seq_col(structure, col)):
             suggested = item.get("字段类型建议")
-            # 编码列（number→text）豁免：见 _is_code_column。
+            # 编码列（number→text）豁免：词法命中或 parse 标记 code_like，见 _is_code_column。
             if (suggested and not _type_compatible(stats["type"], suggested)
                     and not (stats["type"] == "number" and suggested == "text"
-                           and _is_code_column(col))):
+                           and _is_code_column(col, stats))):
                 errors.append(_error(
                     "TYPE_MISMATCH",
                     f"类型不一致: 列「{col}」结构推断为 {stats['type']}，建议为 {suggested}",

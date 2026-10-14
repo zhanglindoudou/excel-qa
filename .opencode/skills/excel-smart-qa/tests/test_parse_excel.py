@@ -577,3 +577,145 @@ def test_hierarchy_absent_for_flat(tmp_path):
     wb.save(out)
     r = parse_excel.parse(str(out))
     assert "hierarchy" not in r["sheets"][0]
+
+
+# ---- 性能：表头启发式的 O(n²) 回归（BIRD california_schools 入库超时）----
+
+def _make_wide_xlsx(path, n_rows=8000, n_cols=25):
+    """宽表：表头唯一，数据值高基数（每格几乎唯一），模拟 BIRD 级真实表。"""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append([f"列{i}" for i in range(n_cols)])
+    for r in range(n_rows):
+        ws.append([f"v_{r}_{c}" if c % 3 else r * 7 + c for c in range(n_cols)])
+    wb.save(str(path))
+
+
+def test_header_heuristic_is_linear_time(tmp_path):
+    """_header_heuristic 在大表上必须线性开销，不得随行数平方增长。
+
+    复现 BIRD california_schools.schools（17686 行 × 49 列）入库超时：
+    旧实现对每个候选行都重建「下方全部值集合」→ O(rows²)，单 sheet 即 >200s，
+    叠加后超过 ingest 的 600s 硬超时。
+    断言用比值而非绝对阈值：行数 ×4 时耗时增幅应远小于平方（< 8 倍）。
+    """
+    import time
+
+    def t_ms(rows):
+        p = tmp_path / f"w_{rows}.xlsx"
+        _make_wide_xlsx(p, n_rows=rows, n_cols=12)
+        from scripts.parse_excel import _parse_xlsx
+        st = time.time()
+        _parse_xlsx(str(p))
+        return time.time() - st
+
+    t_small = t_ms(1000)
+    t_big = t_ms(4000)
+    # 线性期望 ≈4x；留余量到 8x（平方则 ≈16x）
+    assert t_big < max(t_small * 8.0, 20.0), (
+        f"疑似 O(n²)：1000 行 {t_small:.2f}s → 4000 行 {t_big:.2f}s "
+        f"(比值 {t_big / max(t_small, 1e-6):.1f})")
+
+
+def test_header_heuristic_optimization_equivalence(tmp_path):
+    """优化后的 likeness/完整性计算须与朴素 O(n²) 参考实现逐候选一致。
+
+    防止「为提速改变语义」：在随机小表上把新实现的两个评分函数与
+    朴素全量重算对照，必须完全相等。
+    """
+    import random
+
+    random.seed(7)
+    rows = []
+    rows.append(["标题", None])                 # 非候选（仅 1 非空）
+    for _ in range(30):
+        row = [random.choice(["a", "b", "c", "", None, str(random.randint(0, 9))])
+               for _ in range(4)]
+        rows.append(row)
+    rows.append(["年份", "运量", "地区", "备注"])   # 真表头
+    rows.append(["2026", 1, "华东", "x"])
+    rows.append(["2027", 2, "华北", "y"])
+
+    def naive_likeness(idx):
+        nonempty = [c for c in rows[idx] if not parse_excel._is_empty(c)]
+        if not nonempty:
+            return 0.0
+        below = {parse_excel._serialize(c)
+                 for r in rows[idx + 1:] for c in r
+                 if not parse_excel._is_empty(c)}
+        return sum(1 for c in nonempty
+                   if parse_excel._serialize(c) not in below) / len(nonempty)
+
+    def naive_completeness(idx):
+        total = 0
+        for r in rows[idx + 1:]:
+            if not any(not parse_excel._is_empty(c) for c in r):
+                continue
+            total += sum(1 for c in r if not parse_excel._is_empty(c))
+        return total
+
+    got_sel, got_cands = parse_excel._header_heuristic([list(r) for r in rows])
+    cands = [i for i, r in enumerate(rows)
+             if sum(1 for c in r if not parse_excel._is_empty(c)) >= 2
+             and any(not parse_excel._is_empty(c) for rr in rows[i + 1:] for c in rr)
+             and naive_likeness(i) > 0.5]
+    assert got_cands == cands, (got_cands, cands)
+    exp_sel = max(cands, key=lambda i: (naive_likeness(i), naive_completeness(i)))
+    assert got_sel == exp_sel, (got_sel, exp_sel)
+
+
+# ---- code-column-detection T1: _is_code_like 编码列形态判定 ----
+
+def test_is_code_like_leading_zero_fixed_length():
+    """NCESDist 型：全前导零定长编码 → True。"""
+    assert parse_excel._is_code_like(['0691051', '0691052']) is True
+
+
+def test_is_code_like_partial_leading_zero_short():
+    """DOC 型：部分值有前导零（≥1 个即算）→ True。"""
+    assert parse_excel._is_code_like(['00', '01', '02', '78']) is True
+
+
+def test_is_code_like_plain_numbers_no_leading_zero():
+    """Enrollment 型：纯数字无前导零 → False。"""
+    assert parse_excel._is_code_like(['1200', '350', '99']) is False
+
+
+def test_is_code_like_avg_score_values():
+    """AvgScrRead 型：真实数值不会以 0 打头 → False。"""
+    assert parse_excel._is_code_like(['450', '500']) is False
+
+
+def test_is_code_like_with_letters():
+    """含字母非纯数字串 → False。"""
+    assert parse_excel._is_code_like(['A1', 'B2']) is False
+
+
+def test_is_code_like_decimals_excluded():
+    """小数被 isdigit 排除 → False。"""
+    assert parse_excel._is_code_like(['3.5', '2.0']) is False
+
+
+def test_is_code_like_empty_and_single_value():
+    """空集合/少于 2 值 → False。"""
+    assert parse_excel._is_code_like([]) is False
+    assert parse_excel._is_code_like(['5']) is False
+
+
+def test_code_like_on_real_bird_california_schools():
+    """集成验收：真实 BIRD california_schools 各编码列 code_like=True，普通数值列 False。"""
+    import os
+    p = "/data/excel-smart-qa/scripts/eval/data/bird/excel/california_schools.xlsx"
+    if not os.path.exists(p):
+        pytest.skip("BIRD 数据未下载")
+    st = parse_excel._parse_xlsx(p)
+    by = {}
+    for sh in st["sheets"]:
+        for c, f in sh["fields"].items():
+            by.setdefault(c, f.get("code_like"))
+    # 编码列应 True
+    for c in ["CDSCode", "County Code", "School Code", "NCESDist", "NCESSchool", "DOC", "SOC"]:
+        assert by.get(c) is True, f"{c} 应为编码列 code_like=True, 实得 {by.get(c)}"
+    # 普通数值列应 False
+    for c in ["Enrollment (K-12)", "AvgScrRead"]:
+        assert by.get(c) is False, f"{c} 不应为编码列, 实得 {by.get(c)}"

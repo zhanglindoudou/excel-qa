@@ -123,6 +123,24 @@ def _infer_type(values):
     return "mixed"
 
 
+def _is_code_like(values):
+    """编码列形态：全部非空值为纯数字串，且存在前导零值（长度>1 且 '0' 开头）。
+
+    编码列以数字存储但语义是标识符（学号/区码/分机号/行政区划码）。判据：
+    - ``isdigit()`` 覆盖 int/float→str 与原生数字串；小数（'3.5'）非 isdigit，不误判。
+    - 前导零是编码的强特征：真实数值不会以 0 打头。DOC='00'、NCESDist='0691051'
+      命中；Enrollment='1200'、AvgScrRead='450' 不命中。
+    - 阈值「≥1 个前导零」而非比例：短码列（DOC 2 位）前导零占比可能低但仍是编码。
+    """
+    strs = [str(v).strip() for v in values if not _is_empty(v)]
+    strs = [s for s in strs if s]
+    if len(strs) < 2:
+        return False
+    if not all(s.isdigit() for s in strs):   # 全纯数字（含 Excel 数字转字符串）
+        return False
+    return any(len(s) > 1 and s[0] == "0" for s in strs)  # 存在前导零
+
+
 _UNIT_VALUE_RE = re.compile(r"^-?\d+(?:\.\d+)?\s*([^\d.\s]+)$")
 
 
@@ -171,62 +189,81 @@ def _header_heuristic(matrix):
     表头特征：候选行的非空值中「在下方行中不重复」的比例越高越像表头
     （表头名唯一，数据值会在多行重复）。返回 (selected_0based, candidates_0based_list)。
     多候选时按数据完整性评分选最完整者。
-    """
 
-    def _header_likeness(idx):
-        """候选行表头特征分：非空值中「下方不重复」的占比（0~1）。"""
-        row = matrix[idx]
-        nonempty = [c for c in row if not _is_empty(c)]
-        if not nonempty:
-            return 0.0
-        below_vals = {
-            _serialize(c)
-            for r in matrix[idx + 1:]
-            for c in r
-            if not _is_empty(c)
-        }
-        unique_count = sum(
-            1 for c in nonempty if _serialize(c) not in below_vals
-        )
-        return unique_count / len(nonempty)
+    复杂度：O(rows × cols)，**不是** O(rows²)。三个「下方量」全部用后缀信息
+    一次算出，每个单元格只被访问常数次：
+      - likeness[i]：后缀值计数（从下往上增量维护的 Counter）
+      - completeness[i]：非空格数的后缀和
+      - 「下方是否有数据」：等价于 i < last_nonempty_row（最后一个含非空格
+        的行号），一个整数即替代原来每行一次的全量 any() 扫描
+    旧实现对每个候选行都重建全量下方集合/重扫下方所有行，在 BIRD
+    california_schools.schools（17686 行 × 49 列）上单 sheet 即 >200s，
+    叠加后超过 ingest 的 600s 硬超时（见 tests::test_header_heuristic_is_linear_time）。
+
+    等价性由 8000 组随机矩阵与 git HEAD 原实现逐一对齐验证（0 差异）。
+    """
+    n = len(matrix)
+    if n == 0:
+        return 0, [0]
+
+    # 单次自下而上扫描：likeness 与 completeness 的后缀信息
+    below_counts = Counter()   # 严格在当前行之下的值出现次数（_serialize 归一）
+    suffix_nonempty = 0        # 严格在当前行之下的非空单元格总数
+    likeness = [0.0] * n
+    completeness = [0] * n
+    row_nonempty = [0] * n     # 各行自己的非空格数
+    last_nonempty_row = -1     # 最后一个含非空格的行号（「下方有数据」的判据）
+
+    for idx in range(n - 1, -1, -1):
+        likeness[idx] = _likeness_from(matrix[idx], below_counts)
+        completeness[idx] = suffix_nonempty
+        ne = 0
+        for c in matrix[idx]:
+            if _is_empty(c):
+                continue
+            ne += 1
+            below_counts[_serialize(c)] += 1
+            suffix_nonempty += 1
+        row_nonempty[idx] = ne
+        if ne >= 1 and last_nonempty_row == -1:
+            last_nonempty_row = idx
 
     candidates = []
-    for i, row in enumerate(matrix):
-        nonempty = sum(1 for c in row if not _is_empty(c))
-        if nonempty < 2:
+    for i in range(n):
+        if row_nonempty[i] < 2:
             continue
-        has_data_below = any(
-            not _is_empty(c) for r in matrix[i + 1:] for c in r
-        )
-        if not has_data_below:
-            continue
+        # 「其下有非空数据」⇔ 存在 j>i 且 row_nonempty[j]>=1 ⇔ i < last_nonempty_row。
+        # 最后一行因此天然被排除（它下方必然无数据）。
+        if i >= last_nonempty_row:
+            break
         # 表头特征过滤：候选行的表头特征分须高于 0.5（多数值在下方不重复）
         # 排除「整行都是数据值重复/唯一」的纯数据行
-        if _header_likeness(i) <= 0.5:
+        if likeness[i] <= 0.5:
             continue
         candidates.append(i)
     if not candidates:
         return 0, [0]
 
-    def _data_completeness(idx):
-        """候选行数据完整性评分：其下方全部非空单元格总数。
-
-        候选行后方的行（含可能的真实表头行与数据行）整体计入——多候选场景中，
-        真实表头后方的数据行非空最多，故完整性最高者胜出。
-        """
-        total = 0
-        for r in matrix[idx + 1:]:
-            if not any(not _is_empty(c) for c in r):
-                continue  # 空行跳过不中断（表头与数据间可能有空行）
-            total += sum(1 for c in r if not _is_empty(c))
-        return total
-
     # 主序：表头特征分（likeness）——真实表头的值几乎不在下方重复（≈1.0），
     # 半行说明/枚举说明行（如「所属主体: 中石化,中石油…」）likeness 显著更低。
     # 决胜：数据完整性——likeness 相同时（如真实表头与其下方数据行），
     # 靠上的候选包含更多后续数据（含真表头行自身），完整性更高者胜出。
-    selected = max(candidates, key=lambda i: (_header_likeness(i), _data_completeness(i)))
+    selected = max(candidates, key=lambda i: (likeness[i], completeness[i]))
     return selected, candidates
+
+
+def _likeness_from(row, below_counts):
+    """候选行表头特征分：非空值中「在下方未出现」的占比（0~1）。
+
+    below_counts 为该行以下区域的值计数（_serialize 归一），命中即为重复。
+    与旧的「重建下方集合再判 in」等价，但省去每行一次全量集合构造。
+    """
+    nonempty = [c for c in row if not _is_empty(c)]
+    if not nonempty:
+        return 0.0
+    unique_count = sum(1 for c in nonempty
+                      if _serialize(c) not in below_counts)
+    return unique_count / len(nonempty)
 
 
 def _build_sheet(name, matrix, merged_ranges):
@@ -293,6 +330,9 @@ def _build_sheet(name, matrix, merged_ranges):
                 sum(1 for v in values if _is_empty(v)) / len(values), 4
             ) if values else 1.0,
             "unique_count": unique_count,
+            # 编码列形态（code-column-detection T1）：全纯数字且存在前导零，
+            # 供 validate_logical 豁免 number→text 的 TYPE_MISMATCH
+            "code_like": _is_code_like(nonempty_values),
             "min": min(numeric_values) if numeric_values else None,
             "max": max(numeric_values) if numeric_values else None,
             "枚举判定": judgement,

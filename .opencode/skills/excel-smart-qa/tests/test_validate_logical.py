@@ -399,3 +399,82 @@ def test_non_code_numeric_still_mismatch_with_text():
     errors = validate_logical.validate(st, a)
     mismatch = [e["message"] for e in errors if "类型不一致" in e["message"]]
     assert any("运量" in m for m in mismatch), f"普通数值列应仍报错: {mismatch}"
+
+
+# ---- T2：validate 消费 parse 阶段 code_like 标记（缺陷④的形态侧补强）----
+
+def _structure_code_like(cols):
+    """按 {列名: code_like 或 None} 构造结构描述；None 表示字段统计里【没有】code_like 键。"""
+    fields = {}
+    columns = []
+    for i, (name, flag) in enumerate(cols.items()):
+        columns.append({"name": name, "col_idx": i})
+        stats = {"type": "number", "samples": ["01", "02"], "null_rate": 0.0,
+                "unique_count": 2, "min": None, "max": None}
+        if flag is not None:
+            stats["code_like"] = flag
+        fields[name] = stats
+    return {
+        "file": {"path": "t.xlsx", "name": "t.xlsx"},
+        "sheets": [{
+            "name": "主表",
+            "header_row": 1,
+            "columns": columns,
+            "data_range": {"start_row": 2, "end_row": 3, "start_col": 1,
+                           "end_col": len(columns)},
+            "merged_cells": [],
+            "fields": fields,
+        }],
+        "total_rows": 2,
+    }
+
+
+def _sem(col, suggested="text"):
+    return [{"列名": col, "业务含义": col, "字段类型建议": suggested, "单位": None,
+             "枚举取值": []}]
+
+
+def _mismatches(errors):
+    return [e["message"] for e in errors if e["code"] == "TYPE_MISMATCH"]
+
+
+def test_code_like_exempts_lexically_unmatched_column():
+    """缩写编码列 NCESDist（词法不含 code/id）靠 code_like=True 豁免 number→text。"""
+    st = _structure_code_like({"NCESDist": True})
+    a = _analysis(字段语义=_sem("NCESDist"), 候选逻辑模型=[{
+        "表名": "学区表", "表说明": "学区", "粒度": "学区",
+        "字段": [{"字段名": "NCESDist", "来源列": "NCESDist", "字段类型": "VARCHAR",
+                 "字段说明": "学区码", "单位": None, "主键": False}],
+        "表关系": [],
+    }])
+    errors = validate_logical.validate(st, a)
+    assert _mismatches(errors) == [], \
+        f"code_like=True 的缩写编码列不应报 TYPE_MISMATCH: {_mismatches(errors)}"
+
+
+def test_not_code_like_numeric_column_still_mismatch():
+    """普通数值列 code_like=False 时 number→text 仍须报 TYPE_MISMATCH（防过度放宽）。"""
+    st = _structure_code_like({"运量": False})
+    a = _analysis(字段语义=_sem("运量"))
+    errors = validate_logical.validate(st, a)
+    assert any("运量" in m for m in _mismatches(errors)), \
+        f"code_like=False 的普通数值列应仍报错: {_mismatches(errors)}"
+
+
+def test_missing_code_like_key_is_backward_compatible():
+    """旧 structure 无 code_like 键：不抛异常，退化为纯词法判定（非命中列 → 报错）。"""
+    st = _structure_code_like({"NCESDist": None})
+    assert "code_like" not in st["sheets"][0]["fields"]["NCESDist"]
+    a = _analysis(字段语义=_sem("NCESDist"))
+    errors = validate_logical.validate(st, a)  # 不得抛 KeyError/TypeError
+    assert any("NCESDist" in m for m in _mismatches(errors)), \
+        f"无 code_like 键时应退化为词法判定并报错: {_mismatches(errors)}"
+
+
+def test_lexical_hit_still_exempt_without_code_like():
+    """回归：列名 'County Code' 词法命中，code_like 缺省时仍豁免。"""
+    st = _structure_code_like({"County Code": None})
+    a = _analysis(字段语义=_sem("County Code"))
+    errors = validate_logical.validate(st, a)
+    assert _mismatches(errors) == [], \
+        f"词法命中的编码列不应报 TYPE_MISMATCH: {_mismatches(errors)}"
