@@ -457,6 +457,36 @@ def _render_hierarchy_section(hierarchies):
 # 合法 SQL 标识符：中文/字母/数字/下划线（不含空白、分号、引号、注释符等注入字符）
 _SQL_IDENTIFIER_RE = re.compile(r"^[\u4e00-\u9fffA-Za-z0-9_]+$")
 
+# 危险字符：SQL 注入相关（引号/反引号/分号/反斜杠/注释符/括号外的运算符）。
+# 含这些字符的标识符必须拒绝，不得靠清洗「洗白」后放行——安全边界不因便利放松。
+_INJECTION_CHARS_RE = re.compile(r"""['"`;\\]|--|/\*|\*/""")
+
+# 可安全清洗为下划线的分隔符：空白、半/全角括号、连字符、点、逗号、冒号、顿号等
+# 「列名里常见但非 SQL 合法」的排版字符。它们不是注入向量，转下划线即可。
+_CLEANABLE_SEP_RX = re.compile(r"[\s()（）\-.,:：、·+/&%'\"”’‘【】\[\]]+")
+
+
+def _clean_identifier(name, label="标识符"):
+    """确定性清洗标识符：安全分隔符→下划线；含注入字符仍拒绝。
+
+    复现 BIRD california_schools 缺陷⑤：普通表路径（非层级表）下 analysis2
+    字段名沿用原始列名 'Academic Year'/'Enrollment (K-12)'，旧 _safe_identifier
+    遇空格/括号直接抛错致 render 崩溃。层级表有 _clean_field_name 兜底，普通表缺。
+
+    与 hierarchy._clean_field_name 的区别：这里先做注入检测，含引号/分号/注释符
+    等危险字符一律拒绝（安全优先），仅把无危险的排版分隔符清洗为下划线。
+    连续下划线折叠、首尾下划线去除；清洗后为空则保留原名交由校验报错。
+    """
+    if not isinstance(name, str):
+        raise ValueError(f"非法 {label}: {name!r}（非字符串）")
+    if _INJECTION_CHARS_RE.search(name):
+        raise ValueError(f"非法 {label}: {name!r}（含注入字符）")
+    cleaned = _CLEANABLE_SEP_RX.sub("_", name)
+    cleaned = re.sub(r"_+", "_", cleaned).strip("_")
+    if not cleaned:
+        raise ValueError(f"非法 {label}: {name!r}（清洗后为空）")
+    return cleaned
+
 
 def _safe_identifier(name, label="标识符"):
     """校验 SQL 标识符合法性；非法则抛 ValueError（防止注入进入建表 SQL）。"""
@@ -492,12 +522,22 @@ def _render_create_sql_with_warnings(table):
     - extras: 附加语句列表（索引=index 生成独立 CREATE INDEX；约束回退警告为 str）
     其中 extras 中 str 为回退警告，dict 为 {type: "index", stmt: "CREATE INDEX ..."}。
     """
-    table_name = _safe_identifier(table["表名"], "表名")
+    table_name = _clean_identifier(table["表名"], "表名")
     warnings = []
     col_defs = []
     index_statements = []
+    used_names = set()
     for c in table["columns"]:
-        col_name = _safe_identifier(c["字段名"], "字段名")
+        # 清洗字段名（空格/括号等安全分隔符→下划线），注入字符仍拒绝。
+        # 只改用于建 SQL 的 col_name；c["源列"] 保持原始名供 load 映射单元格。
+        col_name = _clean_identifier(c["字段名"], "字段名")
+        # 清洗后重名去重：追加 _2/_3…（对齐 hierarchy._clean_field_name）
+        if col_name in used_names:
+            base, n = col_name, 2
+            while col_name in used_names:
+                col_name = f"{base}_{n}"
+                n += 1
+        used_names.add(col_name)
         parts = [col_name, _type_with_constraint(c, warnings)]
         if c.get("是否可空") is False:
             parts.append("NOT NULL")

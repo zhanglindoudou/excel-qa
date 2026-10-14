@@ -955,3 +955,53 @@ def test_coerce_unit_numeric_exact_unit_match():
     assert cols["hkd"]["字段类型"] == "VARCHAR"       # 亿港元 → 不折算
     assert cols["deg"]["字段类型"] == "VARCHAR"       # 度 → 不折算
 
+
+
+# ---- 缺陷⑤：普通表字段名含空格未清洗导致建表报错 ----
+
+def test_create_sql_cleans_space_in_field_name():
+    """字段名含空格（如 'Academic Year'）应确定性清洗为下划线，不再报错。
+
+    复现 BIRD california_schools：普通表路径（非层级表）下 analysis2 字段名
+    直接沿用原始列名 'Academic Year'，旧 _safe_identifier 遇空格抛 ValueError
+    致 render_assets 崩溃、入库失败。层级表路径本有 _clean_field_name 清洗，
+    普通表缺此兜底。清洗仅作用于「字段名」，「源列」保持原始名供装载映射。
+    """
+    t = {
+        "表名": "frpm",
+        "columns": [
+            {"字段名": "Academic Year", "源列": "Academic Year", "字段类型": "VARCHAR",
+             "是否可空": True, "主键": False},
+            {"字段名": "Enrollment (K-12)", "源列": "Enrollment (K-12)",
+             "字段类型": "INT", "是否可空": True, "主键": False},
+        ],
+    }
+    sql, extras = render_assets._render_create_sql_with_warnings(t)
+    assert "Academic_Year" in sql, f"空格应清洗为下划线: {sql}"
+    assert "Academic Year" not in sql.split("(")[0], "非法空格不得留在标识符中"
+    # 源列不被破坏：清洗只改字段名，源列仍是原始 'Academic Year'（load 靠它映射单元格）
+    assert t["columns"][0]["源列"] == "Academic Year"
+
+
+def test_create_sql_still_rejects_injection_chars():
+    """清洗不得放松安全边界：SQL 注入字符（引号/分号/注释符）仍须拒绝。"""
+    t = {
+        "表名": "正常表",
+        "columns": [{"字段名": "a'; DROP TABLE x; --", "源列": "x",
+                     "字段类型": "VARCHAR", "是否可空": True, "主键": False}],
+    }
+    with pytest.raises(ValueError, match="非法 字段名"):
+        render_assets._render_create_sql_with_warnings(t)
+
+
+def test_cleaned_field_name_dedup_collision():
+    """清洗后重名的字段追加 _2/_3 去重（对齐 hierarchy 规则）。"""
+    t = {
+        "表名": "t",
+        "columns": [
+            {"字段名": "a b", "源列": "a b", "字段类型": "INT", "是否可空": True, "主键": False},
+            {"字段名": "a-b", "源列": "a-b", "字段类型": "INT", "是否可空": True, "主键": False},
+        ],
+    }
+    sql, _ = render_assets._render_create_sql_with_warnings(t)
+    assert "a_b" in sql and "a_b_2" in sql, f"重名应去重: {sql}"
