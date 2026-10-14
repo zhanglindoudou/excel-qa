@@ -137,6 +137,13 @@ def _path_of(stack, lvl, nm):
 
 _SEQ_COL_CANDIDATES = ("序号", "序", "编号", "no.", "no", "#")
 
+# 层级表「分组（上级）行数」上限：超过即判为非层级，不产出 hierarchy 段。
+# 真层级表的骨架是「一个组挂多条明细」，组数通常个位到百级；宽事实表被误判时
+# 几乎每行都成组（BIRD frpm ~9,941 组）。sum_check 逐组×逐数值列判定并整体
+# 序列化进 structure JSON → 分析 prompt 达 5.37M tokens > 模型上限 1,048,576，
+# 入库失败。识别启发式无法可靠分离二者，故以产物规模作硬护栏。
+MAX_HIERARCHY_GROUP_ROWS = 500
+
 
 def find_seq_col(columns, matrix):
     """序号列识别（spec §5.1.1）：列名候选匹配 → 层级形态验证 → 无命中时特征评分。
@@ -150,7 +157,7 @@ def find_seq_col(columns, matrix):
         return [r[col_idx] for r in matrix
                 if col_idx < len(r) and not _empty(r[col_idx])]
 
-    def _validate(col_idx):
+    def _validate(col_idx, name_evidence=False):
         vals = _nonempty_vals(col_idx)
         if not vals:
             return False
@@ -166,22 +173,45 @@ def find_seq_col(columns, matrix):
         )
         levels = set()
         for r in matrix:
-            p, _ = pattern_of(r[col_idx] if col_idx < len(r) else None)
+            p, _ = pattern_of(r[col_idx if col_idx < len(r) else 0]
+                             if col_idx < len(r) else None)
             if p != "EMPTY" and p != "OTHER":
                 levels.add(p)
-        # 「多级别」证据须来自真正的层级编号模式。纯数值指标列（如「场均进球」
-        # 0.3/2）会凑出 DOT+PLAIN 两模式而误判为层级并丢表——其 DOT 是小数度量
-        # （含前导零小数段），非层级点分号（各段为正整数）。故：仅当存在空序号叶子，
-        # 或多级别里至少有一个是 CHINESE/PAREN/CIRCLED/LETTER（真层级标记族），
-        # 或 DOT 段的每一段都是正整数（形如 1.2/3.1.4）时，才认可多级别。
+        # ── 序号基数闸门（核心判据）───────────────────────────────
+        # 层级序号的本质是「每个编号标识一个组/条目」，序号列的**去重值数应接近
+        # 行数**；反之，外键列（同一 district_id 对应几十所学校）、布尔列（0/1）、
+        # 度量列（分数/经纬度）的值大量重复，基数远低于行数。
+        # 实测分界（uniq_vals / 数据行数）：
+        #   真层级样例：中文三级 0.714、点分多层级 1.0、序号+空叶 0.333
+        #   BIRD 误判列：Charter(Y/N) 0.000、NCESDist 0.067、race_id 0.081、
+        #              AvgScrRead 0.119
+        # 取 0.25 作阈值（落在两侧最值之间且偏向真侧，宁可漏判不误伤大表）。
+        # 旧实现完全没有这条闸门，只凭「有空值行」+「模式规整」就认定层级，于是
+        # 宽表里零星空值让任意 PLAIN/DOT 列都能凑出层级证据；sum_check 随之对
+        # 近万「分组行」逐列判定，产出 6.3M 字符塞进分析 prompt
+        # （5.37M tokens > 模型上限 1,048,576），入库直接失败。
+        SEQ_MIN_UNIQ_RATIO = 0.25
+        n_rows = len(matrix)
+        if n_rows > 0 and len(set(map(str, vals))) / n_rows < SEQ_MIN_UNIQ_RATIO:
+            return False
+        HIER_FAMILIES = {"CHINESE", "PAREN", "CIRCLED", "LETTER"}
+        # 「点分层级号」的严格形态：**每个** DOT 值的每一段都是正整数且 ≤ 2 位
+        # （1.2 / 3.1.4）。拦住小数度量：Latitude=37.658212 第二段 6 位超限；
+        # Percent Eligible Free=0.5197… 首段 0 非正整数。
+        dotted_vals = [v for v in vals if pattern_of(v)[0] == "DOT"]
+        int_dotted = bool(dotted_vals) and all(
+            seg.isdigit() and int(seg) > 0 and len(seg) <= 2
+            for v in dotted_vals
+            for seg in str(v).strip().split("."))
+        if dotted_vals and not int_dotted:
+            return False
         if len(levels) >= 2 and not has_empty_leaf:
-            hier_families = {"CHINESE", "PAREN", "CIRCLED", "LETTER"}
-            int_dotted = any(
-                pattern_of(v)[0] == "DOT" and all(
-                    seg.isdigit() and int(seg) > 0 for seg in str(v).strip().split("."))
-                for v in vals
-            )
-            if not (levels & hier_families) and not int_dotted:
+            # 「多级别」证据须来自真正的层级编号模式。纯数值指标列（如「场均进球」
+            # 0.3/2）会凑出 DOT+PLAIN 两模式而误判为层级并丢表——其 DOT 是小数度量
+            # （含前导零小数段），非层级点分号（各段为正整数）。故：仅当存在空序号叶子，
+            # 或多级别里至少有一个是 CHINESE/PAREN/CIRCLED/LETTER（真层级标记族），
+            # 或 DOT 段的每一段都是正整数（形如 1.2/3.1.4）时，才认可多级别。
+            if not (levels & HIER_FAMILIES) and not int_dotted:
                 return False
         return has_empty_leaf or len(levels) >= 2
 
@@ -191,7 +221,7 @@ def find_seq_col(columns, matrix):
     for idx, c in enumerate(columns):
         nm = str(c["name"]).strip().lower()
         if any(cand in nm for cand in _SEQ_COL_CANDIDATES):
-            if _validate(c.get("col_idx", idx)):
+            if _validate(c.get("col_idx", idx), name_evidence=True):
                 return idx
             return None
     # 2. 特征评分：模式族占比 ≥80% 且通过验证的列中取占比最高者；平局取先出现列（F4）
@@ -435,6 +465,9 @@ def detect_hierarchy(sheet, matrix):
     流程：数据区切片 → 找序号列（find_seq_col）→ classify_rows → 行号偏移
     （数据区相对 → Excel 绝对）→ 层级行非空列并集 → build_draft → sum_check
     → 组装 hierarchy 段。seq_col/name_col 键为列名。
+
+    规模护栏：分组行数超过 MAX_HIERARCHY_GROUP_ROWS 时直接判为非层级并返回 None，
+    详见该常量注释。
     """
     start = sheet["data_range"]["start_row"]
     data_matrix = matrix[start - 1:]  # 数据区矩阵（不含表头，1-based start_row）
@@ -450,6 +483,18 @@ def detect_hierarchy(sheet, matrix):
     rows = classify_rows(data_matrix, seq_col_ci, name_col_ci)
     if not rows or not any(not r["is_detail"] for r in rows):
         return None  # 全是叶子/无层级行 → 非层级
+    # ── 产物规模护栏 ─────────────────────────────────────────────
+    # 分组（上级）行数超过上限即判为非层级表，不产出 hierarchy 段。
+    # 依据：真层级表的骨架是「一个组挂多条明细」，组数通常个位到百级；
+    # 而宽事实表被误判时几乎每行都成了组（BIRD frpm ~9,941 组、schools
+    # 12,646 组）。sum_check 对每个组 × 每个数值列逐一判定并全部序列化进
+    # structure JSON，整体注入分析 LLM prompt 后达 5.37M tokens
+    # （> 模型上限 1,048,576），入库直接失败。
+    # 识别启发式无法可靠区分二者（基数、点分段长、组占比均试过重叠），
+    # 故以产物规模为硬护栏：宁可漏判超大「伪层级」，也不让入库整链崩掉。
+    group_rows = sum(1 for r in rows if not r["is_detail"])
+    if group_rows > MAX_HIERARCHY_GROUP_ROWS:
+        return None
     # 行号偏移：数据区相对行号 → Excel 绝对行号（sum_check/level_specs 用完整 matrix）
     offset = start - 1
     for r in rows:

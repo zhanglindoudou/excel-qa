@@ -417,3 +417,135 @@ def test_draft_errors_accepts_llm_template_format():
         {"表名": "S", "表说明": "", "columns": [{"字段名": "id", "字段类型": "INT", "源列": None}],
          "表关系": []}]
     assert draft_errors(structure, tables) == []
+
+# ---- 层级误判闸门：低基数外键/布尔/度量列不得当序号列（BIRD 入库爆上下文）----
+
+def test_find_seq_col_rejects_low_uniq_boolean_column():
+    """布尔列（0/1）+ 少量空值行 → 不构成层级证据，必须拒绝。
+
+    复现 BIRD california_schools.frpm：9986 行的 'Charter School (Y/N)' 列
+    只有 0/1 两个取值，靠表里 45 行空值凑出「空序号叶子」被误判为层级表，
+    sum_check 产出 6.3M 字符塞进分析 prompt（5.37M tokens > 模型上限 1M）。
+    """
+    cols = [{"name": "CDSCode", "col_idx": 0},
+            {"name": "County Name", "col_idx": 1},
+            {"name": "Charter School (Y/N)", "col_idx": 2}]
+    matrix = []
+    for i in range(200):
+        # 每 5 行造一个该列为空的行（模拟 frpm 的空值分布）
+        charter = None if i % 5 == 0 else str(i % 2)
+        matrix.append([str(1000 + i), f"县{i}", charter])
+    assert find_seq_col(cols, matrix) is None
+
+
+def test_find_seq_col_rejects_foreign_key_column():
+    """高重复外键列（uniq/rows 极低）不是序号列。
+
+    复现 BIRD schools.NCESDist / superhero.race_id：外键列值大量重复
+    （同一地区多所学校），模式族全是 PLAIN、且存在空值行，被误判为层级。
+    """
+    cols = [{"name": "school_id", "col_idx": 0},
+            {"name": "NCESDist", "col_idx": 1},
+            {"name": "School", "col_idx": 2}]
+    matrix = []
+    for i in range(300):
+        dist = str(100 + (i // 10))          # 30 个区，每个 10 校
+        school = None if i % 37 == 0 else f"学校{i}"
+        matrix.append([str(i), dist, school])
+    assert find_seq_col(cols, matrix) is None
+
+
+def test_find_seq_col_rejects_metric_column_with_empty_rows():
+    """满值数值度量列即使有空单元格也应拒绝（既有规则的加强版）。
+
+    既有 test_find_seq_col_rejects_full_numeric_metric_no_empty 只覆盖「无空值」
+    情形；真实宽表常有零星缺失。本例用真实分数分布（大量学校同分 → 值重复），
+    配合空值行凑出的假叶子证据，必须被序号唯一性闸门拦下。
+    """
+    cols = [{"name": "id", "col_idx": 0}, {"name": "AvgScrRead", "col_idx": 1}]
+    matrix = []
+    for i in range(150):
+        score = None if i % 23 == 0 else str(400 + (i % 12) * 10)   # 12 档，大量重复
+        matrix.append([str(i), score])
+    assert find_seq_col(cols, matrix) is None
+
+
+def test_find_seq_col_still_accepts_real_hierarchy_seq():
+    """收紧后真层级形态必须仍然通过（防过度收紧导致层级能力丢失）。"""
+    # 中文/括号/阿拉伯三级嵌套，序号唯一
+    cols = [{"name": "项目", "col_idx": 0}, {"name": "序号", "col_idx": 1}]
+    matrix = [["建设库", "一"], ["支线管道", "（一）"], ["中俄东线南段", "1"],
+              ["互联互通", "（二）"], ["鄂安沧管道", "2"], ["前期库", "二"],
+              ["广东省管网", "3"]]
+    assert find_seq_col(cols, matrix) == 1
+    # 点分式多层级
+    cols2 = [{"name": "序号", "col_idx": 0}, {"name": "名称", "col_idx": 1}]
+    matrix2 = [["1", "A"], ["1.1", "A1"], ["1.2", "A2"], ["1.2.1", "A21"],
+               ["2", "B"], ["2.1", "B1"]]
+    assert find_seq_col(cols2, matrix2) == 0
+
+
+# ---- 产物规模护栏：层级段不得撑爆下游分析 prompt ----
+
+def test_detect_hierarchy_rejects_oversized_group_count():
+    """分组行数超过上限时不产出 hierarchy（防 sum_check 生成 MB 级 JSON）。
+
+    复现 BIRD california_schools.frpm：宽表被误判为层级后，sum_check 对
+    ~9,941 个「分组行」× 数十个数值列逐一判定，hierarchy 段达 7.4M 字符，
+    整体塞进分析 LLM 即 5.37M tokens > 模型上限 1,048,576，入库直接失败。
+    真层级表的组数是个位到百量级（组→多明细），不可能上千。
+    """
+    from scripts.hierarchy import detect_hierarchy, MAX_HIERARCHY_GROUP_ROWS
+    n_groups = MAX_HIERARCHY_GROUP_ROWS + 50
+    matrix = [["序号", "名称", "金额"]]
+    for g in range(n_groups):
+        matrix.append([str(g + 1), f"组{g}", None])
+        for d in range(2):
+            matrix.append([None, f"明细{g}-{d}", float(g * 10 + d)])
+    cols = [{"name": h, "col_idx": i} for i, h in enumerate(matrix[0])]
+    sheet = {"name": "大表", "columns": cols,
+             "fields": {"金额": {"type": "number"}},
+             "data_range": {"start_row": 2}}
+    assert detect_hierarchy(sheet, matrix) is None
+
+
+def test_detect_hierarchy_keeps_normal_sized_hierarchy():
+    """规模护栏不得误伤正常量级的层级表。"""
+    from scripts.hierarchy import detect_hierarchy
+    matrix = [["序号", "名称", "金额"],
+              ["一", "建设库", None],
+              ["（一）", "支线管道", None],
+              ["1", "中俄东线南段", 600.0],
+              ["（二）", "互联互通", None],
+              ["1", "鄂安沧管道", 500.0],
+              ["二", "前期库", None],
+              ["（一）", "广东省管网", 300.0]]
+    cols = [{"name": h, "col_idx": i} for i, h in enumerate(matrix[0])]
+    sheet = {"name": "管线", "columns": cols,
+             "fields": {"金额": {"type": "number"}},
+             "data_range": {"start_row": 2}}
+    h = detect_hierarchy(sheet, matrix)
+    assert h is not None and len(h["rows"]) == 7
+
+
+def test_hierarchy_json_size_bounded():
+    """hierarchy 段序列化后必须远小于 LLM 上下文预算（硬护栏兜底）。
+
+    即便通过前面所有识别，产物大小仍受约束：取一个刚好卡在组数上限的表，
+    断言 json.dumps(hierarchy) < 500KB（BIRD 事故里是 7.4MB）。
+    """
+    import json
+    from scripts.hierarchy import detect_hierarchy, MAX_HIERARCHY_GROUP_ROWS
+    n_groups = MAX_HIERARCHY_GROUP_ROWS
+    matrix = [["序号", "名称"] + [f"指标{i}" for i in range(20)]]
+    for g in range(n_groups):
+        matrix.append([str(g + 1), f"组{g}"] + [float(g + i) for i in range(20)])
+        matrix.append([None, f"明细{g}", *[float(i) for i in range(20)]])
+    cols = [{"name": h, "col_idx": i} for i, h in enumerate(matrix[0])]
+    fields = {f"指标{i}": {"type": "number"} for i in range(20)}
+    sheet = {"name": "宽层级表", "columns": cols, "fields": fields,
+             "data_range": {"start_row": 2}}
+    h = detect_hierarchy(sheet, matrix)
+    if h is not None:
+        size = len(json.dumps(h, ensure_ascii=False))
+        assert size < 500_000, f"hierarchy 段过大: {size} 字符"
