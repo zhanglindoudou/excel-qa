@@ -8,6 +8,7 @@
 
 | 文档 | 内容 | 对应代码 |
 |---|---|---|
+| [PROJECT-STATUS.md](PROJECT-STATUS.md) | **项目实况看板（滚动更新）**：运行环境实测状态、最新测评分数与失败分布、已解决问题（MinIO 端点根治等）、当前 SQL 层问题、优化思路候选、待办风险、复现命令 | 全部 |
 | [architecture.md](architecture.md) | 总体架构、组件关系、两条核心数据流、设计约束 | 全部 |
 | [backend-api.md](backend-api.md) | 全部 REST API 端点、请求/响应格式、SSE 事件协议、错误语义 | `docker/backend/app/routers/*` |
 | [backend-internals.md](backend-internals.md) | 任务存储（Redis）、SSE 双通道、入库串行队列、僵尸任务清扫、LLM 客户端、配置体系 | `docker/backend/app/*` |
@@ -22,6 +23,7 @@
 ## 快速导航
 
 - **想了解整体怎么运转** → 先读 [architecture.md](architecture.md)
+- **想知道现在做到哪、卡在哪、下一步做什么** → 先读 [PROJECT-STATUS.md](PROJECT-STATUS.md)
 - **要对接/调试接口** → [backend-api.md](backend-api.md)
 - **新 session 了解问答系统** → 先读 [qa-pipeline.md](qa-pipeline.md)（自包含：无需通读代码即掌握全链路）
 - **新 session 了解入库管线 / 做入库优化** → 先读 [ingest-full-reference.md](ingest-full-reference.md)（自包含：CLI/参数/错误码/常量全量，含已讨论未实施的优化清单）

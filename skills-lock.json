@@ -84,6 +84,12 @@
       "sourceType": "github",
       "skillPath": "skills/writing-skills/SKILL.md",
       "computedHash": "53029c15e0ffbd39d93e9f3b1b20ee7ffd2cde7f0bbdf96a7b547f4c399688a9"
+    },
+    "remotion-code-motion-explainer": {
+      "source": "vibe-motion/remotion-code-motion-explainer",
+      "sourceType": "github",
+      "skillPath": "SKILL.md",
+      "computedHash": "7ffa799bf318baa13f58b3066cb81684c0a27d5003d6795a31d4f731d700af9c"
     }
   }
 }

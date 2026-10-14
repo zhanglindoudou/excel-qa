@@ -18,4 +18,4 @@
 ## 4. 收尾
 - [x] 4.1 跑全量 skill 测试套件，记录 passed/failed（既有 6 项环境失败除外）
 - [x] 4.2 用真实 california_schools 走 parse 验证各编码列 code_like=true、普通列 false（见 test_parse_excel::test_code_like_on_real_bird_california_schools）
-- [ ] 4.3 勾选本文件所有任务并提交（feat: 编码列识别 code_like）
+- [x] 4.3 勾选本文件所有任务并提交（feat: 编码列识别 code_like）
