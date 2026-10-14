@@ -61,3 +61,34 @@ Thumbs.db
 data/
 data/knowledge-assets/
 data/*.db
+
+# 会话临时产物（探针脚本/评测日志/缓存，非版本内容）
+.check_*.py
+.dump_all.py
+.ingest_probe.py
+.ingest_test.py
+.v1[0-9]_*.py
+.v1[0-9]_*.log
+.v2[0-9]*.log
+reaask_v*.log
+.*_judge.log
+.*_rerun.log
+.*_ask.log
+.npm-cache/
+.venv-tts/
+.agents/
+scripts/eval/_scratch/
+# 报告归档与备份快照（运行时留档，不入库）
+docs/superpowers/reports/*.bak.json
+docs/superpowers/reports/archive/
+docs/superpowers/reports/eval_results_v*.json
+docs/superpowers/reports/judge_v*.json
+docs/superpowers/reports/*_before_v*.md
+docs/superpowers/reports/revert_cascade_delete.py
+video/
+# 历史评测探针/patch 脚本（一次性调试用）
+scripts/eval/diff_v*.py
+scripts/eval/patch_v*.py
+scripts/eval/reaask_v*.py
+scripts/eval/run_eval_batch3.py
+scripts/eval/t_*.py
