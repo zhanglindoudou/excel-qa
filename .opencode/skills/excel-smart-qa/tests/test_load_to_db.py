@@ -325,3 +325,58 @@ def test_load_hierarchy_numeric_seq_adapted_to_string(tmp_path, monkeypatch):
     grows = groups[0]
     assert len(grows) == 1
     assert grows[0][1] == "1", f"层级行数字序号应转字符串: {grows[0][1]!r}"
+
+
+# ---- 缺陷③：占位符 "-" 被当汇总行整行剔除 ----
+
+def _make_xlsx_placeholder(path):
+    """构造含「占位符 -」的明细表：某些行的 full_name 列为 '-'（表示无全名）。
+
+    复现 BIRD superhero：full_name 有 125 个 '-'，被 _is_summary_row 误判为
+    展示性汇总行整行剔除，导致入库丢 17% 明细行。
+    """
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "hero"
+    ws.append(["id", "hero_name", "full_name", "height_cm"])
+    ws.append([1, "3-D Man", "Charles Chandler", 188])
+    ws.append([2, "A-Bomb", "Richard Milhouse", 203])
+    ws.append([3, "Abin Sur", "-", 190])       # full_name 是占位符 '-'
+    ws.append([4, "Angela", "-", 175])          # 同上
+    ws.append([5, "Apollo", "Timothy Hunter", 185])
+    wb.save(str(path))
+
+
+def test_read_table_rows_keeps_detail_with_dash_placeholder(tmp_path):
+    """明细行某列为占位符 '-' 时不应整行剔除。
+
+    '-'/'—' 作单元格占位符表达「该字段无值」，与「合计/总计」这类真正的
+    展示性汇总行性质完全不同。旧实现只要任一单元格是 '-'/'—' 就剔整行，
+    造成大面积静默丢数据。
+    """
+    xlsx = tmp_path / "hero.xlsx"
+    _make_xlsx_placeholder(xlsx)
+    rows = load_to_db._read_table_rows(
+        str(xlsx), "hero", ["id", "hero_name", "full_name", "height_cm"])
+    ids = [r[0] for r in rows]
+    assert 3 in ids and 4 in ids, f"含 '-' 占位符的明细行被误删: {ids}"
+    assert len(rows) == 5, f"应保留全部 5 行, 实得 {len(rows)}"
+
+
+def test_read_table_rows_still_drops_real_summary_row(tmp_path):
+    """收紧后仍须剔除真正的汇总行（合计/总计/小计/Grand Total）。"""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "sales"
+    ws.append(["region", "product", "amount"])
+    ws.append(["华东", "A", 100])
+    ws.append(["华南", "B", 200])
+    ws.append(["合计", "", 300])          # 真汇总行
+    ws.append(["总计", "全部", 300])      # 真汇总行
+    ws.append(["华北", "C", 50])
+    wb.save(str(tmp_path / "sales.xlsx"))
+    rows = load_to_db._read_table_rows(
+        str(tmp_path / "sales.xlsx"), "sales", ["region", "product", "amount"])
+    regions = [r[0] for r in rows]
+    assert "合计" not in regions and "总计" not in regions
+    assert len(rows) == 3, f"应剔除 2 个汇总行保留 3 行, 实得 {len(rows)}"

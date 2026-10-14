@@ -207,11 +207,14 @@ def _read_table_rows(excel_path, sheet_name, source_cols):
     wb = _load_workbook(excel_path)
 
     def _is_summary_row(row):
+        # 只剔除「明确带合计语义」的行：单元格含 合计/总计/小计/Grand Total。
+        # 不再因纯占位符 "-" / "—" 剔整行——这类符号在明细表里表达「该字段无值」
+        # （如 BIRD superhero.full_name 有 125 个 '-'），与展示性汇总行性质不同。
+        # 旧实现把 "-"/"—" 也列入剔除条件，导致任一列填占位符即整行静默丢失，
+        # superhero 入库丢 17% 明细行，下游所有统计口径被污染且不报错。
         for v in row:
-            if isinstance(v, str):
-                s = v.strip()
-                if s in ("—", "-") or any(k in s for k in ("合计", "总计", "小计", "Grand Total")):
-                    return True
+            if isinstance(v, str) and any(k in v for k in ("合计", "总计", "小计", "Grand Total")):
+                return True
         return False
 
     def _read_by_header(ws):
