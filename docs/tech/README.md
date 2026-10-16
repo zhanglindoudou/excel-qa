@@ -19,6 +19,7 @@
 | [frontend.md](frontend.md) | 前端页面/组件/组合式函数/状态流转、设计令牌与样式系统 | `docker/frontend/src/*` |
 | [deployment.md](deployment.md) | Docker 部署、环境变量全表、镜像构建、日志排障、数据清理 | `docker/*` |
 | [testing.md](testing.md) | 三套测试体系（skill / backend / frontend）、运行方式、环境依赖 | `**/tests/` |
+| [../diagrams/](../diagrams/README.md) | **交互式架构图**（Archify 生成）：技术架构 / 问答时序 / 数据血缘 / 问句流程，浏览器直接打开可交互、导出 PNG/SVG | 全部 |
 
 ## 快速导航
 

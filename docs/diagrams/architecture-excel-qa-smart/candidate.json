@@ -1,0 +1,663 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Excel 智能问数系统 · 整体技术架构",
+    "subtitle": "上传入库与问答检索双链路（Vue3+Nginx / FastAPI / RAG Skill / PG+pgvector）",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "output": ".archify/architecture-excel-qa-smart/excel-qa-architecture.html",
+    "repository": {
+      "url": "https://github.com/zhanglindoudou/excel-qa",
+      "link_mode": "local-only",
+      "revision": "98fe96647cad8e80ee53c64b83cc1113a5f1cfa6"
+    },
+    "views": [
+      {
+        "id": "v-ingest",
+        "label": "入库链路",
+        "focus": [
+          "user",
+          "nginx",
+          "api",
+          "ingest",
+          "skill_old",
+          "pg",
+          "minio"
+        ],
+        "note": "上传 Excel → 解析/LLM分析/校验修正 → materialize + vectorize 落 PG 与 MinIO"
+      },
+      {
+        "id": "v-ask",
+        "label": "问答主路径",
+        "focus": [
+          "user",
+          "nginx",
+          "api",
+          "ask",
+          "rag",
+          "pg",
+          "embed",
+          "rerank",
+          "llm"
+        ],
+        "note": "改写→混合检索→rerank→SQL生成(多重校验)→执行→总结，SSE 推流"
+      },
+      {
+        "id": "v-fallback",
+        "label": "兜底与外部服务",
+        "focus": [
+          "ingest",
+          "opencode",
+          "llm",
+          "embed",
+          "rerank"
+        ],
+        "note": "修正轮次耗尽后由 qa-opencode 深度诊断；三类推理服务在 compose 网外"
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "user",
+      "type": "external",
+      "label": "用户浏览器",
+      "sublabel": "SPA + SSE 订阅",
+      "pos": [
+        40,
+        320
+      ],
+      "size": [
+        140,
+        60
+      ]
+    },
+    {
+      "id": "nginx",
+      "type": "frontend",
+      "label": "qa-frontend",
+      "sublabel": "Vue3 SPA · Nginx :80",
+      "tag": "反代 /api/",
+      "sources": [
+        {
+          "path": "docker/frontend/nginx.conf",
+          "line": 3,
+          "end_line": 8,
+          "label": "/api/ 反代 qa-backend:8000"
+        },
+        {
+          "path": "docker/frontend/package.json",
+          "line": 10,
+          "end_line": 15,
+          "label": "vue3 + element-plus 依赖"
+        },
+        {
+          "path": "docker/docker-compose.yml",
+          "line": 63,
+          "end_line": 70,
+          "label": "qa-frontend 容器 :8083"
+        }
+      ],
+      "pos": [
+        260,
+        320
+      ],
+      "size": [
+        160,
+        64
+      ]
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "qa-backend API",
+      "sublabel": "FastAPI :8000 路由层",
+      "sources": [
+        {
+          "path": "docker/backend/app/main.py",
+          "line": 20,
+          "end_line": 24,
+          "label": "注册 ingest/ask/qa/datasets/stats"
+        },
+        {
+          "path": "docker/backend/app/routers/ask.py",
+          "line": 23,
+          "end_line": 30,
+          "label": "POST /api/ask 起后台线程"
+        },
+        {
+          "path": "docker/backend/app/main.py",
+          "line": 57,
+          "end_line": 59,
+          "label": "启动入库队列 worker"
+        }
+      ],
+      "pos": [
+        525,
+        320
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "redis",
+      "type": "database",
+      "label": "Redis",
+      "sublabel": "任务状态 · TTL 7d",
+      "tag": "pub/sub qa:tasks",
+      "sources": [
+        {
+          "path": "docker/backend/app/task_store.py",
+          "line": 22,
+          "end_line": 27,
+          "label": "TaskStore Redis 连接"
+        },
+        {
+          "path": "docker/backend/app/task_store.py",
+          "line": 29,
+          "end_line": 34,
+          "label": "_broadcast 发布事件"
+        },
+        {
+          "path": "docker/backend/app/sse.py",
+          "line": 6,
+          "end_line": 27,
+          "label": "sse_stream 轮询推 stage"
+        }
+      ],
+      "pos": [
+        535,
+        120
+      ],
+      "size": [
+        150,
+        60
+      ]
+    },
+    {
+      "id": "ask",
+      "type": "backend",
+      "label": "ask_service",
+      "sublabel": "问答编排 run_ask",
+      "sources": [
+        {
+          "path": "docker/backend/app/ask_service.py",
+          "line": 154,
+          "end_line": 166,
+          "label": "run_ask 六阶段编排"
+        },
+        {
+          "path": "docker/backend/app/ask_service.py",
+          "line": 184,
+          "end_line": 195,
+          "label": "rewrite/retrieve/rerank 阶段"
+        },
+        {
+          "path": "docker/backend/app/ask_service.py",
+          "line": 465,
+          "end_line": 481,
+          "label": "summarizing → summarize_answer"
+        }
+      ],
+      "pos": [
+        785,
+        320
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "rag",
+      "type": "backend",
+      "label": "rag_pipeline",
+      "sublabel": "检索·SQL生成·闸门",
+      "tag": "excel-smart-qa-search",
+      "sources": [
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py",
+          "line": 138,
+          "end_line": 180,
+          "label": "rewrite_query LLM 改写"
+        },
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py",
+          "line": 292,
+          "end_line": 377,
+          "label": "retrieve_top5 向量+关键词+RRF"
+        },
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py",
+          "line": 2529,
+          "end_line": 2529,
+          "label": "generate_candidates 多候选"
+        }
+      ],
+      "pos": [
+        1025,
+        320
+      ],
+      "size": [
+        180,
+        64
+      ]
+    },
+    {
+      "id": "ingest",
+      "type": "backend",
+      "label": "ingest_service",
+      "sublabel": "入库编排 subprocess",
+      "sources": [
+        {
+          "path": "docker/backend/app/ingest_service.py",
+          "line": 1088,
+          "end_line": 1092,
+          "label": "parsing: scripts.parse_excel"
+        },
+        {
+          "path": "docker/backend/app/ingest_service.py",
+          "line": 1179,
+          "end_line": 1192,
+          "label": "materialize + vectorize_chunks"
+        },
+        {
+          "path": "docker/backend/app/ingest_service.py",
+          "line": 1255,
+          "end_line": 1278,
+          "label": "_trigger_diagnose opencode 兜底"
+        }
+      ],
+      "pos": [
+        525,
+        620
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "skill_old",
+      "type": "backend",
+      "label": "入库 skill 脚本",
+      "sublabel": "parse/render/materialize/vectorize",
+      "tag": "excel-smart-qa",
+      "sources": [
+        {
+          "path": ".opencode/skills/excel-smart-qa/scripts/materialize.py",
+          "line": 19,
+          "end_line": 42,
+          "label": "load/upload/relations 三步"
+        },
+        {
+          "path": ".opencode/skills/excel-smart-qa/scripts/vectorize_chunks.py",
+          "line": 5,
+          "end_line": 17,
+          "label": "写 asset_chunk_vectors"
+        }
+      ],
+      "pos": [
+        785,
+        620
+      ],
+      "size": [
+        180,
+        64
+      ]
+    },
+    {
+      "id": "opencode",
+      "type": "backend",
+      "label": "qa-opencode",
+      "sublabel": "兜底诊断 serve :4096",
+      "sources": [
+        {
+          "path": "docker/docker-compose.yml",
+          "line": 72,
+          "end_line": 85,
+          "label": "qa-opencode 容器定义"
+        },
+        {
+          "path": "docker/backend/app/ingest_service.py",
+          "line": 1274,
+          "end_line": 1296,
+          "label": "POST /session 发诊断 prompt"
+        }
+      ],
+      "pos": [
+        285,
+        620
+      ],
+      "size": [
+        160,
+        64
+      ]
+    },
+    {
+      "id": "pg",
+      "type": "database",
+      "label": "PostgreSQL",
+      "sublabel": "pgvector 向量库",
+      "tag": "asset_chunk_vectors",
+      "sources": [
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/vector_search_core.py",
+          "line": 110,
+          "end_line": 121,
+          "label": "embedding <=> 余弦检索"
+        },
+        {
+          "path": "docker/backend/app/ask_service.py",
+          "line": 548,
+          "end_line": 565,
+          "label": "INSERT asset_chunk_vectors (人工知识)"
+        }
+      ],
+      "pos": [
+        1285,
+        320
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "minio",
+      "type": "cloud",
+      "label": "MinIO",
+      "sublabel": "资产副本 bucket",
+      "tag": "excel-assets",
+      "sources": [
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py",
+          "line": 566,
+          "end_line": 596,
+          "label": "locate_spec 读 database-spec.md"
+        },
+        {
+          "path": ".opencode/skills/excel-smart-qa/scripts/materialize.py",
+          "line": 33,
+          "end_line": 35,
+          "label": "upload_assets.upload 上传"
+        }
+      ],
+      "pos": [
+        1025,
+        620
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "llm",
+      "type": "external",
+      "label": "DeepSeek LLM",
+      "sublabel": "chat completions",
+      "sources": [
+        {
+          "path": "docker/backend/app/llm_client.py",
+          "line": 32,
+          "end_line": 46,
+          "label": "OpenAI 兼容 chat() Bearer"
+        },
+        {
+          "path": "docker/docker-compose.yml",
+          "line": 38,
+          "end_line": 39,
+          "label": "LLM_URL deepseek / deepseek-chat"
+        }
+      ],
+      "pos": [
+        1285,
+        120
+      ],
+      "size": [
+        160,
+        60
+      ]
+    },
+    {
+      "id": "embed",
+      "type": "external",
+      "label": "Embedding 服务",
+      "sublabel": "Qwen3-Embedding :8006",
+      "sources": [
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/vector_search_core.py",
+          "line": 95,
+          "end_line": 95,
+          "label": "call_embedding 查询向量化"
+        },
+        {
+          "path": "docker/docker-compose.yml",
+          "line": 46,
+          "end_line": 48,
+          "label": "EMBED_URL llama_embed dim=1024"
+        }
+      ],
+      "pos": [
+        1285,
+        480
+      ],
+      "size": [
+        160,
+        60
+      ]
+    },
+    {
+      "id": "rerank",
+      "type": "external",
+      "label": "Rerank 服务",
+      "sublabel": "bge-reranker :8081",
+      "sources": [
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rerank_client.py",
+          "line": 21,
+          "end_line": 48,
+          "label": "rerank() POST /rerank"
+        },
+        {
+          "path": "docker/docker-compose.yml",
+          "line": 50,
+          "end_line": 52,
+          "label": "RERANK_URL llama-router"
+        }
+      ],
+      "pos": [
+        1285,
+        620
+      ],
+      "size": [
+        160,
+        60
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "security-group",
+      "label": "compose 内网 projects_app-network",
+      "wraps": [
+        "nginx",
+        "api",
+        "ask",
+        "rag",
+        "ingest",
+        "skill_old",
+        "opencode",
+        "redis",
+        "pg",
+        "minio"
+      ],
+      "pad": 26
+    }
+  ],
+  "connections": [
+    {
+      "id": "u-web",
+      "from": "user",
+      "to": "nginx",
+      "label": "HTTP :8083",
+      "variant": "emphasis"
+    },
+    {
+      "id": "ng-api",
+      "from": "nginx",
+      "to": "api",
+      "label": "/api/ 反代",
+      "variant": "emphasis"
+    },
+    {
+      "id": "api-ask",
+      "from": "api",
+      "to": "ask",
+      "label": "问答任务",
+      "variant": "emphasis"
+    },
+    {
+      "id": "ask-rag",
+      "from": "ask",
+      "to": "rag",
+      "label": "调用 pipeline",
+      "variant": "emphasis"
+    },
+    {
+      "id": "rag-pg",
+      "from": "rag",
+      "to": "pg",
+      "label": "向量+ILIKE 检索",
+      "variant": "emphasis"
+    },
+    {
+      "id": "api-task",
+      "from": "api",
+      "to": "redis",
+      "label": "create/update 任务",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "ask-task",
+      "from": "ask",
+      "to": "redis",
+      "label": "stage 镜像",
+      "variant": "dashed",
+      "fromSide": "left",
+      "toSide": "right"
+    },
+    {
+      "id": "api-sse",
+      "from": "api",
+      "to": "user",
+      "label": "SSE 事件流",
+      "variant": "dashed",
+      "fromSide": "top",
+      "toSide": "top"
+    },
+    {
+      "id": "api-ingest",
+      "from": "api",
+      "to": "ingest",
+      "label": "入库队列出队",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "ing-skill",
+      "from": "ingest",
+      "to": "skill_old",
+      "label": "子进程调脚本"
+    },
+    {
+      "id": "skl-pg",
+      "from": "skill_old",
+      "to": "pg",
+      "label": "物化+向量写入",
+      "fromSide": "right",
+      "toSide": "bottom"
+    },
+    {
+      "id": "skl-minio",
+      "from": "skill_old",
+      "to": "minio",
+      "label": "资产上传"
+    },
+    {
+      "id": "rag-minio",
+      "from": "rag",
+      "to": "minio",
+      "label": "读说明书 spec",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "ing-oc",
+      "from": "ingest",
+      "to": "opencode",
+      "label": "修正耗尽→诊断",
+      "variant": "security"
+    },
+    {
+      "id": "ask-llm",
+      "from": "ask",
+      "to": "llm",
+      "label": "总结 chat",
+      "variant": "security",
+      "fromSide": "top",
+      "toSide": "left"
+    },
+    {
+      "id": "rag-emb",
+      "from": "rag",
+      "to": "embed",
+      "label": "查询向量化",
+      "variant": "security",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "rag-rrk",
+      "from": "rag",
+      "to": "rerank",
+      "label": "重排序",
+      "variant": "security",
+      "fromSide": "bottom",
+      "toSide": "left"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "问答主路径",
+      "items": [
+        "用户 → Nginx → FastAPI → rag_pipeline → PG(pgvector)",
+        "改写 rewrite → 混合召回 top5(向量+ILIKE+RRF) → rerank top1",
+        "SQL 多重校验：只读 SELECT、表/列存在性、EXPLAIN 预检、确定性纠错 P1-P8"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "入库链路",
+      "items": [
+        "ingest_service 以子进程串行调用 skill 脚本（parse→分析→校验修正→落地）",
+        "materialize 同时写 PG 元数据/数据表 与 MinIO 资产副本",
+        "vectorize_chunks 调 Embedding 服务把 chunk 写入 pgvector"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "边界与兜底",
+      "items": [
+        "compose 内网包住前后端/存储/opencode；LLM·Embedding·Rerank 在网外",
+        "修正轮次(FIX_MAX_ROUNDS)耗尽后由 qa-opencode HTTP 会话深度诊断修复",
+        "无数据规则：0 行或 SQL 失败不调 LLM 总结，直接返回「未找到相关数据」"
+      ]
+    }
+  ]
+}

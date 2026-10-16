@@ -1,0 +1,174 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "architecture",
+  "quality": "showcase",
+  "specification": {
+    "path": "/root/dsh/seven/.archify/architecture-excel-qa-smart/candidate.json",
+    "sha256": "72058dead9860b5eebc040278d41f96756ce5697e5a2a5dafd05cc7fef589b4a",
+    "bytes": 15397
+  },
+  "artifact": {
+    "path": "/root/dsh/seven/.archify/architecture-excel-qa-smart/excel-qa-architecture.html",
+    "sha256": "c485509989e0edb8483cda228b12c060158e235df7cf608c17dd8af8c70dae55",
+    "bytes": 782725
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/root/dsh/seven/.archify/architecture-excel-qa-smart/excel-qa-architecture.finalize.json",
+    "summaryReceipt": "/root/dsh/seven/.archify/architecture-excel-qa-smart/excel-qa-architecture.finalize-summary.json",
+    "browserCheckReceipt": "/root/dsh/seven/.archify/architecture-excel-qa-smart/excel-qa-architecture.browser-check.json"
+  },
+  "update": {
+    "status": "unavailable",
+    "installedVersion": null,
+    "availableVersion": null,
+    "releaseNotes": null,
+    "checkedAt": null,
+    "source": null,
+    "noticeRequired": false,
+    "noticeText": null,
+    "reason": "cache-unavailable"
+  },
+  "visualReview": "not-requested",
+  "durationMs": 3417,
+  "visualReviewRecommendation": {
+    "action": "inspect-route-readability",
+    "signals": {
+      "resolvedCrossovers": 3,
+      "routesOverSuggestedBends": 3
+    },
+    "reason": "Automated gates passed, but crossings or detours still need perceptual review before claiming visual quality.",
+    "affectedRoutes": {
+      "crossings": [
+        {
+          "left": {
+            "id": "skl-pg",
+            "from": "skill_old",
+            "to": "pg",
+            "label": "物化+向量写入",
+            "collectionIndex": 10,
+            "artifactIndex": 11
+          },
+          "right": {
+            "id": "rag-minio",
+            "from": "rag",
+            "to": "minio",
+            "label": "读说明书 spec",
+            "collectionIndex": 12,
+            "artifactIndex": 13
+          },
+          "point": [
+            1108,
+            408
+          ]
+        },
+        {
+          "left": {
+            "id": "skl-pg",
+            "from": "skill_old",
+            "to": "pg",
+            "label": "物化+向量写入",
+            "collectionIndex": 10,
+            "artifactIndex": 11
+          },
+          "right": {
+            "id": "rag-emb",
+            "from": "rag",
+            "to": "embed",
+            "label": "查询向量化",
+            "collectionIndex": 15,
+            "artifactIndex": 16
+          },
+          "point": [
+            1245,
+            408
+          ]
+        },
+        {
+          "left": {
+            "id": "skl-pg",
+            "from": "skill_old",
+            "to": "pg",
+            "label": "物化+向量写入",
+            "collectionIndex": 10,
+            "artifactIndex": 11
+          },
+          "right": {
+            "id": "rag-rrk",
+            "from": "rag",
+            "to": "rerank",
+            "label": "重排序",
+            "collectionIndex": 16,
+            "artifactIndex": 17
+          },
+          "point": [
+            1122,
+            408
+          ]
+        }
+      ],
+      "detours": [
+        {
+          "relationship": {
+            "id": "skl-pg",
+            "from": "skill_old",
+            "to": "pg",
+            "label": "物化+向量写入",
+            "collectionIndex": 10,
+            "artifactIndex": 11
+          },
+          "bends": 3,
+          "stretch": 1
+        },
+        {
+          "relationship": {
+            "id": "ask-llm",
+            "from": "ask",
+            "to": "llm",
+            "label": "总结 chat",
+            "collectionIndex": 14,
+            "artifactIndex": 15
+          },
+          "bends": 3,
+          "stretch": 1
+        },
+        {
+          "relationship": {
+            "id": "rag-rrk",
+            "from": "rag",
+            "to": "rerank",
+            "label": "重排序",
+            "collectionIndex": 16,
+            "artifactIndex": 17
+          },
+          "bends": 3,
+          "stretch": 1
+        }
+      ],
+      "truncated": false
+    },
+    "hints": [
+      "skill_old → pg crosses rag → minio: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor.",
+      "skill_old → pg crosses rag → embed: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor.",
+      "skill_old → pg crosses rag → rerank: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor.",
+      "skill_old → pg needs 3 bends: move node skill_old or pg so they share a row or column with matching centers, or sit diagonally with a clear corner.",
+      "ask → llm needs 3 bends: move node ask or llm so they share a row or column with matching centers, or sit diagonally with a clear corner.",
+      "rag → rerank needs 3 bends: move node rag or rerank so they share a row or column with matching centers, or sit diagonally with a clear corner."
+    ],
+    "repair": "Trace these relationships at the desktop viewport. For Architecture, use references/architecture-layout-repair.md: reflow a blocked main path or tangled connected scene, and repair an isolated defect locally only when the surrounding composition is accepted. Preserve all semantic content and user-fixed geometry. Rerun finalize once after the edit."
+  }
+}

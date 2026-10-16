@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "sequence",
+  "quality": "standard",
+  "specification": {
+    "path": "/root/dsh/seven/.archify/sequence-excel-qa-ask-roundtrip/candidate.json",
+    "sha256": "8e0c3902f7373863c26039629b3b8836a0f8e22998ffb4ce237f9b7f32273df9",
+    "bytes": 10076
+  },
+  "artifact": {
+    "path": "/root/dsh/seven/.archify/sequence-excel-qa-ask-roundtrip/ask-roundtrip.html",
+    "sha256": "726f11c513e3edbfbe2f87c875833a2729ca5ced9766c4fffef6092d2373f421",
+    "bytes": 767716
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/root/dsh/seven/.archify/sequence-excel-qa-ask-roundtrip/ask-roundtrip.finalize.json",
+    "summaryReceipt": "/root/dsh/seven/.archify/sequence-excel-qa-ask-roundtrip/ask-roundtrip.finalize-summary.json",
+    "browserCheckReceipt": "/root/dsh/seven/.archify/sequence-excel-qa-ask-roundtrip/ask-roundtrip.browser-check.json"
+  },
+  "update": {
+    "status": "unavailable",
+    "installedVersion": null,
+    "availableVersion": null,
+    "releaseNotes": null,
+    "checkedAt": null,
+    "source": null,
+    "noticeRequired": false,
+    "noticeText": null,
+    "reason": "cache-unavailable"
+  },
+  "visualReview": "not-requested",
+  "durationMs": 3072
+}

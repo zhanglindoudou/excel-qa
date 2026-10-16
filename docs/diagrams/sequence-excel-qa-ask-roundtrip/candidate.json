@@ -1,0 +1,415 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "一次问答的调用往返（Excel 智能问数）",
+    "subtitle": "自然语言提问 → 改写/混合检索/rerank → 说明书定位 → LLM 生成 SQL（多重校验）→ PG 执行 → 总结，SSE 推送阶段进度",
+    "output": ".archify/sequence-excel-qa-ask-roundtrip/ask-roundtrip.html",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "column_fit": "spread",
+    "repository": {
+      "url": "https://github.com/zhanglindoudou/excel-qa",
+      "link_mode": "local-only",
+      "revision": "98fe96647cad8e80ee53c64b83cc1113a5f1cfa6"
+    },
+    "legend": {
+      "mode": "auto"
+    },
+    "viewBox": [
+      1416,
+      720
+    ]
+  },
+  "participants": [
+    {
+      "id": "user",
+      "type": "external",
+      "label": "用户",
+      "sublabel": "Web",
+      "sources": [
+        {
+          "path": "docker/frontend/src/views/AskPage.vue",
+          "line": 469,
+          "end_line": 479,
+          "label": "send() 提交问题"
+        }
+      ]
+    },
+    {
+      "id": "vue",
+      "type": "frontend",
+      "label": "Vue 前端",
+      "sublabel": "AskPage",
+      "sources": [
+        {
+          "path": "docker/frontend/src/api.js",
+          "line": 19,
+          "end_line": 22,
+          "label": "askApi.ask / events"
+        },
+        {
+          "path": "docker/frontend/src/views/AskPage.vue",
+          "line": 482,
+          "end_line": 492,
+          "label": "stage / done 事件监听"
+        }
+      ]
+    },
+    {
+      "id": "router",
+      "type": "backend",
+      "label": "FastAPI",
+      "sublabel": "router + run_ask 线程",
+      "sources": [
+        {
+          "path": "docker/backend/app/routers/ask.py",
+          "line": 24,
+          "end_line": 31,
+          "label": "POST /api/ask → Thread(run_ask)"
+        },
+        {
+          "path": "docker/backend/app/routers/ask.py",
+          "line": 76,
+          "end_line": 82,
+          "label": "GET /{task_id}/events SSE"
+        }
+      ]
+    },
+    {
+      "id": "rag",
+      "type": "backend",
+      "label": "rag_pipeline",
+      "sublabel": "RAG 管线",
+      "sources": [
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py",
+          "line": 138,
+          "end_line": 180,
+          "label": "rewrite_query"
+        },
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py",
+          "line": 292,
+          "end_line": 377,
+          "label": "retrieve_top5 混合召回"
+        }
+      ]
+    },
+    {
+      "id": "embed",
+      "type": "backend",
+      "label": "Embedding",
+      "sublabel": "Embed",
+      "sources": [
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/vector_search_core.py",
+          "line": 95,
+          "end_line": 95,
+          "label": "call_embedding(query)"
+        },
+        {
+          "path": "docker/backend/app/config.py",
+          "line": 57,
+          "end_line": 59,
+          "label": "embed_url / embed_model"
+        }
+      ]
+    },
+    {
+      "id": "pg",
+      "type": "database",
+      "label": "PG + pgvector",
+      "sublabel": "PG+pgvector",
+      "sources": [
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/vector_search_core.py",
+          "line": 110,
+          "end_line": 121,
+          "label": "余弦距离 <=> 检索 SQL"
+        },
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py",
+          "line": 2704,
+          "end_line": 2717,
+          "label": "execute_query SELECT"
+        }
+      ]
+    },
+    {
+      "id": "rerank",
+      "type": "backend",
+      "label": "Rerank 服务",
+      "sublabel": "Reranker",
+      "sources": [
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rerank_client.py",
+          "line": 36,
+          "end_line": 48,
+          "label": "POST /rerank (TEI)"
+        }
+      ]
+    },
+    {
+      "id": "llm",
+      "type": "cloud",
+      "label": "DeepSeek LLM",
+      "sublabel": "DeepSeek",
+      "sources": [
+        {
+          "path": "docker/backend/app/config.py",
+          "line": 48,
+          "end_line": 48,
+          "label": "llm_url = api.deepseek.com"
+        },
+        {
+          "path": "docker/backend/app/llm_client.py",
+          "line": 32,
+          "end_line": 44,
+          "label": "chat() Bearer 认证"
+        }
+      ]
+    },
+    {
+      "id": "minio",
+      "type": "database",
+      "label": "MinIO",
+      "sublabel": "MinIO",
+      "sources": [
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py",
+          "line": 574,
+          "end_line": 593,
+          "label": "get_object {dataset}/database-spec.md"
+        }
+      ]
+    }
+  ],
+  "segments": [
+    {
+      "from": 148,
+      "to": 234,
+      "label": "请求受理"
+    },
+    {
+      "from": 235,
+      "to": 495,
+      "label": "检索与重排 / SQL 生成与执行"
+    },
+    {
+      "from": 496,
+      "to": 582,
+      "label": "总结与回传"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m0",
+      "from": "user",
+      "to": "vue",
+      "y": 162,
+      "label": "输入自然语言问题",
+      "variant": "default"
+    },
+    {
+      "id": "m1",
+      "from": "vue",
+      "to": "router",
+      "y": 191,
+      "label": "POST /api/ask",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m2",
+      "from": "router",
+      "to": "vue",
+      "y": 220,
+      "label": "task_id + SSE 通道",
+      "variant": "return"
+    },
+    {
+      "id": "m3",
+      "from": "router",
+      "to": "rag",
+      "y": 249,
+      "label": "编排：rewrite → retrieve → rerank",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m4",
+      "from": "rag",
+      "to": "llm",
+      "y": 278,
+      "label": "LLM 改写抽实体词",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m5",
+      "from": "rag",
+      "to": "embed",
+      "y": 307,
+      "label": "查询向量化",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m6",
+      "from": "rag",
+      "to": "pg",
+      "y": 336,
+      "label": "pgvector + ILIKE 混合召回",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m7",
+      "from": "rag",
+      "to": "rerank",
+      "y": 365,
+      "label": "rerank 重排序",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m8",
+      "from": "rag",
+      "to": "minio",
+      "y": 394,
+      "label": "读 database-spec.md",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m9",
+      "from": "rag",
+      "to": "llm",
+      "y": 423,
+      "label": "生成候选 SQL",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m10",
+      "from": "rag",
+      "to": "pg",
+      "y": 452,
+      "label": "执行只读 SELECT",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m11",
+      "from": "rag",
+      "to": "llm",
+      "y": 481,
+      "label": "依据数据生成回答",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m12",
+      "from": "rag",
+      "to": "router",
+      "y": 510,
+      "label": "answer + artifacts + rows",
+      "variant": "return"
+    },
+    {
+      "id": "m13",
+      "from": "router",
+      "to": "vue",
+      "y": 539,
+      "label": "SSE stage 事件流",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m14",
+      "from": "vue",
+      "to": "user",
+      "y": 568,
+      "label": "渲染答案 / SQL / 结果表",
+      "variant": "return"
+    }
+  ],
+  "activations": [
+    {
+      "participant": "vue",
+      "from": 168,
+      "to": 552,
+      "type": "frontend"
+    },
+    {
+      "participant": "router",
+      "from": 190,
+      "to": 530,
+      "type": "backend"
+    },
+    {
+      "participant": "rag",
+      "from": 250,
+      "to": 515,
+      "type": "backend"
+    },
+    {
+      "participant": "llm",
+      "from": 270,
+      "to": 490,
+      "type": "cloud"
+    },
+    {
+      "participant": "embed",
+      "from": 330,
+      "to": 370,
+      "type": "external"
+    },
+    {
+      "participant": "pg",
+      "from": 385,
+      "to": 460,
+      "type": "database"
+    },
+    {
+      "participant": "rerank",
+      "from": 420,
+      "to": 450,
+      "type": "external"
+    },
+    {
+      "participant": "minio",
+      "from": 455,
+      "to": 490,
+      "type": "cloud"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "主链路（未指定 dataset）",
+      "items": [
+        "run_ask 依次驱动 rewrite → retrieve → rerank → locate_spec → generate → execute → summarize",
+        "每次阶段切换 store.update(stage=…) 写入 Redis TaskStore，SSE 轮询到变化即推前端",
+        "workers 与 FastAPI 分线程运行：HTTP 立即返回 task_id，不阻塞请求"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "多重校验闸门",
+      "items": [
+        "生成侧：validate_select_sql 黑名单 + validate_sql_semantics/tables/columns，不过则带原因重生一次",
+        "候选链：每条候选先 EXPLAIN 预检再执行，结果签名分组，多组由 LLM 对决选 winner",
+        "空结果证据闸门 gate_empty_result：查 WHERE 列真实取值判断命名差异，可重试再生 SQL；仍空则不调 LLM 总结，直接「未找到相关数据」"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "降级路径",
+      "items": [
+        "改写失败降级原始 query（meta.rewrite_ok=false），并禁用多数据集路径防跨库串扰",
+        "rerank 服务异常降级向量检索 top-1（meta.rerank_used=false）",
+        "说明书 MinIO 读取失败回退本地 data/{dataset_id}/database-spec.md"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "状态同步机制",
+      "items": [
+        "skill 内存任务经 _mirror_loop 每 0.5s 镜像到 Redis TaskStore（含 artifacts）",
+        "sse_stream 轮询 get_state()，stage 变化才 yield event: stage；done/failed 发最终快照",
+        "前端 EventSource 断线另有 5s GET /ask/{id} 轮询兜底"
+      ]
+    }
+  ]
+}

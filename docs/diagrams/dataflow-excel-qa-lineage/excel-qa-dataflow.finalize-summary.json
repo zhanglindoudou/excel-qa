@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "dataflow",
+  "quality": "standard",
+  "specification": {
+    "path": "/root/dsh/seven/.archify/dataflow-excel-qa-lineage/candidate.json",
+    "sha256": "57e36d0237781931388ce7a39539eeb55ea2f499c3ecf5ba7b6bb74b3d664079",
+    "bytes": 11484
+  },
+  "artifact": {
+    "path": "/root/dsh/seven/.archify/dataflow-excel-qa-lineage/excel-qa-dataflow.html",
+    "sha256": "ee39c35d4f67430d5815572724d3301ed71593cd25a2662ebe89e2441bb1b8da",
+    "bytes": 771314
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/root/dsh/seven/.archify/dataflow-excel-qa-lineage/excel-qa-dataflow.finalize.json",
+    "summaryReceipt": "/root/dsh/seven/.archify/dataflow-excel-qa-lineage/excel-qa-dataflow.finalize-summary.json",
+    "browserCheckReceipt": "/root/dsh/seven/.archify/dataflow-excel-qa-lineage/excel-qa-dataflow.browser-check.json"
+  },
+  "update": {
+    "status": "unavailable",
+    "installedVersion": null,
+    "availableVersion": null,
+    "releaseNotes": null,
+    "checkedAt": null,
+    "source": null,
+    "noticeRequired": false,
+    "noticeText": null,
+    "reason": "cache-unavailable"
+  },
+  "visualReview": "not-requested",
+  "durationMs": 3558
+}

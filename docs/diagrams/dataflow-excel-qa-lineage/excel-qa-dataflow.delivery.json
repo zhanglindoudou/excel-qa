@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "3f832a1f-f305-4c36-a179-1d6d52d13c50",
+  "status": "current",
+  "command": "deliver",
+  "type": "dataflow",
+  "input": "/root/dsh/seven/.archify/dataflow-excel-qa-lineage/candidate.json",
+  "output": "/root/dsh/seven/.archify/dataflow-excel-qa-lineage/excel-qa-dataflow.html",
+  "specification": {
+    "sha256": "57e36d0237781931388ce7a39539eeb55ea2f499c3ecf5ba7b6bb74b3d664079",
+    "bytes": 11484
+  },
+  "artifact": {
+    "sha256": "ee39c35d4f67430d5815572724d3301ed71593cd25a2662ebe89e2441bb1b8da",
+    "bytes": 771314
+  }
+}

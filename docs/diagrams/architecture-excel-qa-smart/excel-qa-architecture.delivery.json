@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "f70739d7-ebc1-4e6f-b9f7-bb466b9e5476",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "/root/dsh/seven/.archify/architecture-excel-qa-smart/candidate.json",
+  "output": "/root/dsh/seven/.archify/architecture-excel-qa-smart/excel-qa-architecture.html",
+  "specification": {
+    "sha256": "72058dead9860b5eebc040278d41f96756ce5697e5a2a5dafd05cc7fef589b4a",
+    "bytes": 15397
+  },
+  "artifact": {
+    "sha256": "c485509989e0edb8483cda228b12c060158e235df7cf608c17dd8af8c70dae55",
+    "bytes": 782725
+  }
+}

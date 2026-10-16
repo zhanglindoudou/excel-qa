@@ -1,0 +1,611 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Excel 智能问数 · 问句处理流程",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "animation": "trace",
+    "repository": {
+      "url": "https://github.com/zhanglindoudou/excel-qa",
+      "link_mode": "local-only",
+      "revision": "98fe96647cad8e80ee53c64b83cc1113a5f1cfa6"
+    },
+    "output": ".archify/workflow-excel-qa-ask-pipeline/ask-question-workflow.html"
+  },
+  "lanes": [
+    {
+      "id": "ui",
+      "label": "用户界面（Vue3 + Nginx）"
+    },
+    {
+      "id": "engine",
+      "label": "问答引擎（FastAPI + search skill）"
+    },
+    {
+      "id": "guard",
+      "label": "校验与兜底",
+      "variant": "exception"
+    },
+    {
+      "id": "exec",
+      "label": "数据执行与存储"
+    }
+  ],
+  "phases": [
+    {
+      "id": "ph_enter",
+      "label": "入口受理",
+      "fromCol": 0,
+      "toCol": 1
+    },
+    {
+      "id": "ph_retrieve",
+      "label": "改写与检索",
+      "fromCol": 2,
+      "toCol": 3,
+      "variant": "emphasis"
+    },
+    {
+      "id": "ph_sql",
+      "label": "SQL 生成与执行",
+      "fromCol": 4,
+      "toCol": 5,
+      "variant": "emphasis"
+    }
+  ],
+  "groups": [
+    {
+      "id": "g_guard_chain",
+      "label": "多重 SQL 校验链",
+      "lane": "guard",
+      "fromCol": 0,
+      "toCol": 1,
+      "variant": "security"
+    },
+    {
+      "id": "g_retry",
+      "label": "空结果证据闸门重试",
+      "lane": "guard",
+      "fromCol": 2,
+      "toCol": 3,
+      "variant": "dashed"
+    }
+  ],
+  "mainPath": [
+    "user",
+    "api_ask",
+    "route_branch",
+    "rewrite",
+    "rerank",
+    "locate_spec",
+    "gen_sql",
+    "execute",
+    "summarize",
+    "answer"
+  ],
+  "semanticChecks": {
+    "allowedRoots": [
+      "user"
+    ],
+    "allowedTerminals": [
+      "answer",
+      "no_data",
+      "save_knowledge"
+    ]
+  },
+  "nodes": [
+    {
+      "id": "user",
+      "lane": "ui",
+      "col": 0,
+      "type": "external",
+      "label": "用户提问",
+      "sublabel": "自然语言问句",
+      "icon": "person",
+      "sources": [
+        {
+          "path": "docker/frontend/src/views/AskPage.vue",
+          "line": 470,
+          "end_line": 482,
+          "label": "提交问题并订阅事件"
+        }
+      ]
+    },
+    {
+      "id": "answer",
+      "lane": "ui",
+      "col": 5,
+      "type": "frontend",
+      "label": "答案呈现",
+      "sublabel": "SSE 推送 + 表格",
+      "sources": [
+        {
+          "path": "docker/backend/app/sse.py",
+          "line": 16,
+          "end_line": 25,
+          "label": "stage/done 事件流"
+        }
+      ],
+      "yOffset": 0
+    },
+    {
+      "id": "save_knowledge",
+      "lane": "ui",
+      "col": 4,
+      "type": "frontend",
+      "label": "人工认可存知识",
+      "sublabel": "问题+SQL → chunk",
+      "sources": [
+        {
+          "path": "docker/backend/app/routers/ask.py",
+          "line": 47,
+          "end_line": 59,
+          "label": "POST /{task_id}/knowledge"
+        }
+      ],
+      "yOffset": 78
+    },
+    {
+      "id": "api_ask",
+      "lane": "engine",
+      "col": 0,
+      "type": "backend",
+      "label": "POST /api/ask",
+      "sublabel": "建任务 + 后台线程",
+      "sources": [
+        {
+          "path": "docker/backend/app/routers/ask.py",
+          "line": 24,
+          "end_line": 31,
+          "label": "create_ask 起 run_ask 线程"
+        }
+      ]
+    },
+    {
+      "id": "route_branch",
+      "lane": "engine",
+      "col": 1,
+      "type": "backend",
+      "label": "路由分支判定",
+      "sublabel": "dataset 指定？",
+      "tag": "直连跳过检索",
+      "sources": [
+        {
+          "path": "docker/backend/app/ask_service.py",
+          "line": 180,
+          "end_line": 196,
+          "label": "if dataset 直连 else RAG"
+        }
+      ]
+    },
+    {
+      "id": "rewrite",
+      "lane": "engine",
+      "col": 2,
+      "type": "backend",
+      "label": "查询改写",
+      "sublabel": "LLM rewrite_query",
+      "sources": [
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py",
+          "line": 138,
+          "end_line": 167,
+          "label": "阶段1 改写+实体提取"
+        }
+      ]
+    },
+    {
+      "id": "rerank",
+      "lane": "engine",
+      "col": 3,
+      "type": "backend",
+      "label": "混合检索+rerank",
+      "sublabel": "top5 → top1",
+      "width": 140,
+      "sources": [
+        {
+          "path": "docker/backend/app/ask_service.py",
+          "line": 192,
+          "end_line": 195,
+          "label": "retrieve_top5 / reranking"
+        },
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py",
+          "line": 378,
+          "end_line": 402,
+          "label": "rerank_top1 取最佳匹配"
+        }
+      ]
+    },
+    {
+      "id": "multi_detect",
+      "lane": "engine",
+      "col": 4,
+      "type": "backend",
+      "label": "多数据集检测",
+      "sublabel": "并列信号+rewrite_ok",
+      "yOffset": 78,
+      "sources": [
+        {
+          "path": "docker/backend/app/ask_service.py",
+          "line": 198,
+          "end_line": 215,
+          "label": "detect_datasets + multi_schema 门"
+        }
+      ]
+    },
+    {
+      "id": "locate_spec",
+      "lane": "engine",
+      "col": 4,
+      "type": "backend",
+      "label": "说明书定位",
+      "sublabel": "database-spec.md",
+      "width": 120,
+      "sources": [
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py",
+          "line": 519,
+          "end_line": 548,
+          "label": "阶段4 按 dataset 取说明书"
+        }
+      ],
+      "yOffset": 0
+    },
+    {
+      "id": "sql_validate",
+      "lane": "guard",
+      "col": 0,
+      "type": "security",
+      "label": "安全只读校验",
+      "sublabel": "validate_select_sql",
+      "sources": [
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py",
+          "line": 670,
+          "end_line": 709,
+          "label": "仅 SELECT + 黑名单 + 禁多语句"
+        }
+      ],
+      "yOffset": 0
+    },
+    {
+      "id": "tbl_col_check",
+      "lane": "guard",
+      "col": 1,
+      "type": "security",
+      "label": "表列语义校验",
+      "sublabel": "表名/列名/语义",
+      "width": 150,
+      "sources": [
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py",
+          "line": 925,
+          "end_line": 926,
+          "label": "validate_sql_tables"
+        },
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py",
+          "line": 1074,
+          "end_line": 1075,
+          "label": "validate_sql_columns"
+        },
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py",
+          "line": 1601,
+          "end_line": 1612,
+          "label": "生成后串联四重校验"
+        }
+      ],
+      "yOffset": 0
+    },
+    {
+      "id": "empty_gate",
+      "lane": "guard",
+      "col": 4,
+      "type": "security",
+      "label": "空结果证据闸门",
+      "sublabel": "gate_empty_result",
+      "sources": [
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py",
+          "line": 3091,
+          "end_line": 3110,
+          "label": "查真实取值判命名差异"
+        }
+      ]
+    },
+    {
+      "id": "regen_values",
+      "lane": "guard",
+      "col": 3,
+      "type": "backend",
+      "label": "注入取值重生SQL",
+      "sublabel": "regenerate_with_values",
+      "width": 150,
+      "sources": [
+        {
+          "path": "docker/backend/app/ask_service.py",
+          "line": 439,
+          "end_line": 451,
+          "label": "should_retry → 重生再执行"
+        }
+      ]
+    },
+    {
+      "id": "no_data",
+      "lane": "guard",
+      "col": 5,
+      "type": "security",
+      "label": "未找到相关数据",
+      "sublabel": "无数据规则：不调 LLM",
+      "tag": "防编造",
+      "sources": [
+        {
+          "path": "docker/backend/app/ask_service.py",
+          "line": 157,
+          "end_line": 160,
+          "label": "无数据规则 docstring"
+        },
+        {
+          "path": "docker/backend/app/ask_service.py",
+          "line": 452,
+          "end_line": 464,
+          "label": "rows 空且不可重试直接返回"
+        }
+      ],
+      "yOffset": 234
+    },
+    {
+      "id": "gen_sql",
+      "lane": "exec",
+      "col": 4,
+      "type": "backend",
+      "label": "SQL 多候选生成",
+      "sublabel": "generate_candidates",
+      "width": 150,
+      "sources": [
+        {
+          "path": "docker/backend/app/ask_service.py",
+          "line": 337,
+          "end_line": 344,
+          "label": "单数据集调用 generate_candidates"
+        },
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py",
+          "line": 2529,
+          "end_line": 2560,
+          "label": "难度路由 + 候选池 A/B/C"
+        }
+      ],
+      "yOffset": 0
+    },
+    {
+      "id": "execute",
+      "lane": "exec",
+      "col": 5,
+      "type": "database",
+      "label": "执行 SELECT",
+      "sublabel": "execute_query @ PG",
+      "sources": [
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py",
+          "line": 2683,
+          "end_line": 2729,
+          "label": "PG 执行 + 30s 超时 + max_rows"
+        }
+      ],
+      "yOffset": 78
+    },
+    {
+      "id": "summarize",
+      "lane": "exec",
+      "col": 5,
+      "type": "backend",
+      "label": "LLM 总结答案",
+      "sublabel": "summarize_answer",
+      "width": 140,
+      "sources": [
+        {
+          "path": "docker/backend/app/ask_service.py",
+          "line": 465,
+          "end_line": 492,
+          "label": "有数据才 summarize → done"
+        }
+      ],
+      "yOffset": 156
+    }
+  ],
+  "edges": [
+    {
+      "id": "e_user_api",
+      "from": "user",
+      "to": "api_ask",
+      "label": "发起问答",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "e_api_route",
+      "from": "api_ask",
+      "to": "route_branch",
+      "variant": "default",
+      "role": "main"
+    },
+    {
+      "id": "e_route_rewrite",
+      "from": "route_branch",
+      "to": "rewrite",
+      "label": "改写(两路共用)",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "e_rewrite_rerank",
+      "from": "rewrite",
+      "to": "rerank",
+      "label": "RAG 路径",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "e_rerank_locate",
+      "from": "rerank",
+      "to": "locate_spec",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "e_locate_gen",
+      "from": "locate_spec",
+      "to": "gen_sql",
+      "label": "说明书入参",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "e_gen_execute",
+      "from": "gen_sql",
+      "to": "execute",
+      "label": "胜出候选 SQL",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "e_rerank_multi",
+      "from": "rerank",
+      "to": "multi_detect",
+      "label": "多数据集判定",
+      "variant": "dashed",
+      "role": "branch"
+    },
+    {
+      "id": "e_multi_locate",
+      "from": "multi_detect",
+      "to": "locate_spec",
+      "label": "逐 schema 取说明书",
+      "variant": "dashed",
+      "role": "branch"
+    },
+    {
+      "id": "e_gen_validate",
+      "from": "gen_sql",
+      "to": "sql_validate",
+      "label": "候选 SQL 送检",
+      "variant": "security",
+      "role": "branch"
+    },
+    {
+      "id": "e_validate_tbl",
+      "from": "sql_validate",
+      "to": "tbl_col_check",
+      "variant": "security"
+    },
+    {
+      "id": "e_tbl_regen",
+      "from": "tbl_col_check",
+      "to": "rewrite",
+      "label": "校验失败带原因重生成",
+      "variant": "security",
+      "role": "error"
+    },
+    {
+      "id": "e_validate_exec",
+      "from": "sql_validate",
+      "to": "execute",
+      "label": "通过校验",
+      "variant": "emphasis",
+      "role": "return"
+    },
+    {
+      "id": "e_exec_gate",
+      "from": "execute",
+      "to": "empty_gate",
+      "label": "0 行",
+      "variant": "security",
+      "role": "branch"
+    },
+    {
+      "id": "e_gate_regen",
+      "from": "empty_gate",
+      "to": "regen_values",
+      "label": "有命名差异证据",
+      "variant": "dashed",
+      "role": "branch"
+    },
+    {
+      "id": "e_regen_exec",
+      "from": "regen_values",
+      "to": "execute",
+      "label": "重生 SQL 重执行",
+      "variant": "dashed",
+      "role": "return"
+    },
+    {
+      "id": "e_gate_nodata",
+      "from": "empty_gate",
+      "to": "no_data",
+      "label": "不可重试",
+      "variant": "security",
+      "role": "error"
+    },
+    {
+      "id": "e_exec_summarize",
+      "from": "execute",
+      "to": "summarize",
+      "label": "有数据",
+      "variant": "emphasis",
+      "role": "return"
+    },
+    {
+      "id": "e_summarize_answer",
+      "from": "summarize",
+      "to": "answer",
+      "label": "done 事件",
+      "variant": "emphasis",
+      "role": "return"
+    },
+    {
+      "id": "e_answer_save",
+      "from": "answer",
+      "to": "save_knowledge",
+      "label": "认可保存",
+      "variant": "dashed",
+      "role": "branch"
+    },
+    {
+      "id": "e_rerank_gen",
+      "from": "rerank",
+      "to": "gen_sql",
+      "role": "main",
+      "variant": "emphasis",
+      "label": "说明书入参"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "两条主路径",
+      "items": [
+        "dataset 指定 → 直连：跳过检索，仅改写后用该库说明书生成 SQL（ask_service.py:180-188）",
+        "dataset 为空 → RAG：rewrite → retrieve_top5 → rerank_top1（ask_service.py:189-195）"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "校验与兜底",
+      "items": [
+        "四重校验：只读 SELECT、表存在、列存在、语义一致（rag_pipeline.py:670/925/1074/1601）",
+        "0 行走证据闸门：查到命名差异才重生一次，否则直接「未找到相关数据」不调 LLM 防编造"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "知识回流",
+      "items": [
+        "人工认可的问答经 save_knowledge 存为向量 chunk（问题+SQL），下次检索命中即参考（routers/ask.py:47-59）"
+      ]
+    }
+  ]
+}

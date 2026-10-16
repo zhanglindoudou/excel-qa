@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "b8db5282-d75d-4b0f-aa14-166713ee9475",
+  "status": "current",
+  "command": "deliver",
+  "type": "workflow",
+  "input": "/root/dsh/seven/.archify/workflow-excel-qa-ask-pipeline/candidate.json",
+  "output": "/root/dsh/seven/.archify/workflow-excel-qa-ask-pipeline/ask-question-workflow.html",
+  "specification": {
+    "sha256": "4cf63cc90a8fa54fb98cc958aa1d28fec75d9a5ba048b79d2e3ccb55a4e37198",
+    "bytes": 14600
+  },
+  "artifact": {
+    "sha256": "2750c57752f652307e47fb8561cfc9ed1ecb34bcc5ab45067073113b94e3762b",
+    "bytes": 786816
+  }
+}

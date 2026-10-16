@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "963ed07d-4121-42a5-915e-98dfcce50bae",
+  "status": "current",
+  "command": "deliver",
+  "type": "sequence",
+  "input": "/root/dsh/seven/.archify/sequence-excel-qa-ask-roundtrip/candidate.json",
+  "output": "/root/dsh/seven/.archify/sequence-excel-qa-ask-roundtrip/ask-roundtrip.html",
+  "specification": {
+    "sha256": "8e0c3902f7373863c26039629b3b8836a0f8e22998ffb4ce237f9b7f32273df9",
+    "bytes": 10076
+  },
+  "artifact": {
+    "sha256": "726f11c513e3edbfbe2f87c875833a2729ca5ced9766c4fffef6092d2373f421",
+    "bytes": 767716
+  }
+}

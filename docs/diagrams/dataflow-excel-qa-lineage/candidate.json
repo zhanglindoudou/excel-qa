@@ -1,0 +1,449 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": {
+    "title": "Excel 智能问数 · 数据血缘流",
+    "subtitle": "上传 Excel → LLM 分析入库（PG + pgvector + MinIO）→ 自然语言混合检索生成 SQL 消费",
+    "output": ".archify/dataflow-excel-qa-lineage/excel-qa-dataflow.html",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "animation": "trace",
+    "viewBox": [
+      1180,
+      760
+    ],
+    "repository": {
+      "url": "https://github.com/zhanglindoudou/excel-qa",
+      "link_mode": "local-only",
+      "revision": "98fe96647cad8e80ee53c64b83cc1113a5f1cfa6"
+    }
+  },
+  "stages": [
+    {
+      "label": "Excel 来源"
+    },
+    {
+      "label": "解析上传"
+    },
+    {
+      "label": "LLM 分析"
+    },
+    {
+      "label": "物化存储"
+    },
+    {
+      "label": "检索消费"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "excel",
+      "type": "external",
+      "label": "Excel 源文件",
+      "sublabel": ".xlsx / .xls",
+      "stage": 0,
+      "row": 0,
+      "tag": "原始数据",
+      "sources": [
+        {
+          "path": "docker/backend/app/routers/ingest.py",
+          "line": 67,
+          "end_line": 70,
+          "label": "仅接受 xlsx/xls 后缀"
+        }
+      ]
+    },
+    {
+      "id": "upload_api",
+      "type": "frontend",
+      "label": "上传入口 API",
+      "sublabel": "POST /api/ingest",
+      "stage": 1,
+      "row": 0,
+      "tag": "uuid dataset_id",
+      "sources": [
+        {
+          "path": "docker/backend/app/routers/ingest.py",
+          "line": 56,
+          "end_line": 81,
+          "label": "创建入库任务并落盘"
+        },
+        {
+          "path": "docker/frontend/src/api.js",
+          "line": 4,
+          "end_line": 10,
+          "label": "前端 FormData 上传"
+        }
+      ]
+    },
+    {
+      "id": "parse_excel",
+      "type": "backend",
+      "label": "parse_excel",
+      "sublabel": "openpyxl 客观提取",
+      "stage": 2,
+      "row": 0,
+      "tag": "结构描述.json",
+      "sources": [
+        {
+          "path": "docker/backend/app/ingest_service.py",
+          "line": 1088,
+          "end_line": 1092,
+          "label": "阶段 parsing 调用"
+        },
+        {
+          "path": ".opencode/skills/excel-smart-qa/scripts/parse_excel.py",
+          "line": 416,
+          "end_line": 429,
+          "label": "按扩展名分发解析"
+        }
+      ]
+    },
+    {
+      "id": "llm_analyze",
+      "type": "backend",
+      "label": "LLM 分析修正",
+      "sublabel": "analysis1→2",
+      "stage": 3,
+      "row": 0,
+      "tag": "validate_parts",
+      "sources": [
+        {
+          "path": "docker/backend/app/ingest_service.py",
+          "line": 1094,
+          "end_line": 1121,
+          "label": "分析1 与修正循环"
+        },
+        {
+          "path": "docker/backend/app/ingest_service.py",
+          "line": 1594,
+          "end_line": 1604,
+          "label": "part 级校验循环"
+        },
+        {
+          "path": "docker/backend/app/ingest_service.py",
+          "line": 1686,
+          "end_line": 1697,
+          "label": "merge_analysis2 合并"
+        }
+      ]
+    },
+    {
+      "id": "render_assets",
+      "type": "backend",
+      "label": "render_assets",
+      "sublabel": "说明书+chunk",
+      "stage": 4,
+      "row": 0,
+      "tag": "知识资产渲染",
+      "sources": [
+        {
+          "path": "docker/backend/app/ingest_service.py",
+          "line": 1766,
+          "end_line": 1770,
+          "label": "最终重渲染调用"
+        },
+        {
+          "path": ".opencode/skills/excel-smart-qa/scripts/render_assets.py",
+          "line": 768,
+          "end_line": 796,
+          "label": "写 spec/schema/chunk 文件"
+        }
+      ]
+    },
+    {
+      "id": "pg_business",
+      "type": "database",
+      "label": "PostgreSQL 业务表",
+      "sublabel": "schema = uuid",
+      "stage": 4,
+      "row": 1,
+      "tag": "load_postgres",
+      "sources": [
+        {
+          "path": "docker/backend/app/ingest_service.py",
+          "line": 1178,
+          "end_line": 1183,
+          "label": "materialize 调用"
+        },
+        {
+          "path": ".opencode/skills/excel-smart-qa/scripts/load_to_db.py",
+          "line": 720,
+          "end_line": 735,
+          "label": "CREATE SCHEMA 建库"
+        },
+        {
+          "path": ".opencode/skills/excel-smart-qa/scripts/materialize.py",
+          "line": 29,
+          "end_line": 32,
+          "label": "步骤 load 串行执行"
+        }
+      ]
+    },
+    {
+      "id": "human_knowledge",
+      "type": "security",
+      "label": "人工知识回流",
+      "sublabel": "save_knowledge",
+      "stage": 0,
+      "row": 3,
+      "tag": "问题+SQL",
+      "sources": [
+        {
+          "path": "docker/backend/app/ask_service.py",
+          "line": 501,
+          "end_line": 522,
+          "label": "保存前 SQL 安全校验"
+        },
+        {
+          "path": "docker/backend/app/ask_service.py",
+          "line": 548,
+          "end_line": 565,
+          "label": "写入 asset_chunk_vectors"
+        }
+      ]
+    },
+    {
+      "id": "ask_entry",
+      "type": "frontend",
+      "label": "问答入口",
+      "sublabel": "POST /api/ask",
+      "stage": 0,
+      "row": 2,
+      "tag": "SSE 事件流",
+      "sources": [
+        {
+          "path": "docker/backend/app/routers/ask.py",
+          "line": 23,
+          "end_line": 29,
+          "label": "创建 ask 任务并起线程"
+        },
+        {
+          "path": "docker/frontend/src/api.js",
+          "line": 20,
+          "end_line": 26,
+          "label": "前端 ask/saveKnowledge"
+        }
+      ]
+    },
+    {
+      "id": "rag_pipeline",
+      "type": "backend",
+      "label": "RAG 问答链",
+      "sublabel": "改写→检索→rerank",
+      "stage": 2,
+      "row": 2,
+      "tag": "run_ask",
+      "sources": [
+        {
+          "path": "docker/backend/app/ask_service.py",
+          "line": 188,
+          "end_line": 195,
+          "label": "rewrite + retrieve_top5"
+        },
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py",
+          "line": 292,
+          "end_line": 357,
+          "label": "向量+关键词 RRF 融合"
+        },
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py",
+          "line": 378,
+          "end_line": 406,
+          "label": "rerank_top1 取最佳候选"
+        }
+      ]
+    },
+    {
+      "id": "sql_exec",
+      "type": "backend",
+      "label": "SQL 校验执行",
+      "sublabel": "只读闸门",
+      "stage": 4,
+      "row": 2,
+      "tag": "execute_query",
+      "sources": [
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py",
+          "line": 670,
+          "end_line": 681,
+          "label": "SELECT 安全校验规则"
+        },
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py",
+          "line": 2683,
+          "end_line": 2717,
+          "label": "execute_query 执行 SELECT"
+        }
+      ]
+    },
+    {
+      "id": "vector_store",
+      "type": "database",
+      "label": "向量与资产存储",
+      "sublabel": "pgvector + MinIO",
+      "tag": "chunk 向量/说明书副本",
+      "stage": 3,
+      "row": 1,
+      "sources": [
+        {
+          "path": ".opencode/skills/excel-smart-qa-search/scripts/vector_search_core.py",
+          "line": 113,
+          "end_line": 121
+        }
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "id": "raw-upload",
+      "from": "excel",
+      "to": "upload_api",
+      "label": "原始字节",
+      "classification": "原始文件",
+      "variant": "emphasis"
+    },
+    {
+      "id": "to-parse",
+      "from": "upload_api",
+      "to": "parse_excel",
+      "label": "落盘副本",
+      "classification": "structure 结构描述",
+      "variant": "emphasis"
+    },
+    {
+      "id": "structure-to-llm",
+      "from": "parse_excel",
+      "to": "llm_analyze",
+      "label": "结构注入 prompt",
+      "classification": "analysis 业务分析",
+      "variant": "emphasis"
+    },
+    {
+      "id": "assets-render",
+      "from": "llm_analyze",
+      "to": "render_assets",
+      "label": "analysis 产出",
+      "classification": "chunk 检索单元",
+      "variant": "emphasis"
+    },
+    {
+      "id": "schema-load",
+      "from": "render_assets",
+      "to": "pg_business",
+      "classification": "业务表数据",
+      "variant": "default",
+      "label": "建表装载",
+      "labelAt": [
+        1060,
+        271
+      ]
+    },
+    {
+      "id": "asset-copy",
+      "from": "render_assets",
+      "to": "vector_store",
+      "label": "资产上传",
+      "classification": "说明书/Chunk 副本",
+      "variant": "default",
+      "labelAt": [
+        1060,
+        455
+      ]
+    },
+    {
+      "id": "knowledge-backflow",
+      "from": "ask_entry",
+      "to": "human_knowledge",
+      "label": "认可问答",
+      "classification": "人工知识 (问题+SQL)",
+      "variant": "security",
+      "labelAt": [
+        220,
+        442
+      ]
+    },
+    {
+      "id": "manual-chunk",
+      "from": "human_knowledge",
+      "to": "vector_store",
+      "label": "覆盖更新",
+      "classification": "人工知识向量",
+      "variant": "security",
+      "labelAt": [
+        420,
+        330
+      ]
+    },
+    {
+      "id": "question-in",
+      "from": "ask_entry",
+      "to": "rag_pipeline",
+      "label": "自然语言问题",
+      "classification": "query 改写",
+      "variant": "emphasis",
+      "labelAt": [
+        330,
+        330
+      ]
+    },
+    {
+      "id": "hybrid-retrieve",
+      "from": "rag_pipeline",
+      "to": "vector_store",
+      "label": "混合召回",
+      "classification": "chunk 候选",
+      "variant": "default"
+    },
+    {
+      "id": "sql-gen-exec",
+      "from": "rag_pipeline",
+      "to": "sql_exec",
+      "label": "SQL 过闸",
+      "classification": "SQL 语句",
+      "variant": "emphasis"
+    },
+    {
+      "id": "result-set",
+      "from": "sql_exec",
+      "to": "pg_business",
+      "label": "只读查询",
+      "classification": "SQL 结果集",
+      "variant": "default",
+      "labelAt": [
+        1046,
+        300
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "主血缘路径",
+      "items": [
+        "Excel 字节经 parse_excel 变为结构描述，再由 LLM 产出 analysis1/analysis2",
+        "render_assets 把分析结果渲染为说明书、database_schema.json 与 chunk",
+        "业务数据入 PostgreSQL schema（名为 uuid），说明书与 Chunk 同步进 MinIO"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "可检索化",
+      "items": [
+        "vectorize_chunks 把每个 chunk 送入 embedding 服务再写 asset_chunk_vectors",
+        "同一 dataset_id 下先删后插保证幂等，旧同名版本被标记 is_active=FALSE",
+        "消费侧以向量 + ILIKE 双路召回并用 RRF(k=60) 融合排序"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "人工知识与安全通道",
+      "items": [
+        "save_knowledge 仅在 validate_select_sql 通过后才把问题+SQL 写入向量库",
+        "撞键走 ON CONFLICT DO UPDATE，chunk_id 固定 manual-qa 覆盖旧答案",
+        "embedding 输入与人工知识写入均按 security 流标注，与 Excel 自动 chunk 区分"
+      ]
+    }
+  ]
+}

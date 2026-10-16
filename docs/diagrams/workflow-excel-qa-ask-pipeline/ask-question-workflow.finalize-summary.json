@@ -1,0 +1,213 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "workflow",
+  "quality": "standard",
+  "specification": {
+    "path": "/root/dsh/seven/.archify/workflow-excel-qa-ask-pipeline/candidate.json",
+    "sha256": "4cf63cc90a8fa54fb98cc958aa1d28fec75d9a5ba048b79d2e3ccb55a4e37198",
+    "bytes": 14600
+  },
+  "artifact": {
+    "path": "/root/dsh/seven/.archify/workflow-excel-qa-ask-pipeline/ask-question-workflow.html",
+    "sha256": "2750c57752f652307e47fb8561cfc9ed1ecb34bcc5ab45067073113b94e3762b",
+    "bytes": 786816
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/root/dsh/seven/.archify/workflow-excel-qa-ask-pipeline/ask-question-workflow.finalize.json",
+    "summaryReceipt": "/root/dsh/seven/.archify/workflow-excel-qa-ask-pipeline/ask-question-workflow.finalize-summary.json",
+    "browserCheckReceipt": "/root/dsh/seven/.archify/workflow-excel-qa-ask-pipeline/ask-question-workflow.browser-check.json"
+  },
+  "update": {
+    "status": "unavailable",
+    "installedVersion": null,
+    "availableVersion": null,
+    "releaseNotes": null,
+    "checkedAt": null,
+    "source": null,
+    "noticeRequired": false,
+    "noticeText": null,
+    "reason": "cache-unavailable"
+  },
+  "visualReview": "not-requested",
+  "durationMs": 3036,
+  "visualReviewRecommendation": {
+    "action": "inspect-route-readability",
+    "signals": {
+      "routesOverSuggestedBends": 9,
+      "routesOverSuggestedStretch": 5
+    },
+    "reason": "Automated gates passed, but crossings or detours still need perceptual review before claiming visual quality.",
+    "affectedRoutes": {
+      "crossings": [],
+      "detours": [
+        {
+          "relationship": {
+            "id": "e_exec_summarize",
+            "from": "execute",
+            "to": "summarize",
+            "label": "有数据",
+            "collectionIndex": 3,
+            "artifactIndex": 4
+          },
+          "bends": 2,
+          "stretch": 17.251
+        },
+        {
+          "relationship": {
+            "id": "e_gen_execute",
+            "from": "gen_sql",
+            "to": "execute",
+            "label": "胜出候选 SQL",
+            "collectionIndex": 6,
+            "artifactIndex": 7
+          },
+          "bends": 3,
+          "stretch": 3.008
+        },
+        {
+          "relationship": {
+            "id": "e_gen_validate",
+            "from": "gen_sql",
+            "to": "sql_validate",
+            "label": "候选 SQL 送检",
+            "collectionIndex": 7,
+            "artifactIndex": 8
+          },
+          "bends": 3,
+          "stretch": 1
+        },
+        {
+          "relationship": {
+            "id": "e_locate_gen",
+            "from": "locate_spec",
+            "to": "gen_sql",
+            "label": "说明书入参",
+            "collectionIndex": 8,
+            "artifactIndex": 9
+          },
+          "bends": 4,
+          "stretch": 2.638,
+          "directCorridorBlockers": [
+            {
+              "id": "multi_detect",
+              "label": "多数据集检测",
+              "box": [
+                752.8,
+                508,
+                92,
+                52
+              ]
+            },
+            {
+              "id": "empty_gate",
+              "label": "空结果证据闸门",
+              "box": [
+                752.8,
+                860,
+                92,
+                52
+              ]
+            }
+          ]
+        },
+        {
+          "relationship": {
+            "id": "e_multi_locate",
+            "from": "multi_detect",
+            "to": "locate_spec",
+            "label": "逐 schema 取说明书",
+            "collectionIndex": 9,
+            "artifactIndex": 10
+          },
+          "bends": 2,
+          "stretch": 4.265
+        },
+        {
+          "relationship": {
+            "id": "e_regen_exec",
+            "from": "regen_values",
+            "to": "execute",
+            "label": "重生 SQL 重执行",
+            "collectionIndex": 10,
+            "artifactIndex": 11
+          },
+          "bends": 3,
+          "stretch": 1.155
+        },
+        {
+          "relationship": {
+            "id": "e_rerank_gen",
+            "from": "rerank",
+            "to": "gen_sql",
+            "label": "说明书入参",
+            "collectionIndex": 11,
+            "artifactIndex": 12
+          },
+          "bends": 4,
+          "stretch": 2.022
+        },
+        {
+          "relationship": {
+            "id": "e_summarize_answer",
+            "from": "summarize",
+            "to": "answer",
+            "label": "done 事件",
+            "collectionIndex": 16,
+            "artifactIndex": 17
+          },
+          "bends": 3,
+          "stretch": 1.068,
+          "directCorridorBlockers": [
+            {
+              "id": "no_data",
+              "label": "未找到相关数据",
+              "box": [
+                872.8,
+                1086,
+                92,
+                68
+              ]
+            },
+            {
+              "id": "execute",
+              "label": "执行 SELECT",
+              "box": [
+                872.8,
+                1446,
+                92,
+                52
+              ]
+            }
+          ]
+        }
+      ],
+      "truncated": true
+    },
+    "hints": [
+      "execute → summarize needs 2 bends: move node execute or summarize so they share a row or column with matching centers, or sit diagonally with a clear corner.",
+      "gen_sql → execute needs 3 bends: move node gen_sql or execute so they share a row or column with matching centers, or sit diagonally with a clear corner.",
+      "gen_sql → sql_validate needs 3 bends: move node gen_sql or sql_validate so they share a row or column with matching centers, or sit diagonally with a clear corner.",
+      "multi_detect → locate_spec needs 2 bends: move node multi_detect or locate_spec so they share a row or column with matching centers, or sit diagonally with a clear corner.",
+      "regen_values → execute needs 3 bends: move node regen_values or execute so they share a row or column with matching centers, or sit diagonally with a clear corner.",
+      "rerank → gen_sql needs 4 bends: move node rerank or gen_sql so they share a row or column with matching centers, or sit diagonally with a clear corner.",
+      "tbl_col_check → rewrite needs 4 bends: move node tbl_col_check or rewrite so they share a row or column with matching centers, or sit diagonally with a clear corner.",
+      "user → api_ask needs 3 bends: move node user or api_ask so they share a row or column with matching centers, or sit diagonally with a clear corner."
+    ],
+    "repair": "Trace these relationships at the desktop viewport. For Architecture, use references/architecture-layout-repair.md: reflow a blocked main path or tangled connected scene, and repair an isolated defect locally only when the surrounding composition is accepted. Preserve all semantic content and user-fixed geometry. Rerun finalize once after the edit."
+  }
+}
