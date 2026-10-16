@@ -2,6 +2,9 @@
 change: unit-normalize-consistency
 design-doc: docs/superpowers/specs/2026-10-13-unit-normalize-design.md
 base-ref: feb943139a00c2a0b52d1ab04151919f1f288694
+status: archived
+archived: 2026-10-16
+canonical-spec: openspec/specs/unit-normalize/spec.md
 ---
 
 # 带单位数值列入库标准化 实现计划

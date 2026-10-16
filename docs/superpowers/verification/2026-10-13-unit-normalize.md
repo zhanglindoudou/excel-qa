@@ -4,6 +4,9 @@ role: verification
 date: 2026-10-13
 base-ref: feb943139a00c2a0b52d1ab04151919f1f288694
 result: PASS
+status: archived
+archived: 2026-10-16
+canonical-spec: openspec/specs/unit-normalize/spec.md
 ---
 
 # unit-normalize-consistency 验证报告

@@ -3,6 +3,9 @@ change: unit-normalize-consistency
 role: technical-design
 canonical_spec: openspec
 date: 2026-10-13
+status: archived
+archived: 2026-10-16
+canonical-spec: openspec/specs/unit-normalize/spec.md
 ---
 
 # 带单位数值列入库标准化 深度设计
