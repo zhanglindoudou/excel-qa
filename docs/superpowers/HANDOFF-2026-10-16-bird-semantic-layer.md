@@ -90,18 +90,13 @@ print(\"has 11c:\", \"11c.\" in rp.SQL_SYSTEM_PROMPT, \"| has 11d:\", \"11d.\" i
 - 报基线数字前要确认测评口径与系统护栏一致（500 行截断那事是我上一轮的疏漏）
 - 消融实验必须先证明"改动确实生效"，再看效果；否则得出的是噪声
 
-## 六、当前工作区状态（需处理）
+## 六、当前工作区状态（✅ 已处理，2026-10-16 本 session）
 
-```
- M .opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py   ← 消融后 only_d 状态
- M .opencode/skills/excel-smart-qa-search/tests/test_rag_pipeline.py ← 新增两个测试类
- M docs/tech/README.md
-```
+**11c/11d 已回退，基线固化。** 详见存档报告 `docs/superpowers/reports/2026-10-16-rank-distinct-ablation.md`。
 
-**待决策**：11c/11d 建议撤掉恢复 46.67% 状态。撤的话：
-- `git checkout -- .opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py` 可去掉规则
-- 测试文件里的 TestDisplayRankRule/TestCountDistinctRule 也应一并撤（它们测的是要废弃的规则）
-- 或保留作为"曾尝试且无效"的记录，但会让后续维护者困惑
+- `rag_pipeline.py` / `test_rag_pipeline.py` 已 `git checkout` 恢复基线（skill 测试 282 passed）
+- `docker restart qa-backend` 后运行时验证 `has 11c: False | has 11d: False`
+- change 产物（openspec change + plan）保留作记录，最终裁定见上述报告；不走 verify/archive
 
 消融辅助脚本（gitignored，在 `scripts/eval/_scratch/`）：
 - `ablate_rules.py <both|only_c|only_d|none>` — 按标记切换规则组合
@@ -119,7 +114,7 @@ print(\"has 11c:\", \"11c.\" in rp.SQL_SYSTEM_PROMPT, \"| has 11d:\", \"11d.\" i
 
 ## 八、下一步候选方向
 
-1. **回退 11c/11d**，固化 46.67% 基线，把消融结论写进报告存档（推荐先做，清理现场）
+1. ~~**回退 11c/11d**，固化 46.67% 基线，把消融结论写进报告存档~~ ✅ 已完成（见第六节 + `reports/2026-10-16-rank-distinct-ablation.md`）
 2. **换思路攻语义层**：prompt 规则推不动，可考虑
    - few-shot 示例注入（给具体 Q→SQL 范例而非抽象规则）
    - SQL 后置校验器（确定性检测"排名题缺名次列"并触发重生成）
@@ -132,6 +127,6 @@ print(\"has 11c:\", \"11c.\" in rp.SQL_SYSTEM_PROMPT, \"| has 11d:\", \"11d.\" i
 - `docs/tech/qa-pipeline.md` — 问答链路全图（§16 已知局限清单，B3 正是本次碰到的比率口径问题）
 - `docs/tech/ingest-full-reference.md` — 入库管线参数与机制全量
 - `openspec/specs/code-column/spec.md` — 已归档的编码列识别 canonical spec
-- `openspec/changes/rank-and-distinct-sql-guidance/` — 本次未完成的 change（proposal/design/tasks 完整，verify 未做）
+- `openspec/changes/rank-and-distinct-sql-guidance/` — 本次已关闭的 change（proposal/design/tasks 完整；最终裁定见 `reports/2026-10-16-rank-distinct-ablation.md`）
 - `docs/superpowers/plans/2026-10-15-rank-and-distinct-sql-guidance.md` — 实现计划
 - `docs/superpowers/reports/2026-10-13-bird-eval-and-ingest-fixes.md` — 缺陷①~⑤ 与 25% 基线的原始报告
