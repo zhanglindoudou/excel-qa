@@ -71,7 +71,7 @@ def _sql_question_text(question: str, task_id: str) -> tuple[str, str]:
 
 ### 5. 开关
 
-`QA_REWRITE_LEXICAL_SQL`：默认 `"1"`；`"0"` 时恒 original（R4）。backend env 文件可控，消融即用此开关切组，无需改码。
+`QA_REWRITE_LEXICAL_SQL`：**默认 `"0"`（Build 期消融裁定后由 "1" 改关，见 R5 与 `reports/2026-10-16-rewrite-lexical-ablation.md`）**；显式置 `"1"` 时启用注入。backend env 文件可控，消融即用此开关切组，无需改码。
 
 ## 技术风险矩阵
 

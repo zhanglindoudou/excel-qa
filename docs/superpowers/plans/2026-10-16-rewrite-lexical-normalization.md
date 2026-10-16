@@ -16,13 +16,13 @@ base-ref: b5b70b2e7008378ccb39adaa14b76943f24072c1
 | T4 | 全量回归 + 消融执行与裁定报告 | T1-T3 | spec: rewrite-lexical/R5 |
 
 统一测试命令：
-- skill：`cd .opencode/skills/excel-smart-qa-search && python3 -m pytest tests/test_rag_pipeline.py -q`
-- backend：按 [docs/tech/testing.md](../../../docs/tech/testing.md) 的 backend 配方运行（设 skill 绝对路径 + 独立 redis db），目标文件 `docker/backend/tests/test_ask_service.py`（不存在则新建）
+- skill：`cd .opencode/skills/excel-smart-qa-search && python3 -m pytest tests/test_rag_pipeline.py -q`（磁盘全路径：`.opencode/skills/excel-smart-qa-search/tests/test_rag_pipeline.py`）
+- backend：按 [docs/tech/testing.md](../../../docs/tech/testing.md) 的 backend 配方运行（设 skill 绝对路径 + 独立 redis db），目标文件 `docker/backend/tests/test_ask_service.py`（已存在，追加测试类）
 
 ## T1: skill 侧——口径常量、prompt 扩展、解析新字段
 
 **目标**：改写 LLM 输出含 `normalized_query`，口径由常量单向驱动。
-**文件**：`.opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py`、`tests/test_rag_pipeline.py`
+**文件**：`.opencode/skills/excel-smart-qa-search/scripts/rag_pipeline.py`、`.opencode/skills/excel-smart-qa-search/tests/test_rag_pipeline.py`
 **接口**：
 ```python
 BOUNDARY_NORMALIZE_TABLE = {   # 原词: (归一措辞前缀, 算子) —— 必须与规则15一致

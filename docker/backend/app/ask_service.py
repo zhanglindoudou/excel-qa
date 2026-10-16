@@ -83,8 +83,10 @@ def _sql_question_text(question: str, task_id: str) -> tuple[str, str]:
 
     返回 (文本, 来源标记)。开关 QA_REWRITE_LEXICAL_SQL != "1" 恒回退原文。
     护栏：normalized 缺失/空白/长度超 max(3×原问题长, 200) 视为不可信，回退。
+    默认关闭：BIRD 消融无机制性正信号（裁定见
+    docs/superpowers/reports/2026-10-16-rewrite-lexical-ablation.md），需要时显式置 "1"。
     """
-    if os.environ.get("QA_REWRITE_LEXICAL_SQL", "1") != "1":
+    if os.environ.get("QA_REWRITE_LEXICAL_SQL", "0") != "1":
         return question, "original_switch_off"
     try:
         from scripts import rag_task_store

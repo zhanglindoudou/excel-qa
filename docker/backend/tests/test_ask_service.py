@@ -539,9 +539,10 @@ def test_run_ask_no_manual_chunk_no_log(monkeypatch, caplog):
 # 背景：改写阶段新增 normalized_query artifact（词汇归一，见
 # docs/superpowers/specs/2026-10-16-rewrite-lexical-normalization-design.md §4-5）。
 # ask_service._sql_question_text 是 SQL 生成侧唯一消费入口：开关
-# QA_REWRITE_LEXICAL_SQL（默认 "1"）开启且 artifacts.normalized_query 有效时返回
-# 归一文，否则回退原始问题。护栏防「模型跑飞」：空白 / 长度超 max(3×原长, 200)
-# 一律回退。对应 delta spec R3（优先消费+降级回退）、R4（开关可控）。
+# QA_REWRITE_LEXICAL_SQL（默认 "0"，消融无正信号后裁定关闭合入，见
+# docs/superpowers/reports/2026-10-16-rewrite-lexical-ablation.md）显式开启且
+# artifacts.normalized_query 有效时返回归一文，否则回退原始问题。护栏防「模型跑飞」：
+# 空白 / 长度超 max(3×原长, 200) 一律回退。对应 delta spec R3、R4。
 # ─────────────────────────────────────────────────────────────────────────────
 
 _QUESTION = "最多卖了多少个"
@@ -558,9 +559,18 @@ class TestSqlQuestionText:
         from app.ask_service import _sql_question_text
         return _sql_question_text(question, task_id)
 
-    def test_default_switch_on_with_valid_normalized(self, monkeypatch):
-        """开关缺省（env 无该变量）+ artifacts 有有效值 → 用归一文。"""
+    def test_default_switch_off_with_valid_normalized(self, monkeypatch):
+        """开关缺省（env 无该变量）→ 默认关闭，即使有归一文也用原文。"""
         monkeypatch.delenv("QA_REWRITE_LEXICAL_SQL", raising=False)
+        rec = {"artifacts": {"normalized_query": "不超过 5 个（含 5）"}}
+        with mock.patch("scripts.rag_task_store.get_task", return_value=rec):
+            text, src = self._call()
+        assert text == _QUESTION
+        assert src == "original_switch_off"
+
+    def test_explicit_on_with_valid_normalized(self, monkeypatch):
+        """开关显式 ="1" + artifacts 有有效值 → 用归一文。"""
+        monkeypatch.setenv("QA_REWRITE_LEXICAL_SQL", "1")
         rec = {"artifacts": {"normalized_query": "不超过 5 个（含 5）"}}
         with mock.patch("scripts.rag_task_store.get_task", return_value=rec):
             text, src = self._call()
