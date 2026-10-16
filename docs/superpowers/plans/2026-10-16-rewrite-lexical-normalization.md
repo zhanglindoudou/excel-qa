@@ -2,6 +2,9 @@
 change: rewrite-lexical-normalization
 design-doc: docs/superpowers/specs/2026-10-16-rewrite-lexical-normalization-design.md
 base-ref: b5b70b2e7008378ccb39adaa14b76943f24072c1
+status: archived
+archived: 2026-10-16
+canonical-spec: openspec/specs/rewrite-lexical/spec.md
 ---
 
 # 改写阶段边界词词汇归一化 实现计划

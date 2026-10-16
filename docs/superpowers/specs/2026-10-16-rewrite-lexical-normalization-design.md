@@ -3,6 +3,9 @@ change: rewrite-lexical-normalization
 role: technical-design
 canonical_spec: openspec
 date: 2026-10-16
+status: archived
+archived: 2026-10-16
+canonical-spec: openspec/specs/rewrite-lexical/spec.md
 ---
 
 # 改写阶段边界词词汇归一化 深度设计

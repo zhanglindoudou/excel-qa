@@ -3,6 +3,9 @@ change: rewrite-lexical-normalization
 date: 2026-10-16
 base-ref: b5b70b2e7008378ccb39adaa14b76943f24072c1
 result: PASS
+status: archived
+archived: 2026-10-16
+canonical-spec: openspec/specs/rewrite-lexical/spec.md
 ---
 
 # rewrite-lexical-normalization 验证报告
