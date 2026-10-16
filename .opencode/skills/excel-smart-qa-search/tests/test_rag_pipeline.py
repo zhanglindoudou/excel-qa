@@ -182,9 +182,12 @@ def test_rewrite_query_success():
     assert mock_update.call_count >= 2
     # 第一次调用：stage="rewriting"
     mock_update.assert_any_call(tid, stage="rewriting")
-    # 第二次调用：artifacts__rewritten_query + artifacts__rewrite_entities + meta__rewrite_ok
+    # 第二次调用：artifacts__rewritten_query + artifacts__rewrite_entities
+    #            + artifacts__normalized_query + meta__rewrite_ok
+    # （非 JSON 降级路径下 normalized 回退为同一文本，见 T1 _parse_rewrite_json）
     mock_update.assert_any_call(tid, artifacts__rewritten_query=rewritten_text,
                                 artifacts__rewrite_entities=[],
+                                artifacts__normalized_query=rewritten_text,
                                 meta__rewrite_ok=True)
 
     # 验证 task store 中实际状态
@@ -192,6 +195,7 @@ def test_rewrite_query_success():
     assert task["stage"] == "rewriting"
     assert task["artifacts"]["rewritten_query"] == rewritten_text
     assert task["artifacts"].get("rewrite_entities", []) == []
+    assert task["artifacts"].get("normalized_query") == rewritten_text
     assert task["meta"]["rewrite_ok"] is True
 
 
@@ -3705,3 +3709,78 @@ class TestP8NormalizedUnitThreshold:
         r = rag_pipeline._p8_normalized_unit_threshold(
             "老年人口占比大于50%", sql, self._pct_spec())
         assert r is None
+
+
+# ============================================================
+# 改写阶段新增 normalized_query 字段（change: rewrite-lexical-normalization T1）
+# 背景：SQL_SYSTEM_PROMPT 规则 15 用「prompt 硬约束」定边界词算子已被消融证伪
+# （模型不遵守），改为「把输入移进模型舒适区」——在改写阶段把有歧义/刻意偏离的
+# 边界词（最多/至多/最少/最低/至少）替换为显式含界表述（「不超过 N（含 N）」/
+# 「高于 N（不含 N）」），SQL 侧消费该归一文本。
+# 口径唯一真源仍是规则 15；本任务用模块级 BOUNDARY_NORMALIZE_TABLE + 守护测试
+# 锁死两处一致，杜绝手抄漂移。「最少/最低→严格 >」是 DuSQL 刻意偏离，非自然中文。
+# spec: openspec/changes/rewrite-lexical-normalization/specs/rewrite-lexical/spec.md R1/R2
+# ============================================================
+
+class TestRewriteNormalizedField:
+    """R1：改写输出 JSON 增 normalized_query；R2：口径与规则 15 单一事实源一致。"""
+
+    def test_parse_returns_triplet_with_normalized(self):
+        """三字段齐全时返回 (query, entities, normalized_query)。"""
+        got = rag_pipeline._parse_rewrite_json(
+            '{"query":"q","entities":[],"normalized_query":"n"}')
+        assert got == ("q", [], "n")
+
+    def test_missing_normalized_key_falls_back_to_query(self):
+        """缺 normalized_query 键 → 第三值等于 query 值（降级语义内建）。"""
+        q, ents, norm = rag_pipeline._parse_rewrite_json(
+            '{"query":"改写后的检索描述","entities":["网络设备"]}')
+        assert q == "改写后的检索描述"
+        assert ents == ["网络设备"]
+        assert norm == "改写后的检索描述"
+
+    def test_non_string_or_blank_normalized_falls_back_to_query(self):
+        """normalized_query 为非字符串 / 空串 / 全空白 → 第三值等于 query 值。"""
+        for bad in (123, None, [], {"a": 1}, "", "   \t "):
+            payload = {
+                "query": "出场次数高于40（不含40）",
+                "entities": [],
+                "normalized_query": bad,
+            }
+            _q, _ents, norm = rag_pipeline._parse_rewrite_json(
+                json.dumps(payload, ensure_ascii=False))
+            assert norm == "出场次数高于40（不含40）", f"bad={bad!r} 未回退到 query"
+
+    def test_non_json_degrade_third_value_is_original_text(self):
+        """整体非 JSON 的降级路径：第三值同样回退为原文（stripped），语义不变。"""
+        q, ents, norm = rag_pipeline._parse_rewrite_json("  用户原始问题  ")
+        assert q == "用户原始问题"
+        assert ents == []
+        assert norm == "用户原始问题"
+
+    def test_prompt_mentions_field_and_all_table_words(self):
+        """REWRITE_SYSTEM_PROMPT 须含新字段名、表内全部 5 个原词、以及「不含」显式界说明。"""
+        p = rag_pipeline.REWRITE_SYSTEM_PROMPT
+        assert "normalized_query" in p, "prompt 未提及 normalized_query 字段"
+        for w in ("最多", "至多", "最少", "最低", "至少"):
+            assert w in p, f"prompt 缺少边界词映射: {w}"
+        assert "不含" in p, "prompt 缺少『（不含 N）』这类显式严格界说明"
+
+    def test_table_guard_matches_sql_rule15(self):
+        """守护：BOUNDARY_NORMALIZE_TABLE 每词的算子列必须与规则 15 提取结果逐词一致。"""
+        m = _extract_op_map(rag_pipeline.SQL_SYSTEM_PROMPT)
+        for w, (_phrasing, op) in rag_pipeline.BOUNDARY_NORMALIZE_TABLE.items():
+            assert w in m, f"规则 15 缺少边界词 {w}，无法核对口径"
+            assert m[w] == {op}, (
+                f"口径漂移：『{w}』规则15 映射 {sorted(m[w])}，"
+                f"BOUNDARY_NORMALIZE_TABLE 为 {op}（改规则15 须同步本表）")
+
+    def test_prompt_mapping_text_generated_from_table(self):
+        """验收补充：prompt 中的映射行由表拼接生成（改表即改文案，无手抄副本）。"""
+        seg = rag_pipeline._boundary_map_prompt_segment()
+        assert seg.strip(), "映射段为空"
+        for w, (phrasing, op) in rag_pipeline.BOUNDARY_NORMALIZE_TABLE.items():
+            assert phrasing in seg, f"映射段缺少归一措辞 {phrasing}（来自 {w}）"
+            assert w in seg, f"映射段缺少原词 {w}"
+        assert seg in rag_pipeline.REWRITE_SYSTEM_PROMPT, (
+            "REWRITE_SYSTEM_PROMPT 未内嵌 _boundary_map_prompt_segment() 的输出")

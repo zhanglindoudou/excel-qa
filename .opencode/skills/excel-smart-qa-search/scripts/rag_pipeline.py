@@ -19,6 +19,35 @@ from scripts.rag_task_store import create_task, get_task, update_task
 
 logger = logging.getLogger(__name__)
 
+# 边界词归一化口径表（change: rewrite-lexical-normalization，spec R1/R2）。
+# 结构：原词 -> (归一措辞前缀, 算子)。
+# 口径必须与 SQL_SYSTEM_PROMPT 规则 15 一致，守护测试锁死
+# （tests TestRewriteNormalizedField::test_table_guard_matches_sql_rule15）；
+# 「最少/最低→严格 >」是 DuSQL 刻意偏离（非自然中文的 >=），改任一处必同步另一处。
+# 只收录存在歧义或刻意偏离的词；规则 15 中本身方向无歧义的词（超过/少于…）不改写。
+BOUNDARY_NORMALIZE_TABLE = {
+    "最多": ("不超过", "<="),
+    "至多": ("不超过", "<="),
+    "最少": ("高于", ">"),      # DuSQL 刻意偏离，非自然 ≥
+    "最低": ("高于", ">"),      # DuSQL 刻意偏离，非自然 ≥
+    "至少": ("不低于", ">="),
+}
+
+
+def _boundary_map_prompt_segment() -> str:
+    """从 BOUNDARY_NORMALIZE_TABLE 拼接改写 prompt 用的中文映射说明。
+
+    每行形如「最多 N → 不超过 N（含 N）」，严格不等（`>`/`<`）附「（不含 N）」，
+    包含不等（`>=`/`<=`）附「（含 N）」。文本由表生成，杜绝手抄漂移：改表即改文案。
+    在 REWRITE_SYSTEM_PROMPT 定义处调用一次，不依赖运行期可变全局状态。
+    """
+    lines = []
+    for word, (phrasing, op) in BOUNDARY_NORMALIZE_TABLE.items():
+        bound_note = "不含" if op in (">", "<") else "含"
+        lines.append(f"     {word} N → {phrasing} N（{bound_note} N）")
+    return "\n".join(lines)
+
+
 REWRITE_SYSTEM_PROMPT = (
     "你是一个数据分析查询改写助手。将用户的自然语言问题改写为适合数据库检索与SQL生成的查询描述，"
     "保留核心业务语义（如地区、指标、时间范围、对象），去除无关语气词，"
@@ -32,11 +61,23 @@ REWRITE_SYSTEM_PROMPT = (
     "只输出 JSON，不要任何解释或 Markdown：\n"
     "{\n"
     "  \"query\": \"改写后的检索描述，40-120 字中文\",\n"
-    "  \"entities\": [\"核心业务专有实体词1\", \"核心业务专有实体词2\"]\n"
+    "  \"entities\": [\"核心业务专有实体词1\", \"核心业务专有实体词2\"],\n"
+    "  \"normalized_query\": \"在 query 基础上做边界词词汇归一的文本，见下方规则\"\n"
     "}\n"
     "entities 规则：只提取**业务专有实体**（产品名/行业/机构名/数据集主题词，如「网络设备」「LNG」「酒店」），"
     "用于检索后相关性校验。禁止提取：指标名（收入、毛利、销售额）、时间词（2026、上半年）、"
-    "通用维度词（地区、区域、客户）、动作词（分析、对比、排名）。无专有实体时 entities 输出空数组 []。"
+    "通用维度词（地区、区域、客户）、动作词（分析、对比、排名）。无专有实体时 entities 输出空数组 []。\n"
+    "**normalized_query 生成规则（词汇归一，供 SQL 生成使用）**：\n"
+    "  1. 在 query 文本基础上，仅把**紧邻阈值数字**的下表边界词替换为映射后的显式含界表述"
+    "（只认直接修饰数字的那一个词，其他位置出现的同名词不动）：\n"
+    + _boundary_map_prompt_segment() + "\n"
+    "     例：「出场次数最多40」→「出场次数不超过40（含40）」；"
+    "「出场次数最少40」→「出场次数高于40（不含40）」。\n"
+    "  2. **只做词汇替换**：禁止改变句意、禁止删除或新增任何条件、禁止重排句子结构、"
+    "禁止改动数字与单位；除被替换的边界词及其后括注外，文本须与 query 逐字相同。\n"
+    "  3. 问题中不含上表任一边界词时，normalized_query 与 query **完全相同**"
+    "（原样复制，不引入额外措辞）。\n"
+    "  4. 本条是上方「数值条件必须原样保留」条款唯一授权的例外，且仅限上表所列的词。"
 )
 
 # SQL 生成专用温度：SQL 是确定性任务（表名/列名/结构必须精确），
@@ -67,9 +108,13 @@ def filter_tables_for_schema(candidates, schema):
 
 
 def _parse_rewrite_json(text):
-    """解析改写 LLM 输出：优先取 JSON 中的 query + entities。
+    """解析改写 LLM 输出：优先取 JSON 中的 query + entities + normalized_query。
 
-    容错：整体非 JSON 或字段缺失时返回 (原文, [])，保证下游始终拿到文本。
+    返回三元组 (query, entities, normalized)。normalized 为边界词词汇归一后的
+    文本（供 SQL 生成消费，见 BOUNDARY_NORMALIZE_TABLE）；字段缺失、非字符串或
+    strip 后为空时回退取 query 的值，保证下游始终拿到可用文本。
+
+    容错：整体非 JSON 或字段缺失时返回 (原文, [], 原文)，保证下游始终拿到文本。
     """
     stripped = text.strip()
     try:
@@ -82,10 +127,13 @@ def _parse_rewrite_json(text):
             else:
                 ents = []
             if q:
-                return q, ents
+                norm_raw = data.get("normalized_query")
+                # 非字符串（含 None/list/dict）或空白 → 回退用 query 的值
+                norm = norm_raw.strip() if isinstance(norm_raw, str) else ""
+                return q, ents, (norm or q)
     except (json.JSONDecodeError, ValueError):
         pass
-    return stripped, []
+    return stripped, [], stripped
 
 
 def _get_task_rewrite_entities(task_id):
@@ -138,9 +186,11 @@ def filter_candidates_by_entity_gate(candidates, entities):
 def rewrite_query(query, task_id, llm_cfg):
     """阶段 1：LLM 改写查询文本（Design Doc §6 降级：失败回退原始 query）。
 
-    改写输出 JSON（query + entities），entities 为业务专有实体词，写入
-    artifacts__rewrite_entities 供检索后相关性闸门使用；非 JSON 输出降级为
-    整段文本 + 空实体。
+    改写输出 JSON（query + entities + normalized_query）：entities 为业务专有
+    实体词，写入 artifacts__rewrite_entities 供检索后相关性闸门使用；
+    normalized_query 为边界词词汇归一后的文本，写入 artifacts__normalized_query
+    供 SQL 生成消费（口径见 BOUNDARY_NORMALIZE_TABLE）。非 JSON 输出降级为
+    整段文本 + 空实体，normalized 同取原文。
 
     Args:
         query: 原始用户问题
@@ -165,17 +215,20 @@ def rewrite_query(query, task_id, llm_cfg):
             max_tokens=llm_cfg.get("max_tokens", 2000),
             timeout=llm_cfg.get("timeout", 120),
         )
-        rewritten, entities = _parse_rewrite_json(rewritten.strip())
+        rewritten, entities, normalized = _parse_rewrite_json(rewritten.strip())
         if not rewritten:
             raise RuntimeError("LLM 改写返回空内容")
         update_task(task_id, artifacts__rewritten_query=rewritten,
-                    artifacts__rewrite_entities=entities, meta__rewrite_ok=True)
-        logger.debug("rewrite 输出: %s | entities=%s", rewritten, entities)
+                    artifacts__rewrite_entities=entities,
+                    artifacts__normalized_query=normalized, meta__rewrite_ok=True)
+        logger.debug("rewrite 输出: %s | entities=%s | normalized=%s",
+                     rewritten, entities, normalized)
         return rewritten
     except Exception as exc:
         logger.debug("rewrite 失败降级使用原文: %s", exc)
         update_task(task_id, artifacts__rewritten_query=query,
-                    artifacts__rewrite_entities=[], meta__rewrite_ok=False,
+                    artifacts__rewrite_entities=[],
+                    artifacts__normalized_query=query, meta__rewrite_ok=False,
                      meta__error=f"改写失败（使用原始查询）: {exc}")
         return query
 

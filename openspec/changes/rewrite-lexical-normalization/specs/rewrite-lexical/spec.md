@@ -40,12 +40,17 @@
 - **THEN** SQL 生成收到原始问题，链路与变更前逐字节等价（除日志外）
 
 ### Requirement: 归一化开关可控
-系统 SHALL 提供环境变量开关（默认开启）使 normalized_query 注入整体可关闭；关闭时 SQL 生成路径行为与本变更前一致，用于消融实验与紧急回滚。
+系统 SHALL 提供环境变量开关 `QA_REWRITE_LEXICAL_SQL`（**默认关闭 `"0"`**，消融裁定后调整，见 R5 与报告）使 normalized_query 注入显式开启方可生效；关闭时 SQL 生成路径行为与本变更前一致，用于消融实验与紧急回滚。
 
-#### Scenario: 开关关闭
-- **GIVEN** 环境变量设为关闭
-- **WHEN** 任意问答请求进入 SQL 生成
-- **THEN** 即使 artifacts 存在 `normalized_query`，SQL prompt 仍使用原始问题
+#### Scenario: 开关缺省即关闭
+- **GIVEN** 环境变量未设置
+- **WHEN** 任意问答请求进入 SQL 生成且 artifacts 存在 `normalized_query`
+- **THEN** SQL prompt 仍使用原始问题（来源标记 original_switch_off）
+
+#### Scenario: 开关显式开启
+- **GIVEN** 环境变量设为 `"1"`
+- **WHEN** 问答请求进入 SQL 生成且 artifacts 存在有效 `normalized_query`
+- **THEN** SQL prompt 使用该归一文本
 
 ### Requirement: 双基准消融验证净收益
 本次变更 MUST 以双基准全量消融定去留：A=现基线、B=注入 normalized_query。判定标准：DuSQL 准确率相对基线掉分不得超过噪声带（±1 题）；BIRD 相对 46.67% 记录净变化并在报告中给出保留/回退裁定。实验前必须重启 backend 并以运行时探针证明新 prompt 已加载。
