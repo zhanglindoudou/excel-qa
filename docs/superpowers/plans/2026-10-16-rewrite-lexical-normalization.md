@@ -64,7 +64,7 @@ def _sql_question_text(question: str, task_id: str) -> tuple[str, str]:
 **文件**：`docker/backend/app/ask_service.py`（L232-237、L337-343 附近）
 **接口**：调用前 `sql_q, q_src = _sql_question_text(question, task_id)`，传 `sql_q`，logger.debug 记 `sql_q_source=%s`。重试链（regenerate_*）不动。
 **测试**（先失败）：TestCallSiteIntegration——mock rag_pipeline.generate_candidates 捕获首参，跑 run_ask 简化桩路径断言收到 normalized 文本与日志标记；开关关时收到原文。（若 run_ask 全链路 mock 成本过高，允许以「AST/grep 级结构断言 + 函数级单测覆盖逻辑」折中，但必须在计划勾选注释里说明。）
-**验收**：backend 全量 pytest 绿；`grep -n "_sql_question_text(" docker/backend/app/ask_service.py` 显示 3 处调用。
+**验收**：backend 全量 pytest 绿；`grep -n "_sql_question_text(" docker/backend/app/ask_service.py` 显示 1 定义 + 2 调用点。Build 期核实：初次 `generate_candidates` 全仓仅 2 处（直连与自动路由共用同一生成入口），原「3 处」措辞已按事实修正于设计文档 §4。
 
 ## T4: 消融与裁定（人工编排，非纯代码任务）
 

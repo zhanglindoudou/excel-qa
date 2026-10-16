@@ -531,3 +531,184 @@ def test_run_ask_no_manual_chunk_no_log(monkeypatch, caplog):
         with caplog.at_level(logging.INFO):
             run_ask("t-log-miss", "问题？", None, store)
     assert not any("命中人工知识 chunk" in r.message for r in caplog.records)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# T2/T3：SQL 问题文本来源（rewrite-lexical-normalization）
+#
+# 背景：改写阶段新增 normalized_query artifact（词汇归一，见
+# docs/superpowers/specs/2026-10-16-rewrite-lexical-normalization-design.md §4-5）。
+# ask_service._sql_question_text 是 SQL 生成侧唯一消费入口：开关
+# QA_REWRITE_LEXICAL_SQL（默认 "1"）开启且 artifacts.normalized_query 有效时返回
+# 归一文，否则回退原始问题。护栏防「模型跑飞」：空白 / 长度超 max(3×原长, 200)
+# 一律回退。对应 delta spec R3（优先消费+降级回退）、R4（开关可控）。
+# ─────────────────────────────────────────────────────────────────────────────
+
+_QUESTION = "最多卖了多少个"
+
+
+class TestSqlQuestionText:
+    """直接测 _sql_question_text 的开关/护栏/回退分支。
+
+    mock scripts.rag_task_store.get_task 控制 artifacts；用 monkeypatch.setenv /
+    delenv 控制开关（函数内部读 os.environ，与既有局部 import 风格一致）。
+    """
+
+    def _call(self, question=_QUESTION, task_id="t1"):
+        from app.ask_service import _sql_question_text
+        return _sql_question_text(question, task_id)
+
+    def test_default_switch_on_with_valid_normalized(self, monkeypatch):
+        """开关缺省（env 无该变量）+ artifacts 有有效值 → 用归一文。"""
+        monkeypatch.delenv("QA_REWRITE_LEXICAL_SQL", raising=False)
+        rec = {"artifacts": {"normalized_query": "不超过 5 个（含 5）"}}
+        with mock.patch("scripts.rag_task_store.get_task", return_value=rec):
+            text, src = self._call()
+        assert text == "不超过 5 个（含 5）"
+        assert src == "normalized"
+
+    def test_switch_explicit_1_with_valid_normalized(self, monkeypatch):
+        """开关显式 "1" + artifacts 有有效值 → 用归一文。"""
+        monkeypatch.setenv("QA_REWRITE_LEXICAL_SQL", "1")
+        rec = {"artifacts": {"normalized_query": "不超过 5 个（含 5）"}}
+        with mock.patch("scripts.rag_task_store.get_task", return_value=rec):
+            text, src = self._call()
+        assert text == "不超过 5 个（含 5）"
+        assert src == "normalized"
+
+    def test_switch_off_returns_original_despite_artifact(self, monkeypatch):
+        """开关 "0"：即使 artifacts 有值也恒回退原文（R4 消融/回滚语义）。"""
+        monkeypatch.setenv("QA_REWRITE_LEXICAL_SQL", "0")
+        rec = {"artifacts": {"normalized_query": "不超过 5 个（含 5）"}}
+        with mock.patch("scripts.rag_task_store.get_task", return_value=rec):
+            text, src = self._call()
+        assert text == _QUESTION
+        assert src == "original_switch_off"
+
+    def test_missing_normalized_key_falls_back(self, monkeypatch):
+        """artifacts 缺 normalized_query → 回退原文。"""
+        monkeypatch.setenv("QA_REWRITE_LEXICAL_SQL", "1")
+        rec = {"artifacts": {"rewritten_query": "rw"}}
+        with mock.patch("scripts.rag_task_store.get_task", return_value=rec):
+            text, src = self._call()
+        assert text == _QUESTION
+        assert src == "original_fallback"
+
+    def test_blank_normalized_falls_back(self, monkeypatch):
+        """normalized 为空白串 → 视为不可信，回退原文。"""
+        monkeypatch.setenv("QA_REWRITE_LEXICAL_SQL", "1")
+        rec = {"artifacts": {"normalized_query": "   \t  "}}
+        with mock.patch("scripts.rag_task_store.get_task", return_value=rec):
+            text, src = self._call()
+        assert text == _QUESTION
+        assert src == "original_fallback"
+
+    def test_overlong_normalized_falls_back(self, monkeypatch):
+        """normalized 超长（len > max(3×原问题长, 200)）→ 护栏回退。"""
+        monkeypatch.setenv("QA_REWRITE_LEXICAL_SQL", "1")
+        long_q = "q" * 100  # 阈值 = max(300, 200) = 300
+        rec = {"artifacts": {"normalized_query": "x" * 301}}
+        with mock.patch("scripts.rag_task_store.get_task", return_value=rec):
+            text, src = self._call(question=long_q)
+        assert text == long_q
+        assert src == "original_fallback"
+
+    def test_get_task_none_falls_back(self, monkeypatch):
+        """任务记录丢失（get_task 返回 None）→ 回退原文。"""
+        monkeypatch.setenv("QA_REWRITE_LEXICAL_SQL", "1")
+        with mock.patch("scripts.rag_task_store.get_task", return_value=None):
+            text, src = self._call()
+        assert text == _QUESTION
+        assert src == "original_fallback"
+
+    def test_get_task_raises_does_not_crash(self, monkeypatch):
+        """get_task 抛异常 → 不许崩，回退原文。"""
+        monkeypatch.setenv("QA_REWRITE_LEXICAL_SQL", "1")
+        with mock.patch("scripts.rag_task_store.get_task",
+                       side_effect=RuntimeError("redis down")):
+            text, src = self._call()
+        assert text == _QUESTION
+        assert src == "original_fallback"
+
+
+class TestCallSiteIntegration:
+    """初次 generate_candidates 调用点接入 _sql_question_text 的行为级验证。
+
+    走既有 _patch_all 风格的 run_ask 成功链路（自动路由单数据集路径），捕获
+    generate_candidates 收到的首参。artifacts 注入方式：与既有测试一致地 patch
+    scripts.rag_task_store.get_task（ask_service 在 L202/L232 附近对该模块做
+    函数内局部 import，patch 模块属性即生效），返回含 normalized_query 的记录。
+    """
+
+    @staticmethod
+    def _run_and_capture(monkeypatch, env_val, normalized="不超过 5 个（含 5）"):
+        """跑一次 run_ask，返回 (captured_question_to_generate, patches_ok)。"""
+        import app.ask_service as svc
+
+        monkeypatch.setattr(svc, "patch_skill_llm", lambda: None)
+        if env_val is None:
+            monkeypatch.delenv("QA_REWRITE_LEXICAL_SQL", raising=False)
+        else:
+            monkeypatch.setenv("QA_REWRITE_LEXICAL_SQL", env_val)
+
+        captured = {}
+
+        def _fake_gen(question, spec, task_id, llm_cfg, **kw):
+            captured["question"] = question
+            return _cand_outcome("SELECT 1", ["c"], [("v",)])
+
+        norm_rec = {"artifacts": {"normalized_query": normalized}, "meta": {}}
+        patches = _patch_all(
+            candidates=[{"dataset_id": "d1", "tables": ["t"]}],
+            best={"dataset_id": "d1", "source_excel": "x.xlsx", "topic": "主题"},
+        )
+        # 替换 generate_candidates 为捕获版（其余沿用 _patch_all）
+        patches = [p for p in patches if p.attribute != "generate_candidates"]
+        patches.append(mock.patch("scripts.rag_pipeline.generate_candidates",
+                                  side_effect=_fake_gen))
+        patches.append(mock.patch("scripts.rag_task_store.get_task",
+                                  return_value=norm_rec))
+        store = mock.Mock()
+        with _patching(patches):
+            run_ask("t-int", _QUESTION, None, store)
+        return captured.get("question")
+
+    def test_injects_normalized_text(self, monkeypatch):
+        """开关开 + artifacts 有效 → generate_candidates 收到归一文而非原问题。"""
+        got = self._run_and_capture(monkeypatch, "1")
+        assert got == "不超过 5 个（含 5）"
+
+    def test_switch_off_passes_original_question(self, monkeypatch):
+        """开关关 → generate_candidates 收到原始问题（现行为）。"""
+        got = self._run_and_capture(monkeypatch, "0")
+        assert got == _QUESTION
+
+    def test_every_initial_call_site_wired_structurally(self):
+        """结构断言：源码中初次 generate_candidates 前均先取 _sql_question_text。
+
+        说明：run_ask 全链路 mock 难以在一次调用中同时进入多数据集与直连两条
+        分支并各自捕获首参（多数据集分支受预存 KeyError:'content' 环境问题影响，
+        本任务不许修），故对「每处调用点均接入」以 inspect.getsource 做结构校验：
+        每个 generate_candidates( 调用块之前必须存在 _sql_question_text( 取值，
+        且送进去的首参是 sql_q 而不是 question。逻辑正确性由上面两组行为测试 +
+        TestSqlQuestionText 覆盖。
+        """
+        import inspect
+        import re
+
+        src = inspect.getsource(__import__("app.ask_service", fromlist=["run_ask"]))
+        n_calls = len(re.findall(r"rag_pipeline\.generate_candidates\(", src))
+        assert n_calls >= 2, "初次 generate_candidates 调用点数与预期不符"
+        n_wired = len(re.findall(r"_sql_question_text\(", src))
+        # 1 处定义 + 每处调用点各 1 次调用
+        assert n_wired == n_calls + 1, (
+            f"_sql_question_text 调用次数({n_wired}) 应等于 定义1 + 调用点{n_calls}")
+        # 每个调用块（从上一调用点到本调用点之间）都出现 sql_q 传参
+        for m in re.finditer(r"rag_pipeline\.generate_candidates\(\s*\n?\s*(\w+)", src):
+            assert m.group(1) == "sql_q", (
+                f"generate_candidates 首参应为 sql_q，实为 {m.group(1)}")
+        # 重试链 regenerate_* 仍用 rewritten（未被误改）
+        regen_src = re.findall(r"regenerate_sql_\w+\(\s*(\w+)", src)
+        for arg in regen_src:
+            assert arg in ("rewritten",), f"重试链首参不应被改动: {arg}"
+

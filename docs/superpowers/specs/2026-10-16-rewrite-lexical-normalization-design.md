@@ -67,7 +67,7 @@ def _sql_question_text(question: str, task_id: str) -> tuple[str, str]:
     return norm, "normalized"
 ```
 
-两处 `generate_candidates(question, ...)`（L233 多数据集 / L338 单数据集）改为先调该函数取文本传入，日志记 `sql_q_source`。**直连路径（L232 附近）同样接入**——它也有 rewrite（L185），保持一致性。重试链（regenerate_*）沿用各自现有入参，不在本次改动面（它们已用 rewritten，属既有行为）。
+两处 `generate_candidates(question, ...)`（L233 多数据集 / L338 单数据集）改为先调该函数取文本传入，日志记 `sql_q_source`。**Build 期核实修正**：全仓初次 `generate_candidates` 仅这 2 处——直连路径（dataset 显式）与自动路由共用同一分支入口（跳过检索但复用同一条生成调用），不存在独立第三处；两接入点已覆盖全部初次生成入口。重试链（regenerate_*）沿用各自现有入参，不在本次改动面（它们已用 rewritten，属既有行为）。
 
 ### 5. 开关
 

@@ -78,6 +78,25 @@ def resolve_schema(dataset: str | None, best: dict | None) -> str | None:
     return None
 
 
+def _sql_question_text(question: str, task_id: str) -> tuple[str, str]:
+    """决定送进 SQL 生成的问题文本：优先改写阶段归一化文本，否则回退原文。
+
+    返回 (文本, 来源标记)。开关 QA_REWRITE_LEXICAL_SQL != "1" 恒回退原文。
+    护栏：normalized 缺失/空白/长度超 max(3×原问题长, 200) 视为不可信，回退。
+    """
+    if os.environ.get("QA_REWRITE_LEXICAL_SQL", "1") != "1":
+        return question, "original_switch_off"
+    try:
+        from scripts import rag_task_store
+        rec = rag_task_store.get_task(task_id) or {}
+        norm = (rec.get("artifacts") or {}).get("normalized_query") or ""
+    except Exception:
+        return question, "original_fallback"
+    if not norm.strip() or len(norm) > max(len(question) * 3, 200):
+        return question, "original_fallback"
+    return norm, "normalized"
+
+
 def _fetch_dataset_meta(dataset_id: str, pg_params: dict) -> dict:
     """从 asset_datasets 表查询数据集展示元数据（直连路径的 best 构造）。
 
@@ -229,8 +248,10 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                     table_columns = rag_pipeline.load_table_columns(
                         schema, minio_cfg, settings.assets_dir)
                     # v9 多候选（与单数据集路径一致；QA_MULTI_CANDIDATE=0 回退 v8 单候选）
+                    sql_q, q_src = _sql_question_text(question, task_id)
+                    logger.debug("SQL 问题文本来源: %s", q_src)
                     cand = rag_pipeline.generate_candidates(
-                        question, spec, task_id, llm_cfg,
+                        sql_q, spec, task_id, llm_cfg,
                         schema=schema, tables=tables,
                         answer_sql=best.get("answer_sql"),
                         table_columns=table_columns, pg_params=pg_params,
@@ -334,8 +355,10 @@ def run_ask(task_id: str, question: str, dataset: str | None, store: TaskStore):
                          schema, len(all_tables), bool(best.get("answer_sql")),
                          len(spec or ""), bool(table_columns))
             try:
+                sql_q, q_src = _sql_question_text(question, task_id)
+                logger.debug("SQL 问题文本来源: %s", q_src)
                 cand = rag_pipeline.generate_candidates(
-                    question, spec, task_id, llm_cfg,
+                    sql_q, spec, task_id, llm_cfg,
                     schema=schema, tables=all_tables,
                     answer_sql=best.get("answer_sql"),
                     table_columns=table_columns, pg_params=pg_params,
