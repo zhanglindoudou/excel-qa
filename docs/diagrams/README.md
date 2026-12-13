@@ -36,5 +36,5 @@ node /root/.dsh/profiles/web/node_modules/@tt-a1i/archify-dsh/skills/archify/bin
 
 1. **粒度合并**：原始拓扑（13 节点/15 边、11 参与者/32 消息）超出 Archify 固定网格的几何约束（同列竖直通道被堵、长回边必穿节点），已按 schema 允许的方式合并同层节点（如 embed_svc+pgvector+minio_store → 「向量与资产存储」）并折叠进程内函数调用往返。语义未丢，粒度变粗。
 2. **质量档**：除架构图为 showcase 外，其余三张用 standard 档（showcase 的额外几何约束在多图节点下难以同时满足）。
-3. **源码溯源（SRC 标记）未启用**：Archify 仅支持 github/gitee 的 web 链接，本项目 origin 为内网 forge（github.com），故图中无「点节点跳 Git 行号」功能；`candidate.json` 中保留的 sources 字段仅作本地参考。
+3. **源码溯源（SRC 标记）未启用**：Archify 仅支持 github/gitee 的 web 链接，本项目 origin 为 github.com/zhanglindoudou/excel-qa，故图中无「点节点跳 Git 行号」功能；`candidate.json` 中保留的 sources 字段仅作本地参考。
 4. 代码大版本变更后请重新生成，旧图不自动失效但会过时。
